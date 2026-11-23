@@ -160,6 +160,22 @@ describe('detectCalibrationImportFormat', () => {
   });
 });
 
+describe('parseCalibrationImportCsvBuffer detail', () => {
+  it('reads calibration from a detail file that has no period column', () => {
+    const csv = [
+      'SKU,区域,品类,平台,绝对月,校准值,实际日均,调整原因',
+      'SKU-A,US,猫砂,AMAZON,"=""2026-07""",12.50,10.00,导入',
+    ].join('\r\n');
+    const parsed = parseCalibrationImportCsvBuffer(Buffer.from(csv, 'utf8'));
+    assert.equal(parsed.format, 'detail');
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0]?.period, '');
+    assert.equal(parsed.rows[0]?.calibrationRaw, '12.50');
+    assert.equal(parsed.rows[0]?.monthLabel.includes('2026-07'), true);
+    assert.equal(parsed.rows[0]?.adjustReasonRaw, '导入');
+  });
+});
+
 describe('parseCalibrationImportCsvBuffer wide', () => {
   it('expands one wide row into multiple month cells', () => {
     const csv = 'SKU,平台,2026-07,2026-08\r\nSKU-A,AMAZON,1.50,\r\n';

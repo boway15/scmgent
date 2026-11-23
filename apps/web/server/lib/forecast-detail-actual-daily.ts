@@ -1,4 +1,5 @@
 import { planningRecentWindowEnd, shanghaiCalendarParts } from './planning-calendar.js';
+import { loadDailySalesBySkuIdsInRange } from './sales-history-query.js';
 
 export type CurrentMonthActualWindow = {
   fromDate: string;
@@ -59,4 +60,61 @@ export function currentMonthActualIdentityKey(input: {
   salesRegion?: string | null;
 }): string {
   return `${input.skuId}::${input.platform}::${normalizeRegion(input.salesRegion)}`;
+}
+
+export function applyCurrentMonthActual<
+  T extends { skuId: string; platform: string; salesRegion?: string | null },
+>(
+  items: T[],
+  values: Map<string, number | null>,
+): Array<T & { currentMonthActualDailyAvg: number | null }> {
+  return items.map((item) => ({
+    ...item,
+    currentMonthActualDailyAvg: values.get(currentMonthActualIdentityKey(item)) ?? null,
+  }));
+}
+
+export async function loadCurrentMonthActualByIdentity(input: {
+  identities: Array<{ skuId: string; platform: string; salesRegion?: string | null }>;
+  asOf?: Date;
+}): Promise<Map<string, number | null>> {
+  const asOf = input.asOf ?? new Date();
+  const result = new Map<string, number | null>();
+  const window = currentMonthActualWindow(asOf);
+  const unique = new Map<string, { skuId: string; platform: string; salesRegion: string }>();
+
+  for (const identity of input.identities) {
+    const salesRegion = identity.salesRegion?.trim().toUpperCase() || 'ALL';
+    const key = currentMonthActualIdentityKey({ ...identity, salesRegion });
+    unique.set(key, { skuId: identity.skuId, platform: identity.platform, salesRegion });
+    if (!window) result.set(key, null);
+  }
+  if (!window || unique.size === 0) return result;
+
+  const skuIdsByPlatform = new Map<string, string[]>();
+  for (const identity of unique.values()) {
+    const list = skuIdsByPlatform.get(identity.platform) ?? [];
+    if (!list.includes(identity.skuId)) list.push(identity.skuId);
+    skuIdsByPlatform.set(identity.platform, list);
+  }
+
+  const pointsByPlatformSku = new Map<string, Array<{ qtySold: number; salesRegion?: string | null }>>();
+  for (const [platform, skuIds] of skuIdsByPlatform) {
+    const bySku = await loadDailySalesBySkuIdsInRange({
+      skuIds,
+      fromDate: window.fromDate,
+      toDate: window.toDate,
+      platform,
+    });
+    for (const [skuId, points] of bySku) {
+      pointsByPlatformSku.set(`${platform}::${skuId}`, points);
+    }
+  }
+
+  for (const [key, identity] of unique) {
+    const points = pointsByPlatformSku.get(`${identity.platform}::${identity.skuId}`) ?? [];
+    const qty = qtyForSalesRegion(points, identity.salesRegion);
+    result.set(key, currentMonthActualDailyAvg({ qtySold: qty, asOf }));
+  }
+  return result;
 }

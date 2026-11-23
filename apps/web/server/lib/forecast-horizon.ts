@@ -24,6 +24,10 @@ import { loadSeasonalityLookup, resolveSeasonalityFactors } from './forecast-col
 import { getForecastVersionById } from './forecast-version.js';
 import { categoriesMatchFilterCondition, resolveCategoryFilters } from './sku-category.js';
 import { loadMonthlySalesBySkuIds } from './sales-history-query.js';
+import {
+  applyCurrentMonthActual,
+  loadCurrentMonthActualByIdentity,
+} from './forecast-detail-actual-daily.js';
 import { MAX_FORECAST_MONTH_COUNT } from './forecast-limits.js';
 import { resolveForecastStartMonthAsOf } from './forecast-start-month.js';
 import { parseProductScope, productScopeSql, type ProductScope } from './planning-accessory-filter.js';
@@ -410,6 +414,8 @@ export type ForecastHorizonRow = {
   profileSegment: string | null;
   months: ForecastHorizonCell[];
   historyMonths: ForecastHistoryCell[];
+  /** 本月实际日均。仅明细请求计算；其它视图为 null */
+  currentMonthActualDailyAvg: number | null;
 };
 
 export type ForecastHorizonResult = {
@@ -1122,6 +1128,25 @@ function aggregateHorizonCellsForIdentity(input: {
   });
 }
 
+async function withCurrentMonthActual(
+  items: ForecastHorizonRow[],
+  asOf: Date,
+  enabled: boolean | undefined,
+): Promise<ForecastHorizonRow[]> {
+  if (!enabled || items.length === 0) {
+    return items.map((item) => ({ ...item, currentMonthActualDailyAvg: null }));
+  }
+  const values = await loadCurrentMonthActualByIdentity({
+    identities: items.map((item) => ({
+      skuId: item.skuId,
+      platform: item.platform,
+      salesRegion: item.salesRegion,
+    })),
+    asOf,
+  });
+  return applyCurrentMonthActual(items, values);
+}
+
 async function listForecastHorizonAggregated(input: {
   versionId: string;
   station?: string;
@@ -1141,6 +1166,7 @@ async function listForecastHorizonAggregated(input: {
   projectGroupScope?: ProjectGroupScope;
   regionScope: ForecastRegionScope;
   splitByRegion: boolean;
+  includeCurrentMonthActual?: boolean;
 }): Promise<ForecastHorizonResult> {
   const stationFilter = normalizeForecastStation(input.station);
   const conditions = [
@@ -1415,13 +1441,20 @@ async function listForecastHorizonAggregated(input: {
       profileSegment: profile?.profileSegment ?? null,
       months,
       historyMonths,
+      currentMonthActualDailyAvg: null,
     };
   });
+
+  const itemsWithActual = await withCurrentMonthActual(
+    items,
+    input.asOf,
+    input.includeCurrentMonthActual,
+  );
 
   return {
     horizon,
     historyHorizon,
-    items,
+    items: itemsWithActual,
     total: countRow[0]?.count ?? 0,
     page: input.page,
     pageSize: input.pageSize,
@@ -1463,6 +1496,7 @@ export async function listForecastHorizon(input: {
   salesRegions?: string[];
   /** 分区域：每个销售区域一行；否则把区域叶子加总成一行 */
   splitByRegion?: boolean;
+  includeCurrentMonthActual?: boolean;
 }): Promise<ForecastHorizonResult> {
   const productScope = parseProductScope(input.productScope);
   const page = Math.max(1, input.page ?? 1);
@@ -1534,6 +1568,7 @@ export async function listForecastHorizon(input: {
       projectGroupScope: input.projectGroupScope,
       regionScope,
       splitByRegion,
+      includeCurrentMonthActual: input.includeCurrentMonthActual,
     });
   }
 
@@ -1788,13 +1823,20 @@ export async function listForecastHorizon(input: {
       profileSegment: profile?.profileSegment ?? null,
       months: orderedMonths,
       historyMonths,
+      currentMonthActualDailyAvg: null,
     };
   });
+
+  const itemsWithActual = await withCurrentMonthActual(
+    items,
+    asOf,
+    input.includeCurrentMonthActual,
+  );
 
   return {
     horizon,
     historyHorizon,
-    items,
+    items: itemsWithActual,
     total: countRow[0]?.count ?? 0,
     page,
     pageSize,

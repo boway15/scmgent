@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCurrentMonthActual,
   currentMonthActualDailyAvg,
   currentMonthActualIdentityKey,
   currentMonthActualWindow,
@@ -75,5 +76,18 @@ describe('currentMonthActualIdentityKey', () => {
       currentMonthActualIdentityKey({ skuId: 'sku-1', platform: 'ALL', salesRegion: null }),
       'sku-1::ALL::ALL',
     );
+  });
+});
+
+describe('applyCurrentMonthActual', () => {
+  it('writes the matching value and null when the key is missing', () => {
+    const items = [
+      { skuId: 'sku-1', platform: 'AMAZON', salesRegion: 'us' },
+      { skuId: 'sku-2', platform: 'ALL', salesRegion: null },
+    ];
+    const values = new Map<string, number | null>([['sku-1::AMAZON::US', 10]]);
+    const applied = applyCurrentMonthActual(items, values);
+    assert.equal(applied[0]?.currentMonthActualDailyAvg, 10);
+    assert.equal(applied[1]?.currentMonthActualDailyAvg, null);
   });
 });

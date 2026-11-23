@@ -1309,6 +1309,9 @@ salesForecastRoutes.get('/sales-forecasts/horizon', requireMenu('data.forecast')
   const salesRegion = c.req.query('salesRegion')?.trim().toUpperCase() || undefined;
   const salesRegions = readSalesRegionsQuery(c);
   const splitByRegion = ['1', 'true'].includes(c.req.query('splitByRegion')?.trim().toLowerCase() ?? '');
+  const includeCurrentMonthActual = ['1', 'true'].includes(
+    c.req.query('includeCurrentMonthActual')?.trim().toLowerCase() ?? '',
+  );
   const skuCode = c.req.query('skuCode')?.trim() || undefined;
   const skuId = c.req.query('skuId')?.trim() || undefined;
   const categoryQuery = readCategoryQuery(c);
@@ -1347,6 +1350,7 @@ salesForecastRoutes.get('/sales-forecasts/horizon', requireMenu('data.forecast')
     salesRegion,
     salesRegions,
     splitByRegion,
+    includeCurrentMonthActual,
     skuId,
     skuCode,
     categories: categoryQuery.categories,

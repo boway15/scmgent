@@ -4,7 +4,6 @@ import {
   buildForecastCalibrationImportCsv,
   buildForecastHorizonDetailCsv,
   buildForecastHorizonWideCsv,
-  usesV41DetailColumns,
 } from './forecast-horizon-export.js';
 import type { ForecastHorizonRow } from './forecast-horizon.js';
 import { ALLCAT_V41_MODEL } from './forecast-allcat-v41.js';
@@ -63,6 +62,7 @@ function sampleRow(overrides: Partial<ForecastHorizonRow> = {}): ForecastHorizon
         actualDailyAvg: 10,
       },
     ],
+    currentMonthActualDailyAvg: null,
     ...overrides,
   };
 }
@@ -80,23 +80,55 @@ describe('forecast-horizon-export', () => {
     assert.equal(lines[1], 'SKU-A,商品A,全部,全平台,成熟,T1 主力稳定,10.00,');
   });
 
-  it('buildForecastHorizonDetailCsv uses V41 factor columns when present', () => {
-    const row = sampleRow();
-    assert.equal(usesV41DetailColumns([row]), true);
+  it('buildForecastHorizonDetailCsv exports forecast months with repeated current-month actual', () => {
+    const row = sampleRow({
+      currentMonthActualDailyAvg: 10,
+      historyMonths: [
+        {
+          forecastYear: 2026,
+          month: 6,
+          monthLabel: '2026-06',
+          qtySold: 300,
+          actualDailyAvg: 99,
+        },
+      ],
+      months: [
+        sampleRow().months[0]!,
+        {
+          ...sampleRow().months[0]!,
+          id: 'm2',
+          month: 8,
+          monthLabel: '2026-08',
+        },
+      ],
+    });
     const { csv, rowCount } = buildForecastHorizonDetailCsv({
-      horizon: [{ monthLabel: '2026-07' }],
+      horizon: [{ monthLabel: '2026-07' }, { monthLabel: '2026-08' }],
       historyHorizon: [{ monthLabel: '2026-06' }],
       items: [row],
     });
     assert.equal(rowCount, 2);
     const lines = csv.replace(/^\uFEFF/, '').split('\r\n');
-    assert.match(
-      lines[0]!,
-      /时段,SKU,区域,品类,平台,绝对月,生命周期,置信度,基线日均,T层,d6,趋势比,季节朴素,生效日均,系统预测,校准值,调整原因/,
+    assert.equal(
+      lines[0],
+      'SKU,区域,品类,平台,绝对月,生命周期,置信度,基线日均,T层,d6,趋势比,季节朴素,生效日均,系统预测,校准值,实际日均,调整原因',
     );
-    assert.match(lines[1]!, /^历史,SKU-A,全部,猫砂,全平台,"=""2026-06""",成熟,/);
-    assert.match(lines[1]!, /,10\.00,,,$/);
-    assert.match(lines[2]!, /^未来,SKU-A,全部,猫砂,全平台,"=""2026-07""",成熟,高,9\.00,T1,12\.00,1\.05,10\.50,10\.00,10\.00,,/);
+    assert.equal(lines[0]?.includes('时段'), false);
+    assert.match(lines[1]!, /^SKU-A,全部,猫砂,全平台,"=""2026-07""",成熟,高,9\.00,T1,12\.00,1\.05,10\.50,10\.00,10\.00,,10\.00,$/);
+    assert.match(lines[2]!, /^SKU-A,全部,猫砂,全平台,"=""2026-08""",/);
+    assert.match(lines[2]!, /,10\.00,10\.00,,10\.00,$/);
+    assert.equal(csv.includes('历史'), false);
+    assert.equal(csv.includes('99.00'), false);
+  });
+
+  it('buildForecastHorizonDetailCsv leaves a blank cell when current-month actual is null', () => {
+    const { csv } = buildForecastHorizonDetailCsv({
+      horizon: [{ monthLabel: '2026-07' }],
+      historyHorizon: [],
+      items: [sampleRow({ currentMonthActualDailyAvg: null, historyMonths: [] })],
+    });
+    const lines = csv.replace(/^\uFEFF/, '').split('\r\n');
+    assert.match(lines[1]!, /,10\.00,10\.00,,,$/);
   });
 
   it('buildForecastCalibrationImportCsv matches wide effective daily on split platforms only', () => {

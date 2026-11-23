@@ -7,7 +7,6 @@ import { buildCsv, excelKeepYmText } from './csv-export.js';
 import { formatAllCatV41TierLabel, ALLCAT_V41_MODEL } from './forecast-allcat-v41.js';
 import {
   listForecastHorizon,
-  type ForecastHistoryCell,
   type ForecastHorizonCell,
   type ForecastHorizonRow,
 } from './forecast-horizon.js';
@@ -110,7 +109,7 @@ export function buildForecastHorizonWideCsv(dataset: HorizonExportDataset): {
   return { csv: buildCsv(headers, rows), rowCount: rows.length };
 }
 
-/** 明细表：历史 + 未来逐月行，列与明细视图一致 */
+/** 明细表：仅预测月逐行，实际日均重复当月实际 */
 export function buildForecastHorizonDetailCsv(dataset: HorizonExportDataset): {
   csv: string;
   rowCount: number;
@@ -121,7 +120,6 @@ export function buildForecastHorizonDetailCsv(dataset: HorizonExportDataset): {
     : ['w近', '近端', '结构', '增长', '季节系数', '趋势系数', '品类综合'];
 
   const headers = [
-    '时段',
     'SKU',
     '区域',
     '品类',
@@ -134,43 +132,19 @@ export function buildForecastHorizonDetailCsv(dataset: HorizonExportDataset): {
     '生效日均',
     '系统预测',
     '校准值',
+    '实际日均',
     '调整原因',
   ];
 
   const rows: Array<Array<string | number | null | undefined>> = [];
 
   for (const row of dataset.items) {
-    for (const cell of row.historyMonths ?? []) {
-      rows.push(buildHistoryDetailRow(row, cell, factorHeaders.length));
-    }
     for (const cell of row.months) {
       rows.push(buildFutureDetailRow(row, cell, useV41));
     }
   }
 
   return { csv: buildCsv(headers, rows), rowCount: rows.length };
-}
-
-function buildHistoryDetailRow(
-  row: ForecastHorizonRow,
-  cell: ForecastHistoryCell,
-  factorColCount: number,
-): Array<string | number | null | undefined> {
-  const pads = Array.from({ length: factorColCount + 2 }, () => '');
-  return [
-    '历史',
-    row.skuCode,
-    formatSalesRegion(row.salesRegion),
-    row.category ?? '',
-    formatForecastChannelLabel(row.platform),
-    excelKeepYmText(cell.monthLabel),
-    formatLifecycle(row.lifecycle),
-    ...pads,
-    formatDaily(cell.actualDailyAvg),
-    '',
-    '',
-    '',
-  ];
 }
 
 function buildFutureDetailRow(
@@ -196,7 +170,6 @@ function buildFutureDetailRow(
       ];
 
   return [
-    '未来',
     row.skuCode,
     formatSalesRegion(row.salesRegion),
     row.category ?? '',
@@ -209,6 +182,7 @@ function buildFutureDetailRow(
     formatDaily(cellEffective(cell)),
     formatDaily(cell.forecastDailyAvg),
     cell.manualDailyAvg != null ? formatDaily(cell.manualDailyAvg) : '',
+    formatDaily(row.currentMonthActualDailyAvg),
     cell.adjustReason?.trim() ?? '',
   ];
 }
@@ -243,6 +217,7 @@ export async function loadForecastHorizonExportDataset(input: {
   pendingCalibration?: boolean;
   monthCount?: number;
   historyMonthCount?: number;
+  includeCurrentMonthActual?: boolean;
   maxSkus?: number;
   projectGroupScope?: ProjectGroupScope;
 }): Promise<HorizonExportDataset> {
@@ -275,6 +250,7 @@ export async function loadForecastHorizonExportDataset(input: {
       pageSize: PAGE_SIZE,
       monthCount: input.monthCount,
       historyMonthCount: input.historyMonthCount,
+      includeCurrentMonthActual: input.includeCurrentMonthActual,
       projectGroupScope: input.projectGroupScope,
     });
     total = result.total;
@@ -312,7 +288,7 @@ export async function buildForecastHorizonExportCsv(input: {
   projectGroupScope?: ProjectGroupScope;
 }): Promise<{ csv: string; rowCount: number; skuCount: number }> {
   const historyMonthCount =
-    input.mode === 'wide' || input.mode === 'calibration'
+    input.mode === 'wide' || input.mode === 'calibration' || input.mode === 'detail'
       ? 0
       : (input.historyMonthCount ?? input.monthCount ?? 6);
   const monthCount = input.monthCount ?? 6;
@@ -321,6 +297,7 @@ export async function buildForecastHorizonExportCsv(input: {
     ...input,
     monthCount,
     historyMonthCount,
+    includeCurrentMonthActual: input.mode === 'detail',
   });
 
   const built =

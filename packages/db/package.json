@@ -13,6 +13,8 @@
   "scripts": {
     "generate": "drizzle-kit generate",
     "migrate": "drizzle-kit migrate",
+    "journal:sync": "node scripts/rebuild-journal.mjs",
+    "journal:check": "node scripts/rebuild-journal.mjs --check",
     "seed": "tsx src/seed.ts",
     "seed:sql": "tsx scripts/generate-miaoda-seed-sql.ts",
     "init:sql": "tsx scripts/build-miaoda-init-sql.ts",

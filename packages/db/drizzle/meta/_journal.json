@@ -549,353 +549,507 @@
       "breakpoints": true
     },
     {
-      "idx": 78,
+      "version": "6",
+      "when": 1786644288888,
+      "tag": "0076_costing_extract_hints",
+      "breakpoints": true,
+      "idx": 78
+    },
+    {
+      "version": "6",
+      "when": 1786676977776,
+      "tag": "0077_costing_region_factory",
+      "breakpoints": true,
+      "idx": 79
+    },
+    {
+      "version": "6",
+      "when": 1786709666664,
+      "tag": "0078_costing_sample_prices",
+      "breakpoints": true,
+      "idx": 80
+    },
+    {
+      "version": "6",
+      "when": 1786742355552,
+      "tag": "0079_costing_bom_sample_prices",
+      "breakpoints": true,
+      "idx": 81
+    },
+    {
+      "version": "6",
+      "when": 1786775044440,
+      "tag": "0080_costing_missing_bom_prices",
+      "breakpoints": true,
+      "idx": 82
+    },
+    {
+      "version": "6",
+      "when": 1786807733328,
+      "tag": "0081_costing_facts_cost_snapshot",
+      "breakpoints": true,
+      "idx": 83
+    },
+    {
+      "version": "6",
+      "when": 1786840422216,
+      "tag": "0082_costing_structure_brief",
+      "breakpoints": true,
+      "idx": 84
+    },
+    {
+      "version": "6",
+      "when": 1786873111104,
+      "tag": "0083_costing_panel_thickness",
+      "breakpoints": true,
+      "idx": 85
+    },
+    {
+      "version": "6",
+      "when": 1786905799992,
+      "tag": "0084_costing_other_hardware_pct",
+      "breakpoints": true,
+      "idx": 86
+    },
+    {
+      "version": "6",
+      "when": 1786938488880,
+      "tag": "0085_costing_screw_pack_packaging",
+      "breakpoints": true,
+      "idx": 87
+    },
+    {
+      "version": "6",
+      "when": 1786971177768,
+      "tag": "0086_costing_process_overrides",
+      "breakpoints": true,
+      "idx": 88
+    },
+    {
+      "version": "6",
+      "when": 1787003866656,
+      "tag": "0087_costing_carton_sqm",
+      "breakpoints": true,
+      "idx": 89
+    },
+    {
+      "version": "6",
+      "when": 1787036555544,
+      "tag": "0088_costing_melamine_sheet_prices",
+      "breakpoints": true,
+      "idx": 90
+    },
+    {
+      "version": "6",
+      "when": 1787069244432,
+      "tag": "0089_costing_bom_line_substrate",
+      "breakpoints": true,
+      "idx": 91
+    },
+    {
+      "version": "6",
+      "when": 1787101933320,
+      "tag": "0090_costing_extract_snapshot",
+      "breakpoints": true,
+      "idx": 92
+    },
+    {
+      "version": "6",
+      "when": 1787134622208,
+      "tag": "0091_costing_price_as_of",
+      "breakpoints": true,
+      "idx": 93
+    },
+    {
+      "version": "6",
+      "when": 1787167311096,
+      "tag": "0092_costing_factory_pack_profile",
+      "breakpoints": true,
+      "idx": 94
+    },
+    {
+      "idx": 95,
       "version": "6",
       "when": 1787200000000,
       "tag": "0093_inventory_supply_lots",
       "breakpoints": true
     },
     {
-      "idx": 79,
+      "idx": 96,
       "version": "6",
       "when": 1787203600000,
       "tag": "0094_alert_uncoverable_by_new_po",
       "breakpoints": true
     },
     {
-      "idx": 80,
+      "version": "6",
+      "when": 1787311100000,
+      "tag": "0095_inventory_data_issues",
+      "breakpoints": true,
+      "idx": 97
+    },
+    {
+      "idx": 98,
       "version": "6",
       "when": 1787418600000,
       "tag": "0096_demand_plan",
       "breakpoints": true
     },
     {
-      "idx": 81,
+      "version": "6",
+      "when": 1787419800000,
+      "tag": "0097_inventory_dest_allocations",
+      "breakpoints": true,
+      "idx": 99
+    },
+    {
+      "idx": 100,
       "version": "6",
       "when": 1787421000000,
       "tag": "0098_demand_plan_weekly_adoption",
       "breakpoints": true
     },
     {
-      "idx": 82,
+      "idx": 101,
       "version": "6",
       "when": 1787423400000,
       "tag": "0099_inventory_overview_menu_rename",
       "breakpoints": true
     },
     {
-      "idx": 83,
+      "idx": 102,
       "version": "6",
       "when": 1787425800000,
       "tag": "0100_inventory_menu_sort_order",
       "breakpoints": true
     },
     {
-      "idx": 84,
+      "idx": 103,
       "version": "6",
       "when": 1787428200000,
       "tag": "0101_all_menu_sort_order",
       "breakpoints": true
     },
     {
-      "idx": 85,
+      "idx": 104,
       "version": "6",
       "when": 1787430600000,
       "tag": "0102_shipment_destination_warehouse",
       "breakpoints": true
     },
     {
-      "idx": 86,
+      "idx": 105,
       "version": "6",
       "when": 1787433000000,
       "tag": "0103_drop_layered_forecast",
       "breakpoints": true
     },
     {
-      "idx": 87,
+      "version": "6",
+      "when": 1787435400000,
+      "tag": "0104_demand_plan_weekly_menu_rename",
+      "breakpoints": true,
+      "idx": 106
+    },
+    {
+      "version": "6",
+      "when": 1787437800000,
+      "tag": "0105_sku_commercial_status",
+      "breakpoints": true,
+      "idx": 107
+    },
+    {
+      "idx": 108,
       "version": "6",
       "when": 1787440200000,
       "tag": "0106_drop_inventory_query_date_sku_unique",
       "breakpoints": true
     },
     {
-      "idx": 88,
+      "idx": 109,
       "version": "6",
       "when": 1787442600000,
       "tag": "0107_accessory_product_scope",
       "breakpoints": true
     },
     {
-      "idx": 89,
+      "idx": 110,
       "version": "6",
       "when": 1787445000000,
       "tag": "0108_procurement_ops_snapshots",
       "breakpoints": true
     },
     {
-      "idx": 90,
+      "idx": 111,
       "version": "6",
       "when": 1787447400000,
       "tag": "0109_procurement_ops_menu",
       "breakpoints": true
     },
     {
-      "idx": 91,
+      "idx": 112,
       "version": "6",
       "when": 1787449800000,
       "tag": "0110_procurement_ops_menu_rename_full_chain",
       "breakpoints": true
     },
     {
-      "idx": 92,
+      "idx": 113,
       "version": "6",
       "when": 1787452200000,
       "tag": "0111_warehouse_stock_facts",
       "breakpoints": true
     },
     {
-      "idx": 93,
+      "idx": 114,
       "version": "6",
       "when": 1787454600000,
       "tag": "0112_fob_port_allocation_rules",
       "breakpoints": true
     },
     {
-      "idx": 94,
+      "idx": 115,
       "version": "6",
       "when": 1787457000000,
       "tag": "0113_procurement_follow_up_menu_rename",
       "breakpoints": true
     },
     {
-      "idx": 95,
+      "idx": 116,
       "version": "6",
       "when": 1787459400000,
       "tag": "0114_drop_safety_stock_sku_unique",
       "breakpoints": true
     },
     {
-      "idx": 96,
+      "idx": 117,
       "version": "6",
       "when": 1787462000000,
       "tag": "0115_inventory_probability_menu",
       "breakpoints": true
     },
     {
-      "idx": 97,
+      "idx": 118,
       "version": "6",
       "when": 1787465600000,
       "tag": "0116_inventory_overview_menu_rename",
       "breakpoints": true
     },
     {
-      "idx": 98,
+      "idx": 119,
       "version": "6",
       "when": 1787469200000,
       "tag": "0117_inventory_records_sku_wh_date_idx",
       "breakpoints": true
     },
     {
-      "idx": 99,
+      "idx": 120,
       "version": "6",
       "when": 1787472800000,
       "tag": "0118_inventory_menu_merge",
       "breakpoints": true
     },
     {
-      "idx": 100,
+      "idx": 121,
       "version": "6",
       "when": 1787476400000,
       "tag": "0119_quality_logistics_menus",
       "breakpoints": true
     },
     {
-      "idx": 101,
+      "idx": 122,
       "version": "6",
       "when": 1787480000000,
       "tag": "0120_qc_reinspection",
       "breakpoints": true
     },
     {
-      "idx": 102,
+      "idx": 123,
       "version": "6",
       "when": 1787483600000,
       "tag": "0121_qc_reinspection_synced_at",
       "breakpoints": true
     },
     {
-      "idx": 103,
+      "idx": 124,
       "version": "6",
       "when": 1787487200000,
       "tag": "0122_drop_procurement_costing_menu",
       "breakpoints": true
     },
     {
-      "idx": 104,
+      "idx": 125,
       "version": "6",
       "when": 1787573600000,
       "tag": "0123_rule_param_sets",
       "breakpoints": true
     },
     {
-      "idx": 105,
+      "idx": 126,
       "version": "6",
       "when": 1787573700000,
       "tag": "0124_rule_center_menu",
       "breakpoints": true
     },
     {
-      "idx": 106,
+      "idx": 127,
       "version": "6",
       "when": 1787573800000,
       "tag": "0125_qc_reinspection_transfer_order_no",
       "breakpoints": true
     },
     {
-      "idx": 107,
+      "idx": 128,
       "version": "6",
       "when": 1787660200000,
       "tag": "0126_sku_project_group_middle_segment",
       "breakpoints": true
     },
     {
-      "idx": 108,
+      "idx": 129,
       "version": "6",
       "when": 1787746600000,
       "tag": "0127_user_data_scopes",
       "breakpoints": true
     },
     {
-      "idx": 109,
+      "idx": 130,
       "version": "6",
       "when": 1787833000000,
       "tag": "0128_sales_channel_catalog",
       "breakpoints": true
     },
     {
-      "idx": 110,
+      "idx": 131,
       "version": "6",
       "when": 1787919400000,
       "tag": "0129_qc_reinspection_business_key",
       "breakpoints": true
     },
     {
-      "idx": 111,
+      "idx": 132,
       "version": "6",
       "when": 1788005800000,
       "tag": "0130_sales_history_station_raw",
       "breakpoints": true
     },
     {
-      "idx": 112,
+      "idx": 133,
       "version": "6",
       "when": 1788092200000,
       "tag": "0131_deactivate_etsy_channel",
       "breakpoints": true
     },
     {
-      "idx": 113,
+      "idx": 134,
       "version": "6",
       "when": 1788178600000,
       "tag": "0132_planning_dashboard_menu_rename",
       "breakpoints": true
     },
     {
-      "idx": 114,
+      "idx": 135,
       "version": "6",
       "when": 1788265000000,
       "tag": "0133_demand_plan_champion_blend_meta",
       "breakpoints": true
     },
     {
-      "idx": 115,
+      "idx": 136,
       "version": "6",
       "when": 1788351400000,
       "tag": "0134_sales_forecast_seasonal_index",
       "breakpoints": true
     },
     {
-      "idx": 116,
+      "idx": 137,
       "version": "6",
       "when": 1788437800000,
       "tag": "0135_forecast_version_pipeline_status",
       "breakpoints": true
     },
     {
-      "idx": 117,
+      "idx": 138,
       "version": "6",
       "when": 1788524200000,
       "tag": "0136_download_jobs",
       "breakpoints": true
     },
     {
-      "idx": 118,
+      "idx": 139,
       "version": "6",
       "when": 1788610600000,
       "tag": "0137_download_jobs_ttl_15d",
       "breakpoints": true
     },
     {
-      "idx": 119,
+      "idx": 140,
       "version": "6",
       "when": 1788697000000,
       "tag": "0138_inventory_sales_analytics",
       "breakpoints": true
     },
     {
-      "idx": 120,
+      "idx": 141,
       "version": "6",
       "when": 1788783400000,
       "tag": "0139_inventory_sales_domestic_unshipped",
       "breakpoints": true
     },
     {
-      "idx": 121,
+      "idx": 142,
       "version": "6",
       "when": 1788956200000,
       "tag": "0140_sales_fulfillment_region",
       "breakpoints": true
     },
     {
-      "idx": 122,
+      "idx": 143,
       "version": "6",
       "when": 1789042600000,
       "tag": "0141_sales_history_region_warehouse",
       "breakpoints": true
     },
     {
-      "idx": 123,
+      "idx": 144,
       "version": "6",
       "when": 1789129000000,
       "tag": "0142_product_costing_bom_m1_status",
       "breakpoints": true
     },
     {
-      "idx": 124,
+      "idx": 145,
       "version": "6",
       "when": 1789215400000,
       "tag": "0143_region_menu_system_path",
       "breakpoints": true
     },
     {
-      "idx": 125,
+      "idx": 146,
       "version": "6",
       "when": 1789301800000,
       "tag": "0144_sku_station_warehouse_ref",
       "breakpoints": true
     },
     {
-      "idx": 126,
+      "idx": 147,
       "version": "6",
       "when": 1789388200000,
       "tag": "0145_warehouse_fulfillment_region_seed",
       "breakpoints": true
     },
     {
-      "idx": 127,
+      "idx": 148,
       "version": "6",
       "when": 1789474600000,
       "tag": "0146_region_mapping_full_seed",
+      "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "6",
+      "when": 1789561000000,
+      "tag": "0147_sales_history_warehouse_grain",
       "breakpoints": true
     }
   ]

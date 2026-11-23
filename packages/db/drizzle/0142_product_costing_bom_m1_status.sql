@@ -5,6 +5,11 @@ ALTER TYPE "public"."costing_project_status" ADD VALUE IF NOT EXISTS 'bom_ready'
 --> statement-breakpoint
 ALTER TYPE "public"."costing_project_status" ADD VALUE IF NOT EXISTS 'costed';
 --> statement-breakpoint
+-- Postgres 不允许在同一事务里使用刚 ADD VALUE 的枚举值；先提交再更新。
+COMMIT;
+--> statement-breakpoint
+BEGIN;
+--> statement-breakpoint
 UPDATE "costing_projects"
 SET "status" = 'bom_ready'
 WHERE "status"::text = 'ready';

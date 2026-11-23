@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { isCancelledError, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { navigateAfterAuth } from '@/lib/auth-navigation';
 import { Button } from '@/components/ui/button';
@@ -27,6 +27,7 @@ export function RegisterPage() {
       await navigateAfterAuth(queryClient, navigate);
     },
     onError: (err: Error) => {
+      if (isCancelledError(err)) return;
       setFormError(err.message);
     },
   });

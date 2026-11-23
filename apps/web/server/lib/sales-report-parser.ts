@@ -98,9 +98,17 @@ export function detectDailySalesDateColumns(
 /** 日销站点入库上限，与 sales_history.station 一致。 */
 export const IMPORTED_SALES_STATION_MAX = 100;
 
+/** 日销仓库入库上限，与 sales_history.warehouse_code 一致。 */
+export const IMPORTED_SALES_WAREHOUSE_MAX = 100;
+
 /** 保留导入原文。只去掉首尾空白，不把国家收成 US / EU / UK。 */
 export function preserveImportedSalesStation(raw?: string | null): string {
   return (raw ?? '').trim().slice(0, IMPORTED_SALES_STATION_MAX);
+}
+
+/** 保留宽表「仓库」原文，不改写成仓码。 */
+export function preserveImportedSalesWarehouse(raw?: string | null): string {
+  return (raw ?? '').trim().slice(0, IMPORTED_SALES_WAREHOUSE_MAX);
 }
 
 export function normalizeStationFromReport(raw?: string | null): string {
@@ -204,6 +212,10 @@ function expandDailySalesWideRow(
       skuName: getText(row, ['SKU名称', 'SKU名称 ', 'skuName']),
       station: preserveImportedSalesStation(getText(row, ['站点', 'station'])),
       platformRaw: getText(row, ['平台', 'platform']),
+      warehouseCode:
+        preserveImportedSalesWarehouse(
+          getText(row, ['仓库', '发货仓', 'warehouse', 'warehouseCode', 'warehouse_code']),
+        ) || null,
       firstOrderAt: getText(row, ['首单时间', 'firstOrderAt']),
       category: getText(row, ['品类', 'category']),
       saleDate: column.saleDate,

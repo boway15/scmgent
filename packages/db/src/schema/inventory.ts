@@ -11,6 +11,7 @@ import {
   timestamp,
   jsonb,
   index,
+  unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
@@ -363,7 +364,7 @@ export const salesHistory = pgTable(
      * 飞书同步优先写入；为空时由站点映射补齐；仍未知可空。
      */
     salesRegion: varchar('sales_region', { length: 20 }),
-    /** 实际发货仓 code，如 US-WEST；飞书同步写入，导入可空 */
+    /** 宽表「仓库」或飞书仓库原文，如 HK-西部美东仓；未提供则为空 */
     warehouseCode: varchar('warehouse_code', { length: 100 }),
     /** 品类快照，导入时从 SKU 主数据写入 */
     category: varchar('category', { length: 200 }),
@@ -383,9 +384,11 @@ export const salesHistory = pgTable(
       table.skuId,
       table.saleDate,
     ),
-    skuDateChannelStationUnique: uniqueIndex(
-      'sales_history_sku_date_channel_station_unique_idx',
-    ).on(table.skuId, table.saleDate, table.channel, table.station),
+    skuDateChannelStationWarehouseUnique: unique(
+      'sales_history_sku_date_channel_station_warehouse_key',
+    )
+      .on(table.skuId, table.saleDate, table.channel, table.station, table.warehouseCode)
+      .nullsNotDistinct(),
   }),
 );
 

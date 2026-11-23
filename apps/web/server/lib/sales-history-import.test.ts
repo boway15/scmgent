@@ -48,6 +48,8 @@ describe('sales-history-import', () => {
         qtySold: 5,
         channel: 'AMAZON',
         station: 'US',
+        salesRegion: null,
+        warehouseCode: null,
         category: 'Outdoor/Patio',
       },
     ]);
@@ -97,6 +99,54 @@ describe('sales-history-import', () => {
     assert.equal(plan.rows.find((r) => r.station === 'Amazon美国')?.qtySold, 2);
     assert.equal(plan.rows.find((r) => r.station === 'Amazon英国')?.qtySold, 3);
     assert.equal(plan.rows.find((r) => r.station === 'Amazon德国')?.qtySold, 4);
+  });
+
+  it('keeps same SKU/date/platform/station separate when warehouses differ', () => {
+    const plan = buildSalesHistoryImportPlan(
+      [
+        {
+          skuCode: 'SKU1',
+          skuName: 'Desk',
+          station: 'Tiktok美国',
+          platformRaw: 'Tiktok',
+          warehouseCode: 'HK-Tiktok官方仓',
+          firstOrderAt: '',
+          category: '',
+          saleDate: '2026-11-23',
+          qtySold: 2,
+        },
+        {
+          skuCode: 'SKU1',
+          skuName: 'Desk',
+          station: 'Tiktok美国',
+          platformRaw: 'Tiktok',
+          warehouseCode: 'HK-西部美东仓',
+          firstOrderAt: '',
+          category: '',
+          saleDate: '2026-11-23',
+          qtySold: 5,
+        },
+        {
+          skuCode: 'SKU1',
+          skuName: 'Desk',
+          station: 'Tiktok美国',
+          platformRaw: 'Tiktok',
+          warehouseCode: 'HK-西部美东仓',
+          firstOrderAt: '',
+          category: '',
+          saleDate: '2026-11-23',
+          qtySold: 1,
+        },
+      ],
+      new Map([['SKU1', 'sku-1']]),
+      new Map([['sku-1', null]]),
+    );
+
+    assert.equal(plan.rows.length, 2);
+    assert.equal(plan.rows.find((row) => row.warehouseCode === 'HK-Tiktok官方仓')?.qtySold, 2);
+    assert.equal(plan.rows.find((row) => row.warehouseCode === 'HK-西部美东仓')?.qtySold, 6);
+    assert.equal(plan.rows[0]?.channel, 'TIKTOK');
+    assert.equal(plan.rows[0]?.station, 'Tiktok美国');
   });
 
   it('normalizes Chinese platform labels to standard channel codes', () => {

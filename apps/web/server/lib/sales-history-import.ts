@@ -10,7 +10,10 @@ import { loadSkuCategoryMap, resolveSkuCategoryFromMaster } from './sku-category
 import { sanitizeDbText } from './import/parse.js';
 import { assessUnknownChannelShare, normalizeSalesPlatformSync } from './sales-platform.js';
 import { schedulePostImportSalesAnalyticsCubeRebuild } from './sales-analytics-cube.js';
-import { preserveImportedSalesStation } from './sales-report-parser.js';
+import {
+  preserveImportedSalesStation,
+  preserveImportedSalesWarehouse,
+} from './sales-report-parser.js';
 import { yieldToEventLoop } from './yield-event-loop.js';
 import {
   loadRegionMappingTables,
@@ -42,7 +45,7 @@ export type SalesHistoryImportPlan = {
 export type SalesHistoryImportStats = SalesHistoryImportPlan & {
   importedSalesRows: number;
   insertedSalesRows: number;
-  /** 同一 SKU + 日期 + 渠道 + 站点已存在时覆盖销量 */
+  /** 同一 SKU + 日期 + 渠道 + 站点 + 仓库已存在时覆盖销量 */
   updatedSalesRows: number;
   skippedExistingSalesRows: number;
   createdSkuCount: number;
@@ -88,10 +91,26 @@ function registerDailySalesSkuCodeAliases(
   }
 }
 
+function salesHistoryGrainKey(row: {
+  skuId: string;
+  saleDate: string;
+  channel?: string | null;
+  station?: string | null;
+  warehouseCode?: string | null;
+}): string {
+  return [
+    row.skuId,
+    row.saleDate,
+    row.channel ?? '',
+    row.station ?? '',
+    row.warehouseCode ?? '',
+  ].join('::');
+}
+
 function dedupeSalesHistoryPlanRows(rows: SalesHistoryImportPlanRow[]): SalesHistoryImportPlanRow[] {
   const merged = new Map<string, SalesHistoryImportPlanRow>();
   for (const row of rows) {
-    const key = `${row.skuId}::${row.saleDate}::${row.channel ?? ''}::${row.station ?? ''}`;
+    const key = salesHistoryGrainKey(row);
     const existing = merged.get(key);
     if (existing) {
       existing.qtySold += row.qtySold;
@@ -134,10 +153,10 @@ export function buildSalesHistoryImportPlan(
     const channel = sanitizeDbText(normalizeSalesPlatformSync(row.platformRaw));
     const station = preserveImportedSalesStation(row.station);
     const categoryFromImport = row.category.trim() || null;
-    const key = `${skuId}::${row.saleDate}::${channel}::${station}`;
-    const existing = planned.get(key);
     const salesRegion = row.salesRegion?.trim() || null;
-    const warehouseCode = row.warehouseCode?.trim() || null;
+    const warehouseCode = preserveImportedSalesWarehouse(row.warehouseCode) || null;
+    const key = salesHistoryGrainKey({ skuId, saleDate: row.saleDate, channel, station, warehouseCode });
+    const existing = planned.get(key);
     if (existing) {
       existing.qtySold += row.qtySold;
       if (categoryFromImport && !existing.category) {
@@ -179,6 +198,42 @@ export function buildSalesHistoryImportPlan(
   };
 }
 
+/**
+ * 旧导入把同一 SKU + 日期 + 平台 + 站点合成一行，仓库为空。
+ * 宽表带仓库后再导入时删掉这行，避免和分仓行重复计数。
+ */
+async function replaceLegacyNullWarehouseRows(rows: SalesHistoryImportPlanRow[]): Promise<void> {
+  const keyed = new Map<string, SalesHistoryImportPlanRow>();
+  for (const row of rows) {
+    if (!row.warehouseCode) continue;
+    const key = `${row.skuId}::${row.saleDate}::${row.channel}::${row.station}`;
+    if (!keyed.has(key)) keyed.set(key, row);
+  }
+  const targets = Array.from(keyed.values());
+  if (!targets.length) return;
+
+  const CHUNK = 500;
+  for (let offset = 0; offset < targets.length; offset += CHUNK) {
+    const chunk = targets.slice(offset, offset + CHUNK);
+    const values = sql.join(
+      chunk.map(
+        (row) => sql`(${row.skuId}::uuid, ${row.saleDate}::date, ${row.channel}, ${row.station})`,
+      ),
+      sql`, `,
+    );
+    await db.execute(sql`
+      DELETE FROM sales_history AS sh
+      USING (VALUES ${values}) AS incoming(sku_id, sale_date, channel, station)
+      WHERE sh.sku_id = incoming.sku_id
+        AND sh.sale_date = incoming.sale_date
+        AND sh.channel IS NOT DISTINCT FROM incoming.channel
+        AND sh.station = incoming.station
+        AND sh.warehouse_code IS NULL
+    `);
+    await yieldToEventLoop();
+  }
+}
+
 export async function persistDailySalesRowsAsHistory(
   rows: DailySalesRow[],
   importBatchId?: string,
@@ -210,10 +265,11 @@ export async function persistDailySalesRowsAsHistory(
     salesRegion:
       row.salesRegion?.trim() ||
       resolveInboundSalesRegion(row.salesRegionRaw, row.station, mappingTables),
-    warehouseCode: row.warehouseCode?.trim() || null,
+    warehouseCode: preserveImportedSalesWarehouse(row.warehouseCode) || null,
   }));
   const plan = buildSalesHistoryImportPlan(enrichedRows, skuIdByCode, categoryBySkuId);
   const planRows = dedupeSalesHistoryPlanRows(plan.rows);
+  await replaceLegacyNullWarehouseRows(planRows);
 
   let insertedSalesRows = 0;
   let updatedSalesRows = 0;
@@ -237,7 +293,7 @@ export async function persistDailySalesRowsAsHistory(
           channel: row.channel,
           station: row.station,
           salesRegion: row.salesRegion || undefined,
-          warehouseCode: row.warehouseCode || undefined,
+          warehouseCode: row.warehouseCode,
           category: row.category,
           source: 'import' as const,
           importBatchId: importBatchId || undefined,
@@ -249,6 +305,7 @@ export async function persistDailySalesRowsAsHistory(
           salesHistory.saleDate,
           salesHistory.channel,
           salesHistory.station,
+          salesHistory.warehouseCode,
         ],
         set: {
           qtySold,

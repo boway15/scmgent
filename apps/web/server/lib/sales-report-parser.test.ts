@@ -90,6 +90,7 @@ describe('sales-report-parser', () => {
         category: '办公-桌子',
         saleDate: '2026-06-26',
         qtySold: 2,
+        warehouseCode: null,
       },
     ]);
     assert.equal(result.diagnostics.rowCount, 2);
@@ -100,6 +101,49 @@ describe('sales-report-parser', () => {
     assert.deepEqual(result.diagnostics.stationCounts, { Amazon美国: 1 });
     assert.deepEqual(result.diagnostics.platformCounts, { '亚马逊': 1 });
     assert.match(result.diagnostics.errors[0], /missing SKU/);
+  });
+
+  it('keeps platform, station, and warehouse from the daily wide table', () => {
+    const result = parseDailySalesRows([
+      {
+        SKU: 'SKDJ502530_2',
+        站点: 'Tiktok美国',
+        平台: 'Tiktok',
+        仓库: 'HK-Tiktok官方仓',
+        '(2026-11-23)': '62',
+      },
+      {
+        SKU: 'SKDJ502530_2',
+        站点: 'Tiktok美国',
+        平台: 'Tiktok',
+        仓库: 'HK-西部美东仓',
+        '(2026-11-23)': '6',
+      },
+    ]);
+
+    assert.equal(result.rows.length, 2);
+    assert.deepEqual(
+      result.rows.map((row) => ({
+        station: row.station,
+        platformRaw: row.platformRaw,
+        warehouseCode: row.warehouseCode,
+        qtySold: row.qtySold,
+      })),
+      [
+        {
+          station: 'Tiktok美国',
+          platformRaw: 'Tiktok',
+          warehouseCode: 'HK-Tiktok官方仓',
+          qtySold: 62,
+        },
+        {
+          station: 'Tiktok美国',
+          platformRaw: 'Tiktok',
+          warehouseCode: 'HK-西部美东仓',
+          qtySold: 6,
+        },
+      ],
+    );
   });
 
   it('parses BOM-prefixed SKU and spaced SKU name headers', () => {
@@ -123,6 +167,7 @@ describe('sales-report-parser', () => {
         category: '',
         saleDate: '2026-06-26',
         qtySold: 3,
+        warehouseCode: null,
       },
     ]);
     assert.deepEqual(result.diagnostics.errors, []);

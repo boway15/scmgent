@@ -205,6 +205,19 @@ export function ImportPanel({ type, onSuccess }: Props) {
   return (
     <div className="space-y-4">
       <p className="text-sm text-text-sub">{template.hint}</p>
+      {type === 'sales' ? (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-950">
+          <p className="font-medium">导入前请确认报表条件</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            <li>
+              字段需包含：<strong>平台</strong>、<strong>仓库</strong>、<strong>站点</strong>
+            </li>
+            <li>
+              订单类型为<strong>正常订单</strong>
+            </li>
+          </ul>
+        </div>
+      ) : null}
       {type === 'sales' ? <SalesImportPolicyNotice /> : null}
 
       {type === 'pmc_plans' && (

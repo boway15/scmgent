@@ -32,6 +32,9 @@ export type ForecastHorizonViewMode = 'future' | 'history' | 'detail';
 /** 数据明细历史窗口固定月数（与创建时预测月数无关） */
 const PANEL_HISTORY_MONTH_COUNT = 12;
 
+const DETAIL_CURRENT_MONTH_ACTUAL_HELP =
+  '本月实际日均：当前自然月 1 日到销量截止日的销量 ÷ 天数。截止日为上海业务日减 2 天。同一 SKU、平台、销售区域的各预测月重复此值。截止日仍在上个月时为空。分区域或分平台时，此列已是该切片的日均。';
+
 const formatFactor = (value: number | null | undefined) =>
   value == null || !Number.isFinite(value) ? '-' : value.toFixed(2);
 
@@ -199,7 +202,8 @@ export function ForecastHorizonPanel({
         pageSize: pageSizeState,
         productScope,
         // 不传 monthCount：按版本创建时落库地平线展示
-        historyMonthCount: viewMode === 'future' ? 0 : PANEL_HISTORY_MONTH_COUNT,
+        historyMonthCount: viewMode === 'history' ? PANEL_HISTORY_MONTH_COUNT : 0,
+        includeCurrentMonthActual: viewMode === 'detail',
       }),
     enabled: active && Boolean(filters.versionId),
     staleTime: 0,
@@ -247,7 +251,7 @@ export function ForecastHorizonPanel({
         categories: filters.categories?.length ? filters.categories : undefined,
         profileSegment: filters.profileSegment || undefined,
         pendingCalibration: filters.pendingCalibration || undefined,
-        historyMonthCount: mode === 'wide' ? 0 : PANEL_HISTORY_MONTH_COUNT,
+        historyMonthCount: mode === 'wide' || mode === 'detail' ? 0 : PANEL_HISTORY_MONTH_COUNT,
         productScope,
       });
     } catch (err) {
@@ -301,8 +305,6 @@ export function ForecastHorizonPanel({
   const useV41DetailColumns = Boolean(
     horizon?.items.some((row) => row.months.some((cell) => isAllCatV41ForecastCell(cell))),
   );
-  const detailFactorColCount = useV41DetailColumns ? 4 : 7;
-  const historyPadding = Array.from({ length: detailFactorColCount + 2 }, () => '-');
   const canExport = Boolean(filters.versionId) && (horizon?.total ?? 0) > 0;
 
   return (
@@ -522,7 +524,6 @@ export function ForecastHorizonPanel({
           <table className="min-w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-text-sub">
-                <th className="p-2 font-normal">时段</th>
                 <th className="p-2 font-normal">SKU</th>
                 <th className="p-2 font-normal">区域</th>
                 <th className="p-2 font-normal">平台</th>
@@ -551,54 +552,18 @@ export function ForecastHorizonPanel({
                 <th className="p-2 font-normal">生效日均</th>
                 <th className="p-2 font-normal">系统预测</th>
                 <th className="p-2 font-normal">校准值</th>
+                <th className="p-2 font-normal" title={DETAIL_CURRENT_MONTH_ACTUAL_HELP}>
+                  实际日均
+                </th>
               </tr>
             </thead>
             <tbody>
-              {horizon.items.flatMap((row) => [
-                ...(row.historyMonths ?? []).map((cell) => (
-                  <tr
-                    key={`hist-${row.skuId}-${row.station}-${row.platform}-${cell.monthLabel}`}
-                    className="border-b border-border/60"
-                  >
-                    <td className="p-2 text-text-sub">历史</td>
-                    <td className="p-2">
-                      {onSkuClick ? (
-                        <button
-                          type="button"
-                          className="text-left text-primary hover:underline"
-                          onClick={() =>
-                            onSkuClick(row, skuClickCtx(row))
-                          }
-                        >
-                          {row.skuCode}
-                        </button>
-                      ) : (
-                        row.skuCode
-                      )}
-                      <div className="max-w-[120px] truncate text-xs text-text-sub" title={row.category ?? ''}>
-                        {row.category ?? '-'}
-                      </div>
-                    </td>
-                    <td className={FORECAST_DIMENSION_CELL_CLASS}>
-                      {formatSalesRegionLabel(row.salesRegion)}
-                    </td>
-                    <td className={FORECAST_DIMENSION_CELL_CLASS}>{channelLabel(row.platform)}</td>
-                    <td className="p-2 font-numeric whitespace-nowrap">{cell.monthLabel}</td>
-                    <td className="p-2">{formatLifecycleLabel(row.lifecycle)}</td>
-                    {historyPadding.map((pad, idx) => (
-                      <td key={`hist-pad-${cell.monthLabel}-${idx}`} className="p-2">
-                        {pad}
-                      </td>
-                    ))}
-                    <td className="p-2 font-numeric">{formatFactor(cell.actualDailyAvg)}</td>
-                  </tr>
-                )),
-                ...row.months.map((cell) => (
+              {horizon.items.flatMap((row) =>
+                row.months.map((cell) => (
                   <tr
                     key={`fut-${row.skuId}-${row.station}-${row.platform}-${cell.monthLabel}`}
                     className="border-b border-border/60"
                   >
-                    <td className="p-2 text-text-sub">未来</td>
                     <td className="p-2">
                       {onSkuClick ? (
                         <button
@@ -680,9 +645,12 @@ export function ForecastHorizonPanel({
                     >
                       {cell.manualDailyAvg != null ? formatFactor(cell.manualDailyAvg) : '-'}
                     </td>
+                    <td className="p-2 font-numeric" title={DETAIL_CURRENT_MONTH_ACTUAL_HELP}>
+                      {formatFactor(row.currentMonthActualDailyAvg)}
+                    </td>
                   </tr>
                 )),
-              ])}
+              )}
             </tbody>
           </table>
         </div>

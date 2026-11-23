@@ -122,6 +122,7 @@ export type ForecastHorizonRow = {
     actualDailyAvg: number;
   }>;
   months: ForecastHorizonMonthCell[];
+  currentMonthActualDailyAvg?: number | null;
 };
 
 type Props = {

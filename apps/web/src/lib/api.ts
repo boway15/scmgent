@@ -4950,6 +4950,7 @@ export const api = {
     pageSize?: number;
     monthCount?: number;
     historyMonthCount?: number;
+    includeCurrentMonthActual?: boolean;
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -4971,6 +4972,7 @@ export const api = {
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.monthCount != null) qs.set('monthCount', String(params.monthCount));
     if (params?.historyMonthCount != null) qs.set('historyMonthCount', String(params.historyMonthCount));
+    if (params?.includeCurrentMonthActual) qs.set('includeCurrentMonthActual', '1');
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     return request<{
@@ -4994,6 +4996,7 @@ export const api = {
           qtySold: number;
           actualDailyAvg: number;
         }>;
+        currentMonthActualDailyAvg: number | null;
         months: Array<{
           id: string;
           forecastYear: number;

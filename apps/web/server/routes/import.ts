@@ -9,7 +9,7 @@ import {
   type ImportType,
 } from '../lib/import/handlers.js';
 import { requireImportAccess, requireMenu } from '../lib/rbac.js';
-import { assertRowCount, assertUploadFile } from '../lib/upload-guard.js';
+import { assertRowCount, assertUploadFile, getMaxRows } from '../lib/upload-guard.js';
 import {
   createImportBatch,
   finalizeImportBatch,
@@ -77,7 +77,14 @@ async function loadSalesCsvUpload(file: File): Promise<{
   }
 
   const skuRowCount = countWideCsvSkuRows(buffer);
-  assertRowCount(Array.from({ length: skuRowCount }), 'sales');
+  try {
+    assertRowCount(skuRowCount, 'sales');
+  } catch {
+    const max = getMaxRows('sales');
+    throw new Error(
+      `日销量宽表共 ${skuRowCount.toLocaleString('zh-CN')} 行，超过单次上限 ${max.toLocaleString('zh-CN')} 行`,
+    );
+  }
   return { buffer, fileName: file.name, sample, skuRowCount };
 }
 

@@ -4,12 +4,12 @@ const MAX_FILE_BYTES_LARGE = 15 * 1024 * 1024;
 const MAX_FILE_BYTES_SALES = 70 * 1024 * 1024;
 const MAX_ROWS = 5000;
 
-/** FOB 宽表导出通常 1–2 万行，高于通用粘贴导入上限；库存查询飞书明细约 3 万+ */
+/** 高于通用 5000 行。FOB / 库存宽表约 1–3 万行；sales 计日销量宽表的 SKU 行，导入按 25 行分片，文件仍限制 70MB。 */
 const MAX_ROWS_BY_IMPORT_TYPE: Record<string, number> = {
   inventory: 25_000,
   inventory_query: 50_000,
   procurement_ops: 50_000,
-  sales: 35_000,
+  sales: 200_000,
   sales_daily: 50_000,
   'cs-reply': 20_000,
   'procurement-bulk_stock_request': 20_000,
@@ -45,9 +45,10 @@ export function assertUploadFile(file: File, importType?: string): void {
   }
 }
 
-export function assertRowCount(rows: unknown[], importType?: string): void {
+export function assertRowCount(rows: unknown[] | number, importType?: string): void {
+  const count = typeof rows === 'number' ? rows : rows.length;
   const max = getMaxRows(importType);
-  if (rows.length > max) {
+  if (count > max) {
     throw new Error(`Too many rows. Maximum is ${max}`);
   }
 }

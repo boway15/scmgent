@@ -10,9 +10,20 @@
 
 ## 本目录文件
 
-| 文件 | 复制到 |
-|------|--------|
-| `cloudflared.config.example.yml` | `%USERPROFILE%\.cloudflared\config.yml`（改用户名与 Tunnel ID） |
+| 文件 | 用途 |
+|------|------|
+| `cloudflared.config.example.yml` | 复制为 `%USERPROFILE%\.cloudflared\config.yml`（改用户名与 Tunnel ID） |
+| `scm-agent-startup.ps1` | 开机：没有业务表就失败，不启动 web |
+| `scm-agent-weekly-reboot.ps1` | 周日 23:10：`pg_dump -Fc` 成功后才退出 Docker / WSL 并重启，不用 `/f` |
+| `Restore-ScmDump.ps1` | 先 `pg_restore -l`，确认后才恢复 `.dump` |
+| `Register-ScmHostTasks.ps1` | 在服务器上注册上述两个计划任务，并停用带 `/f` 的 `shutdown /r` |
+
+服务器路径以 `docs/local-server-release-sop.md` 为准（`D:\projects\scm-agent`）。注册：
+
+```powershell
+cd D:\projects\scm-agent
+.\deploy\dedicated-host\Register-ScmHostTasks.ps1
+```
 
 项目根目录还有：
 

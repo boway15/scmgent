@@ -98,7 +98,7 @@ docker compose -p scm-agent exec web sh -c "cd /app/packages/db && pnpm exec tsx
 docker compose -p scm-agent restart web
 ```
 
-> **勿再手工改** `packages/db/drizzle/meta/_journal.json`；开发机已合并完整 journal，服务器只 `git pull`。
+> **勿再手工改** `packages/db/drizzle/meta/_journal.json`。漏登记的 21 个编号 SQL 已按文件名插回，`when` 落在相邻已有迁移的时间空隙里，且最后一条 `0146` 的时间戳不变。已执行过 `0111` 的库不会重放这 21 个文件；空库会先跑 `0095_inventory_data_issues` 再跑 `0111`。核对：`pnpm --filter @scm/db journal:check`。`patch_furniture_names.sql` 是一次性数据补丁，不进 journal。
 
 ### 5. 飞书同步按钮置灰
 
@@ -191,35 +191,69 @@ docker compose -p scm-agent restart web
 
 ### 4.3 数据库回滚
 
-发布前若有备份（见第五节），可恢复：
+发布前若有备份（见第五节），可恢复。自定义格式（`.dump`，`pg_dump -Fc`）用仓库脚本，它会先 `pg_restore -l` 核对目录里有没有 `public.skus`，再停掉 web / cron 后恢复。恢复不会自动拉起 web。
 
 ```powershell
-docker compose -p scm-agent exec -T postgres psql -U scm -d scm_dev < D:\backup\scm_dev_YYYYMMDD.sql
-docker compose -p scm-agent restart web
+cd D:\projects\scm-agent
+.\deploy\dedicated-host\Restore-ScmDump.ps1 -DumpPath D:\backup\scm_dev_YYYYMMDD_HHMM.dump -ListOnly
+.\deploy\dedicated-host\Restore-ScmDump.ps1 -DumpPath D:\backup\scm_dev_YYYYMMDD_HHMM.dump -ConfirmRestore
+.\deploy\dedicated-host\scm-agent-startup.ps1
 ```
 
-> 恢复会覆盖当前库，**先停写、先备份现库**。
+旧的纯文本 `.sql` 仍用：
+
+```powershell
+docker compose -p scm-agent stop web cron
+cmd /c "docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml exec -T postgres psql -U scm -d scm_dev -v ON_ERROR_STOP=1 < D:\backup\scm_dev_YYYYMMDD.sql"
+.\deploy\dedicated-host\scm-agent-startup.ps1
+```
+
+> 恢复会覆盖当前库。11 月 17 日那份 `D:\backup\scm_dev_20261117_1129.dump` 不含 11 月 18 日到 22 日的写入。PowerShell 的 `>` 会把自定义格式备份写成文本，不要用它接收 `pg_dump -Fc`。
 
 ---
 
-## 五、备份
+## 五、备份与每周重启
 
 ### 5.1 发布前备份（建议每次大版本前）
 
+在服务器上执行。每周重启脚本用 `cmd` 把 `pg_dump -Fc` 写成二进制 `.dump`，再用 `pg_restore -l` 确认目录里有 `public.skus`。库里没有业务表时直接失败，不会重启。
+
+每周日 23:10 的计划任务是 `scm-agent-weekly-reboot`（见 5.2）：备份成功后 `docker compose stop`、`DockerCli.exe -Shutdown`、`wsl --shutdown`，最后 `shutdown /r /t 120`，**不带 `/f`**。Docker 认不出 VHDX 文件系统时会格式化数据盘，`/f` 硬杀正在写盘的引擎就会走到这一步。不要手动执行该脚本，除非确实要重启这台机器。
+
+手动备份（不重启）输出必须是 `.dump`：
+
 ```powershell
-mkdir D:\backup -ErrorAction SilentlyContinue
-$date = Get-Date -Format "yyyyMMdd_HHmm"
-docker compose -p scm-agent exec -T postgres pg_dump -U scm scm_dev > "D:\backup\scm_dev_$date.sql"
+cd D:\projects\scm-agent
+New-Item -ItemType Directory -Force -Path D:\backup | Out-Null
+$out = "D:\backup\scm_dev_$(Get-Date -Format yyyyMMdd_HHmm).dump"
+cmd /c "docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml exec -T postgres pg_dump -U scm -Fc -d scm_dev > `"$out`""
+docker run --rm -v D:\backup:/backup:ro postgres:16-alpine pg_restore -l "/backup/$(Split-Path -Leaf $out)"
 ```
 
-### 5.2 需备份的非 Git 文件
+### 5.2 开机与每周重启任务
+
+在**自动登录的同一账户**下，用管理员 PowerShell 注册一次。之后改代码只要 `git pull`，任务仍指向仓库里的脚本。
+
+```powershell
+cd D:\projects\scm-agent
+.\deploy\dedicated-host\Register-ScmHostTasks.ps1
+```
+
+| 任务 | 脚本 | 行为 |
+|------|------|------|
+| `scm-agent-startup` | `deploy/dedicated-host/scm-agent-startup.ps1` | 先只起 postgres。`public.skus` 或迁移历史不存在就写 `logs\startup.log` 并失败，不启动 web |
+| `scm-agent-weekly-reboot` | `deploy/dedicated-host/scm-agent-weekly-reboot.ps1` | 周日 23:10：`pg_dump -Fc` 成功后才正常退出 Docker / WSL 并重启 |
+
+注册脚本会停用动作里带 `shutdown` 且带 `/f` 的其他计划任务。首次安装仍手动 `docker compose up`，空库检查只约束开机任务。
+
+### 5.3 需备份的非 Git 文件
 
 | 路径 | 内容 |
 |------|------|
 | `docker-compose.public.yml` | 域名、密钥 |
 | `%USERPROFILE%\.cloudflared\config.yml` | Tunnel |
 | `%USERPROFILE%\.cloudflared\*.json` | Tunnel 凭证 |
-| `D:\backup\scm_dev_*.sql` | 数据库 |
+| `D:\backup\scm_dev_*.dump` | 数据库（`pg_dump -Fc`）。旧的 `.sql` 只用于更早的备份 |
 
 ---
 
@@ -311,7 +345,7 @@ docker stats
 | API 混用 localhost | 检查 `APP_BASE_URL`，`--force-recreate web` |
 | 菜单空 / 403 | migrate/seed（第三节） |
 | Docker 引擎挂 | 打开 Docker Desktop；`wsl -l -v` |
-| 重启后不可用 | 自动登录 + Docker 自启 + cloudflared 服务 |
+| 重启后不可用 | 看 `logs\startup.log`。若是 `no business tables`，用第五节的 `.dump` 恢复，不要在空库上 `compose up` web。同时确认周日任务已换成 `scm-agent-weekly-reboot`，没有带 `/f` 的 `shutdown /r` |
 | 磁盘满 | `docker system prune`（慎用 `-a`）；清理旧 backup |
 
 ---

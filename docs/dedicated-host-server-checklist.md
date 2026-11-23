@@ -260,8 +260,11 @@ docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
 # 只改环境变量
 docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --force-recreate web
 
-# 数据库备份
-docker compose exec -T postgres pg_dump -U scm scm_dev > D:\backup\scm_dev_%date:~0,4%%date:~5,2%%date:~8,2%.sql
+# 数据库备份（自定义格式；不要用 PowerShell 的 > 接收 -Fc）
+New-Item -ItemType Directory -Force -Path D:\backup | Out-Null
+$out = "D:\backup\scm_dev_$(Get-Date -Format yyyyMMdd_HHmm).dump"
+cmd /c "docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml exec -T postgres pg_dump -U scm -Fc -d scm_dev > `"$out`""
+docker run --rm -v D:\backup:/backup:ro postgres:16-alpine pg_restore -l "/backup/$(Split-Path -Leaf $out)"
 ```
 
 ---

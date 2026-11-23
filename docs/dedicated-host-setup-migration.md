@@ -441,19 +441,38 @@ docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --force-
 **重启专用机后**（等待 2～3 分钟）验证：
 
 ```powershell
-docker compose ps
+Get-Content D:\projects\scm-agent\logs\startup.log -Tail 20
+docker compose -p scm-agent ps
 Get-Service cloudflared
 curl.exe -s https://scm.al6s.cn/api/health
 ```
 
-### 6.2 定期备份数据库
+开机任务是 `deploy/dedicated-host/scm-agent-startup.ps1`。它发现 `scm_dev` 没有 `public.skus` 或迁移历史时会失败并写日志，不会在空库上启动 web。
+
+### 6.2 定期备份与每周重启
+
+不要用 `shutdown /r /f` 重启这台机器。Docker 如果认不出 `D:\docker\wsl\disk\docker_data.vhdx` 里的文件系统，会直接格式化数据盘。
+
+在自动登录账户的管理员 PowerShell 里注册一次：
 
 ```powershell
-$date = Get-Date -Format "yyyyMMdd"
-docker compose exec -T postgres pg_dump -U scm scm_dev > "D:\backup\scm_dev_$date.sql"
+cd D:\projects\scm-agent
+.\deploy\dedicated-host\Register-ScmHostTasks.ps1
 ```
 
-建议用 **任务计划程序** 每周执行，备份目录同步到 NAS 或另一台机器。
+周日 23:10 会先做 `pg_dump -Fc` 到 `D:\backup\scm_dev_yyyyMMdd_HHmm.dump`，核对 `pg_restore -l` 含 `public.skus`，再退出 Docker Desktop 并 `wsl --shutdown`，最后 `shutdown /r /t 120`（不带 `/f`）。备份失败或库是空的则不重启。
+
+手动备份（不重启）：
+
+```powershell
+cd D:\projects\scm-agent
+New-Item -ItemType Directory -Force -Path D:\backup | Out-Null
+$out = "D:\backup\scm_dev_$(Get-Date -Format yyyyMMdd_HHmm).dump"
+cmd /c "docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml exec -T postgres pg_dump -U scm -Fc -d scm_dev > `"$out`""
+docker run --rm -v D:\backup:/backup:ro postgres:16-alpine pg_restore -l "/backup/$(Split-Path -Leaf $out)"
+```
+
+备份目录再同步到 NAS 或另一台机器。
 
 ### 6.3 需要备份的文件（灾难恢复）
 
@@ -463,7 +482,7 @@ docker compose exec -T postgres pg_dump -U scm scm_dev > "D:\backup\scm_dev_$dat
 | `%USERPROFILE%\.cloudflared\config.yml` | Tunnel 配置 |
 | `%USERPROFILE%\.cloudflared\<TUNNEL-ID>.json` | Tunnel 凭证 |
 | `%USERPROFILE%\.cloudflared\cert.pem` | 账号证书 |
-| `D:\backup\scm_dev_*.sql` | 数据库 |
+| `D:\backup\scm_dev_*.dump` | 数据库（`pg_dump -Fc`） |
 
 ---
 

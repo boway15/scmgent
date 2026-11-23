@@ -313,10 +313,13 @@ Restart-Service cloudflared
 ### 7.2 数据库备份
 
 ```powershell
-docker compose exec postgres pg_dump -U scm scm_dev > D:\backup\scm_dev_%date:~0,4%%date:~5,2%%date:~8,2%.sql
+New-Item -ItemType Directory -Force -Path D:\backup | Out-Null
+$out = "D:\backup\scm_dev_$(Get-Date -Format yyyyMMdd_HHmm).dump"
+cmd /c "docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml exec -T postgres pg_dump -U scm -Fc -d scm_dev > `"$out`""
+docker run --rm -v D:\backup:/backup:ro postgres:16-alpine pg_restore -l "/backup/$(Split-Path -Leaf $out)"
 ```
 
-建议任务计划程序每周自动备份到另一磁盘或 NAS。
+每周重启不要用 `shutdown /f`。在服务器上注册 `deploy/dedicated-host/Register-ScmHostTasks.ps1`：周日 23:10 先做上面这种 `-Fc` 备份，再正常退出 Docker 与 WSL。备份目录再同步到另一磁盘或 NAS。
 
 ### 7.3 更新应用
 

@@ -259,7 +259,9 @@ const SECTIONS: HelpSection[] = [
         <h3 className="mt-4 font-medium text-text-main">导入规则（摘要）</h3>
         <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
           <li>仅<strong>草稿版本</strong>可导入；只写入校准日均，不覆盖系统预测。</li>
-          <li>文件须与「导出明细」一致（含「时段=未来」行）；平台列须为 AMAZON 等分平台码，<strong>「全平台」行会拒绝</strong>。</li>
+          <li>新导出的明细以「绝对月」和「校准值」为准，「实际日均」列忽略，没有「时段」列也可以导入。</li>
+          <li>带「时段=历史」的旧文件会跳过那些行；带「时段=未来」的旧文件仍可导入。</li>
+          <li>平台列须为 AMAZON 等分平台码，<strong>「全平台」行会拒绝</strong>。</li>
           <li>
             宽表/校准表/明细：空 → 跳过；数值与<strong>系统预测</strong>相同 → 跳过（不写入校准）；仅与系统不一致时写入校准值，备注「导入」。
           </li>

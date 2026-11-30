@@ -11,6 +11,10 @@ import {
   inventoryRecords,
 } from '@scm/db';
 import { getLatestTaskRun } from '../lib/task-runs.js';
+import {
+  resolveRequestProjectGroupScope,
+  skuProjectGroupCondition,
+} from '../lib/data-scope.js';
 import { requireMenu } from '../lib/rbac.js';
 import { getPrimaryPublishedVersionId, getForecastVersionById } from '../lib/forecast-version.js';
 import { listForecastAccuracy } from '../lib/forecast-accuracy.js';
@@ -26,17 +30,27 @@ type TodoItem = {
 };
 
 dashboardRoutes.get('/dashboard', requireMenu('dashboard'), async (c) => {
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const scopeCond = skuProjectGroupCondition(projectGroupScope);
+
+  const alertConds = [eq(stockAlerts.isResolved, false)];
+  if (scopeCond) alertConds.push(scopeCond);
   const [openAlerts] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(stockAlerts)
-    .where(eq(stockAlerts.isResolved, false));
+    .innerJoin(skus, eq(skus.id, stockAlerts.skuId))
+    .where(and(...alertConds));
 
+  const reorderConds = [
+    eq(reorderSuggestions.status, 'pending'),
+    isNull(reorderSuggestions.supersededAt),
+  ];
+  if (scopeCond) reorderConds.push(scopeCond);
   const [pendingReorder] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(reorderSuggestions)
-    .where(
-      and(eq(reorderSuggestions.status, 'pending'), isNull(reorderSuggestions.supersededAt)),
-    );
+    .innerJoin(skus, eq(skus.id, reorderSuggestions.skuId))
+    .where(and(...reorderConds));
 
   const [draftPlans] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -83,10 +97,12 @@ dashboardRoutes.get('/dashboard', requireMenu('dashboard'), async (c) => {
     .from(purchaseDrafts)
     .where(and(eq(purchaseDrafts.source, 'pmc'), eq(purchaseDrafts.status, 'received')));
 
+  const activeSkuConds = [eq(skus.isActive, true)];
+  if (scopeCond) activeSkuConds.push(scopeCond);
   const [activeSkus] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(skus)
-    .where(eq(skus.isActive, true));
+    .where(and(...activeSkuConds));
 
   const sevenDaysAgo = new Date();
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);

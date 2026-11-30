@@ -5,6 +5,7 @@ import { formatOverviewUpdatedAt } from '@/lib/inventory-overview-columns';
 import {
   PRODUCT_MASTER_FROZEN_COLUMN_ID,
   PRODUCT_MASTER_SKU_COLUMNS,
+  PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS,
   type ProductMasterSkuColumnDef,
 } from '@/lib/product-master-sku-columns';
 import { cn } from '@/lib/utils';
@@ -31,10 +32,36 @@ function cellText(sku: SkuOverview, columnId: string): string {
   return String(value);
 }
 
-function frozenCellStyle(width: number, isHeader: boolean): CSSProperties {
+function frozenLeftStyle(width: number, isHeader: boolean): CSSProperties {
   return {
     position: 'sticky',
     left: 0,
+    width,
+    minWidth: width,
+    maxWidth: width,
+    zIndex: isHeader ? 30 : 20,
+  };
+}
+
+function stickyRightOffset(
+  columnId: string,
+  getColumnWidth: (columnId: string) => number,
+): number | null {
+  const idx = PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS.indexOf(
+    columnId as (typeof PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS)[number],
+  );
+  if (idx < 0) return null;
+  let right = 0;
+  for (let i = idx + 1; i < PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS.length; i += 1) {
+    right += getColumnWidth(PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS[i]!);
+  }
+  return right;
+}
+
+function frozenRightStyle(width: number, right: number, isHeader: boolean): CSSProperties {
+  return {
+    position: 'sticky',
+    right,
     width,
     minWidth: width,
     maxWidth: width,
@@ -65,16 +92,28 @@ export function ProductMasterSkuTable({
           <tr className="border-b border-border">
             {columns.map((col) => {
               const width = getColumnWidth(col.id);
-              const isFrozen = col.id === PRODUCT_MASTER_FROZEN_COLUMN_ID;
+              const isFrozenLeft = col.id === PRODUCT_MASTER_FROZEN_COLUMN_ID;
+              const right = stickyRightOffset(col.id, getColumnWidth);
+              const isFrozenRight = right != null;
 
               return (
                 <th
                   key={col.id}
                   className={cn(
                     'relative overflow-hidden border-b border-border p-0 font-normal shadow-[0_1px_0_0_hsl(var(--border))]',
-                    isFrozen ? 'bg-muted shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)]' : 'bg-muted/30',
+                    isFrozenLeft
+                      ? 'bg-muted shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)]'
+                      : isFrozenRight
+                        ? 'bg-muted shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)]'
+                        : 'bg-muted/30',
                   )}
-                  style={isFrozen ? frozenCellStyle(width, true) : { width, maxWidth: width }}
+                  style={
+                    isFrozenLeft
+                      ? frozenLeftStyle(width, true)
+                      : isFrozenRight
+                        ? frozenRightStyle(width, right, true)
+                        : { width, maxWidth: width }
+                  }
                   title={headerTitle(col)}
                 >
                   <div className="truncate px-2 py-2 pr-3">
@@ -100,30 +139,49 @@ export function ProductMasterSkuTable({
             <tr key={sku.id} className="border-b border-border/60">
               {columns.map((col) => {
                 const width = getColumnWidth(col.id);
-                const isFrozen = col.id === PRODUCT_MASTER_FROZEN_COLUMN_ID;
+                const isFrozenLeft = col.id === PRODUCT_MASTER_FROZEN_COLUMN_ID;
+                const right = stickyRightOffset(col.id, getColumnWidth);
+                const isFrozenRight = right != null;
                 const frozenBase = cn(
                   'overflow-hidden bg-card',
-                  isFrozen && 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)]',
+                  isFrozenLeft && 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)]',
+                  isFrozenRight && 'shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.06)]',
                 );
-                const cellStyle: CSSProperties = isFrozen
-                  ? frozenCellStyle(width, false)
-                  : { width, maxWidth: width };
+                const cellStyle: CSSProperties = isFrozenLeft
+                  ? frozenLeftStyle(width, false)
+                  : isFrozenRight
+                    ? frozenRightStyle(width, right, false)
+                    : { width, maxWidth: width };
 
                 if (col.kind === 'replenishLight') {
+                  const light = sku.replenishLight ?? 'red';
+                  const dotClass =
+                    light === 'yellow'
+                      ? 'bg-amber-400'
+                      : light === 'green'
+                        ? 'bg-emerald-500'
+                        : 'bg-red-500';
                   return (
                     <td key={col.id} className={cn(frozenBase, 'p-2')} style={cellStyle}>
-                      <select
-                        className="h-8 w-full min-w-0 rounded-md border border-input bg-card px-2 text-xs text-text-main"
-                        value={sku.replenishLight ?? 'red'}
-                        disabled={updateLightPending}
-                        onChange={(e) =>
-                          onUpdateReplenishLight(sku.id, e.target.value as ReplenishLight)
-                        }
-                      >
-                        <option value="red">红灯</option>
-                        <option value="yellow">黄灯</option>
-                        <option value="green">绿灯</option>
-                      </select>
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={cn('inline-block h-2.5 w-2.5 shrink-0 rounded-full', dotClass)}
+                          aria-hidden
+                        />
+                        <select
+                          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-card px-1.5 text-xs text-text-main"
+                          value={light}
+                          disabled={updateLightPending}
+                          aria-label={`${sku.code} 补货亮灯`}
+                          onChange={(e) =>
+                            onUpdateReplenishLight(sku.id, e.target.value as ReplenishLight)
+                          }
+                        >
+                          <option value="red">红灯</option>
+                          <option value="yellow">黄灯</option>
+                          <option value="green">绿灯</option>
+                        </select>
+                      </div>
                     </td>
                   );
                 }

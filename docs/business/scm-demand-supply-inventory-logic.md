@@ -51,7 +51,7 @@ flowchart LR
 
 ### 0.3 关键常量速查
 
-自 2026-10 起，备货相关参数（单次补货覆盖天数、默认安全库存天数、超储阈值、滞销阈值、MOQ 取值顺序、黄灯联动、US 仓网延后）由「规则中心」（`/system/rules`，`rule_param_sets`）按 全局 → 项目组 → 仓库 分层覆盖；下表为无参数集时的默认值。补货任务与 SKU 规划页同源读取；驾驶舱与预警在第 1、2 期迁移前仍用默认值。
+自 2026-10 起，备货相关参数（单次补货覆盖天数、默认安全库存天数、超储阈值、滞销阈值、MOQ 取值顺序、黄灯联动、US 仓网延后）由「规则中心」（`/system/rules`，`rule_param_sets`）按 全局 → 项目组 → 仓库 分层覆盖；下表为无参数集时的默认值。补货任务、SKU 规划、预警、驾驶舱分档、需求计划发布快照、安全库存建议与存销分析读取同一套生效参数。出货余量与预警分档在规则中心的对应模块里维护，无参数集时仍用下表之外的代码默认（紧急 7 天、发货 15 天、分档 90/120/150/180/300）。
 
 | 常量 | 值 | 文件 |
 |------|----|------|
@@ -201,7 +201,15 @@ flowchart LR
 
 在不接正式 ERP 采购单、船司 API、供应商门户的前提下，跑通「补货建议 → PMC 计划 → 采购跟单 → 发运里程碑 → 三池供给批次 → 到仓入库」，并支持出货前不定目的仓的 `OVERSEAS` 未分配供应池确认落仓。
 
-飞书镜像列表 `bulk_stock_request`（大件备货申请）与 `purchase_follow_up`（采购跟单）是**在途/在产供给的唯一单据来源**（三池同步 `syncInventorySupplyLots`）。`bulk_stock_request.目的仓` 经 `需求单号` 关联到跟单行；无目的仓时批次留在 `OVERSEAS`。系统内历史 `purchase_drafts` / `shipments` 不再参与批次构建。
+默认 `SUPPLY_LOT_SOURCE=stock_position`：三池批次由 `stock_position_daily` 权威行生成。权威三类库存：
+
+| 对外名称 | 权威源 | 规则 |
+|----------|--------|------|
+| 海外库存 | 库存查询 | 含海外仓 + 平台仓；剔除在途仓/国内仓等 |
+| 在途 | 调拨明细视图 `vewnE7iSY4` | 运输状态=已上架不计入权威；无目的仓允许 |
+| 国内未发 | 采购跟单 | 单据状态白名单：待入库 / 部分入库 / 生产中；不指定物理仓 |
+
+Legacy 回滚时，飞书镜像 `bulk_stock_request` + `purchase_follow_up` 仍可构建批次；国内未发同样套白名单且不绑目的仓。系统内历史 `purchase_drafts` / `shipments` 不再参与批次构建。
 
 ### 2.2 核心数据表
 
@@ -234,10 +242,10 @@ flowchart TB
   PD -->|里程碑/ETA 更新| PD
   PD --> SYNC[syncInventorySupplyLots]
   SH[shipments] --> SYNC
-  REC0[inventory_records 快照] --> SYNC
+  SP0[stock_position_daily 权威行] --> SYNC
   ALLOC[inventory_dest_allocations] --> SYNC
   SYNC --> LOTS[三池 supply lots]
-  PD -->|receive| RCV[pmc_receipts + inventory_records]
+  PD -->|receive| RCV[pmc_receipts 事件]
 ```
 
 **① 补货建议**（`apps/web/server/tasks/replenishmentForecast.ts`）
@@ -276,32 +284,24 @@ flowchart TB
 
 **⑥ 三池同步** `syncInventorySupplyLots`（`inventory-supply-lot-sync.ts`）
 
-1. 读取各物理仓最新 `inventory_records`（`source = import`，排除 `IN-PRODUCTION` 与 `pmc_receipt` / 手工行），以及在产仓最新 `qty_in_production`（同样仅 `import`）。
-2. 读取飞书镜像 `procurement_list_rows`：`purchase_follow_up` 提供在途/在产单据（数量、状态、确认交期/交货日期/预计货好时间）；`bulk_stock_request` 经 `需求单号` 提供 `目的仓`。
-3. 从 `skus.encoding_meta` 取销售占比、在途分桶、最早在途/PO 上架时间。
-4. 纯函数 `buildLotsFromInputs` 构建批次（`shipments` 入参恒为空；不再读 `purchase_drafts`）。
-5. 取消旧的非 manual open 批次，按唯一键 upsert 新批次。
+默认 `SUPPLY_LOT_SOURCE=stock_position`：由 `buildLotsFromStockPositions` 按事实表权威行逐行生成批次（海外/平台→在库池，在途→在途池，工厂三阶段→未发池），不做残差。回滚 `legacy` 时走旧路径：
 
-跟单状态 → 池映射（`inventory-supply-lots.ts`）：
-
-| 跟单状态 | 池 | 无行级仓时的仓码 |
-|----------|----|------------------|
-| draft / confirmed / exception / in_production / ready_to_ship | `local` | `IN-PRODUCTION` |
-| in_transit / partial_received | `in_transit` | `OVERSEAS` |
-
-快照侧：`OVERSEAS` 可售按销售占比拆到物理仓（`pool = overseas`）；海外在途扣掉已有单据量后的残差按在途分桶拆分；在产残差（快照 − 跟单 local 量）落 `IN-PRODUCTION`，`available_at` 取周转快照中的“采购单最早上架时间”。
+1. 读取各物理仓最新 `inventory_records`（`source = import`），以及在产仓最新 `qty_in_production`。
+2. 读取飞书镜像 `procurement_list_rows`：`purchase_follow_up` / `bulk_stock_request`。
+3. 从 `skus.encoding_meta` 取销售占比与在途分桶。
+4. 纯函数 `buildLotsFromInputs` 构建批次后 upsert。
 
 **⑦ 到货入库**
 
 - 两个入口：`POST /purchase-drafts/:id/receive`（内部委托）和 `POST /pmc/plans/:id/items/:itemId/receive`（`pmc-receipt.ts`）。
 - 计划须为 `confirmed` 或 `in_progress`；目的仓按「请求 → 计划行 → 计划头」取值，必填。
-- 写 `inventory_records`（`source = pmc_receipt`）和 `pmc_receipts`（幂等键），累加 `completed_qty`；首次收货计划变 `in_progress`，全行完成变 `completed`；跟单累加 `received_qty`，变 `partial_received` / `received`。幂等键由调用方提供；命中重复键时直接返回原收货记录，跟单不再累加。
+- **只写** `pmc_receipts` 事件（幂等键），不再写 `inventory_records`；累加 `completed_qty` / 跟单 `received_qty`。规划读路径以事实表为准。
 
 **⑧ 未分配供应池**（`inventory-dest-allocation*.ts`）
 
-- 判定：`status = open` 且 `warehouse_code = OVERSEAS`。
-- 目的仓只来自迅捷经飞书同步的数据（周转快照物理仓列、大件备货「目的仓」）；**本系统不再确认落仓**，三池同步也不套用 `inventory_dest_allocations`。
-- 有销售占比时，规划/有效供给可按占比做**只读参考拆分**；无占比时生成 `unallocated_warehouse` 数据问题工单。
+- 判定：`status = open` 且 `warehouse_code = OVERSEAS` / `UNASSIGNED`。
+- 目的仓只来自飞书同步；本系统不再确认落仓。
+- 分仓确定线不灌入占比估算；UI 可展示「估算 N 件（按销售占比）」。无目的仓时出 `unassigned_stock` / `unassigned_transit` 工单。
 
 ### 2.4 关键规则与公式
 
@@ -364,8 +364,8 @@ flowchart TB
 | 采购跟踪 `PurchaseTrackingPage`（2026-10 菜单下线，路由保留） | `/pmc/tracking` |
 | 发运 `ShipmentsPage`（2026-10 菜单下线，路由保留） | `/pmc/shipments` |
 | 交期配置 `LeadTimeProfilesPage` | `/inventory/lead-time` |
-| 三池批次 `InventoryPoolsPage` | `/inventory/pools` |
-| 未分配供应池 `InventoryUnallocatedPage` | `/inventory/unallocated` |
+| 批次明细 `InventoryPoolsPage` | `/inventory/overview?tab=pools`（原 `/inventory/pools` 重定向） |
+| 未定仓 `InventoryUnallocatedPage` | `/inventory/overview?tab=unallocated` |
 | 大件备货 / 采购跟单（飞书镜像） | `/procurement/bulk-stock`、`/procurement/follow-up` |
 
 ---
@@ -384,13 +384,13 @@ flowchart TB
 | 健康灯 / 决策灯 | 覆盖天数灯 + 时间轴决策灯 | `inventory-light.ts` |
 | 安全库存 / ROP / EOQ | 覆盖天数法、Z 值法、EOQ | `safety-stock-z.ts`、`replenishment.ts` |
 | 预警 | 即时 + 7/15/30 天 horizon；每日 upsert，未命中自动结案 | `stockAlert.ts`、`stock-alert-sync.ts` |
-| 数据问题队列 | 无上架日、无占比、占比和异常 | `inventory-data-issues.ts` |
+| 数据问题队列 | 2026-11-30 下线。表 `inventory_data_issues` 保留，不再扫描写入 | — |
 
 ### 3.2 核心数据表
 
 | 表 | 唯一约束 | 说明 |
 |----|----------|------|
-| `inventory_records` | 无业务唯一键 | `qty_available`、`qty_in_transit`、`qty_in_production`、`qty_reserved`、`recorded_date`、`source`（manual/import/pmc_receipt）；规划取每个 (sku, 仓) 最新一行 |
+| `inventory_records` | 无业务唯一键 | `qty_available`、`qty_in_transit`、`qty_in_production`、`qty_reserved`、`recorded_date`、`source`（manual/import/pmc_receipt）；规划取每个 (sku, 仓) 最新一行。周转导入后，本批 SKU 上次有量、本次未写的仓（含 `OVERSEAS`、`IN-PRODUCTION`）补一行 0，避免旧数量残留；到货回写可售加、在途减 |
 | `inventory_snapshot_runs` / `inventory_daily_snapshots` | 快照行 `(snapshot_date, sku_id)` | 总览日快照，`payload` 固化当天全部字段，历史不随主数据漂移 |
 | `inventory_query_snapshot_runs` / `inventory_query_daily_snapshots` | 无 SKU 唯一约束（同一 SKU 可多行，如按销售国家） | 库存查询快照，保留飞书列原名与列顺序 |
 | `procurement_ops_snapshot_runs` / `procurement_ops_daily_snapshots` | 无 SKU 唯一约束 | 全链库存快照，列原名入 payload |
@@ -399,7 +399,7 @@ flowchart TB
 | `inventory_health_snapshots` | 索引 `(sku_id, warehouse_code, computed_at)` | 健康灯、覆盖天数、`metrics` |
 | `stock_alerts` | — | `alert_type`、`horizon_days`、`projected_stockout_date` |
 | `inventory_exceptions` | — | `stockout` / `overstock` / `slow_moving` / `lifecycle_eol` |
-| `inventory_data_issues` | `fingerprint` 去重 | 数据质量工单 |
+| `inventory_data_issues` | `fingerprint` 去重 | 历史工单表。2026-11-30 起菜单与每日扫描下线，不再写入 |
 | `channel_warehouse_prefs` | `channel` | 渠道主仓/溢出仓、尾程成本指数 |
 
 ### 3.3 端到端流程
@@ -410,29 +410,45 @@ flowchart TB
 |------|------|------|------|
 | 全链库存拉取 | 每天 06:00 | `pullAndPublishProcurementOpsFromFeishu` | 全链库存日快照（飞书 `tblWUnYLwD8UATAS`） |
 | 库存查询拉取 | 每天 07:20 | `pullAndPublishInventoryQueryFromFeishu` | 查询日快照 |
+| 调拨明细拉取 | 每天 07:30 | `pullAndPublishTransferDetailFromFeishu`（视图 `vewnE7iSY4`） | `transfer_detail_daily_snapshots` |
 | 库存周转拉取 | 每天 07:40 | `executeBitableSync('inventory_turnover')`；有错误则**不发布**当日快照（`assertSnapshotPublishable`） | `inventory_records`、SKU `encoding_meta`、总览日快照 |
-| 影子长表构建 | 每日流水线内（数据问题扫描前） | `buildWarehouseStockFacts` | `warehouse_stock_facts`：SKU×仓×状态；**默认不写 `inventory_records`、不驱动补货** |
+| 库存事实表构建 | 每日流水线内 | `buildStockPosition` | `stock_position_daily`：权威=查询/调拨/跟单；对照=周转 + 查询/全链拆列 reference |
+| 事实表对比 | 每日流水线内 | `runStockPositionCompare` | `stock_position_compare_daily`：新旧有效供给影子对比 |
 
-**`warehouse_stock_facts`（影子长表）**：从库存查询 / 全链库存宽表按「状态前缀_仓库后缀」拆列。`bucket` 为 `on_hand` / `transfer_transit` / `allocated_not_shipped` / `eta_bucket`。在库优先全链、调拨在途优先查询；合计列不拆仓；未知仓保留原文并出 `unmapped_warehouse`。规划头寸默认仍用周转合计 × 销售占比；仅当环境变量 `INVENTORY_POSITION_SOURCE=warehouse_facts` 时，可售/调拨在途改读长表 `selected` 行。
+**阶段口径（权威）**
 
-业务日按上海时区（`getShanghaiBusinessDate`），同一 `snapshot_date` 只有一个 published 批次。周转行通过 `parseTurnoverWarehouseBuckets`（`turnover-bucket-warehouse.ts`）拆到美东/美西等物理仓；拆不出时只记 `OVERSEAS` 合计。
+| stage | 来源 | 说明 |
+|-------|------|------|
+| `overseas` / `platform` | 库存查询「海外仓库存_*」 | 经仓区归类；对外合计为「海外库存」 |
+| `transit` | 调拨明细视图 | 已上架不计权威；目的仓可映射则 `actual`，否则 `UNASSIGNED` |
+| `factory_wip` / `factory_ready` / `factory_pending` | 采购跟单镜像 | 仅待入库 / 部分入库 / 生产中 |
+| `excluded` | 海运在途列、退件、样品、未知仓 | 不参与有效供给 |
 
-**② 库存头寸**（`inventory-position.ts`）
+对照行（`role=reference`）来自周转台账合计，以及库存查询/全链宽表拆列（原影子长表内容）。`warehouse_stock_facts` 已退出流水线，表保留只读约 30 天后用迁移删除；回滚可读 `INVENTORY_POSITION_SOURCE=warehouse_facts`。
 
-规划主路径为 `snapshot_only`：只看 `inventory_records`，不叠加采购跟单（避免与周转表中已包含的在途/在产重复计算）。
+业务日按上海时区（`getShanghaiBusinessDate`），同一 `snapshot_date` 只有一个 published/partial 批次。
 
-**唯一入口**：单 SKU × 仓的有效供给统一由 `resolveInventoryPosition` 给出（本仓快照；本仓无可售/在途时按销售占比分摊 `OVERSEAS`）。健康度、补货任务、仓网池（`getRegionPoolSnapshot`）、AI 助手“本仓有效”、库存导出 `effective_qty` 列都使用它。`getLatestInventorySnapshot` 只返回原始快照字段，不再计算有效量；导出里的 `local_effective_qty`（可售 + 在途）保留为原始对照列。
+**② 库存头寸**（`inventory-position.ts` + `inventory-position-source.ts`）
+
+规划主路径为 `snapshot_only`。读取统一走 `loadPositionSnapshots` / `getLatestInventorySnapshot`：
+
+| `INVENTORY_POSITION_SOURCE` | 行为 |
+|-----------------------------|------|
+| `stock_position`（默认，Phase 3） | 读 `stock_position_daily` 权威行；`partial` 或缺数据时按仓回退旧台账 |
+| `turnover_share` | 读 `inventory_records`；本仓无量时按销售占比拆 `OVERSEAS`（回滚选项，保留一个发布周期） |
+| `warehouse_facts` | 可售/调拨在途读影子长表 selected 行（过渡只读） |
+
+**唯一入口**：单 SKU × 仓的有效供给统一由 `resolveInventoryPosition` 给出。`stock_position` 模式下不再用 `OVERSEAS × 销售占比` 拆供给；未定仓数量记在 `OVERSEAS`/`UNASSIGNED`，分仓确定线不灌入估算量（UI 可标「估算 N 件」）。健康度、补货、仓网池、存销立方、导出同源。
 
 \[
 \text{effectiveQty} = \text{available} + \text{inProduction} + \text{inTransit} + \text{confirmedOpen} - \text{reserved} - \text{backorder}
 \]
 
-物理仓自身有量优先；否则若分配方法为 `sales_share`，把 `OVERSEAS` 的可售/在途按占比拆到目的仓。
-
 **③ 共享分配**（`inventory-share-allocation.ts`）
 
 - 从周转快照的区域销售占比列解析权重；`|占比和 − 1| > 0.05` 时标记告警。
-- `allocateByShare`：向下取整后，余数按最大余数法分配。
+- **需求侧**分仓仍按销售占比拆；**供给侧**默认不再把 `OVERSEAS` 灌入分仓确定线。
+- `allocateByShare`：向下取整后，余数按最大余数法分配（回滚 `turnover_share` 或展示估算时用）。
 - 在途分桶：「预计 10 天上架」→ +5 天，「10–20 天」→ +15 天，「超 20 天」→ +25 天。
 
 **④ 日粒度时间轴**（`inventory-timeline.ts`）
@@ -480,24 +496,15 @@ flowchart TB
 | `overstock` | 覆盖天数 > 超储阈值（默认 180） |
 | `uncoverable_by_new_po` | 确定缺货发生在交期之内（新下单来不及） |
 
-分配方法为 `unallocated`（没有销售占比）时跳过 horizon 预警，改为生成数据问题工单。预警通过飞书群推送，可选 Dify 生成摘要。
+分配方法为 `unallocated`（没有销售占比）时跳过 horizon 预警。预警通过飞书群推送，可选 Dify 生成摘要。
 
 **每日覆盖（快照）**：`runStockAlert` 每轮先将全部 `is_resolved=false` 结案，再写入本轮去重后的命中行；`coverage_short` / `overstock` 等时间轴派生预警仅在**时间轴决策灯**为黄/红/蓝时落库（避免绿灯 SKU 刷量）。列表「待处理」= **本轮快照**，不是历史堆积。人工「标记已处理」仍可用；若风险未消失，下次扫描会重新出现。
 
 **库存风险看板（规划）**：驾驶舱按可规划 SKU 全网可售天数出概览——已断货、即将断货（原调价档拆分）、紧急发货、发货、90/120 天下单、健康 120–150、轻度超备 151–180、超备 181–300、确定性滞销 >300。点卡片进 **SKU 全网** 明细。同一 SKU 只进最紧急的一档。全网需求曲线与规划页、补货任务相同：已采纳需求计划优先，否则用已发布预测。建议件数先按总提前期加安全库存算缺口，再把单次下单数量封顶为从今天起 30 天规划需求，有缺口再抬到商品起订量；不再把整段交期一次下完。全网可售到达 150 天只清掉 90/120/150 天对照缺口；只要可售还没盖住交期加安全库存，仍会给出建议，但单次不超过 30 天需求。建议发货仍用 45/60 天海外缺口判断要不要发，单次数量同样不超过这 30 天规划需求；近 30 天需求为 0 时不封顶，缺口为 0 不下单、不发货。这个 30 天按需求曲线，不是表上「近 30 天销量」（断货时实际销量会被压到接近 0）。绿灯安全覆盖进入 151–180；灰灯滞销按可售天数进 181–300 或 >300。没有已发布预测且周转日均为空时按日均 0 计，有库存则覆盖封顶 9999 天（进确定性滞销）。无周转头寸、算不出库存数量的行仍不进档。详见 [`docs/prd/inventory-alerts-dual-view.md`](../prd/inventory-alerts-dual-view.md)。
 
-**⑦ 数据问题队列**（`inventory-data-issues.ts`）
+**⑦ 数据问题队列（2026-11-30 下线）**
 
-与 [`analysis-only` 原则](../../apps/web/server/lib/analysis-only.ts) 一致：上架时间、销售占比、目的仓等均来自迅捷→飞书同步。队列**只负责检出、提醒、可导出**，不在本系统 PATCH 源事实；修正后由每日 `inventory_data_issue_scan` 自动结案（`autoResolved`）。页面上的「处理中 / 已解决」仅作列表降噪，**不构成** SOP 业务闭环。
-
-| 类型 | 条件 | 影响模块 | 典型源系统动作 |
-|------|------|----------|----------------|
-| `missing_available_at` | open 批次 `date_unknown` 或缺 `available_at` | timeline | 迅捷跟单/备货维护 ETA、可售日 |
-| `unallocated_warehouse` | 海外在库 >0 但没有销售占比 | horizon | 迅捷维护分仓销售占比 |
-| `share_sum_mismatch` | 占比和偏差 >5% | planning | 迅捷校正各仓占比使合计 ≈100% |
-| `unmapped_warehouse` | 影子长表仓后缀不在 8 区映射 | planning | 迅捷确认仓名；系统补仓码映射 |
-| `position_source_mismatch` | 查询 vs 全链同仓同状态超 20 件或 15% | planning | 迅捷核对两表数量 |
-| `position_share_gap` | 影子在库 vs 周转合计×占比超阈值 | planning | 对照用；2026-10 起不再写入队列 |
+菜单、每日扫描、导出和「已知悉」已停用。`inventory_data_issues` 表保留，不再写入。缺可用日的批次仍不进时间轴；没有销售占比时，分仓需求仍回退全站。未映射的站点或仓库在区域映射页「待配置」查看。
 
 ### 3.4 公式与参数
 
@@ -542,8 +549,6 @@ flowchart TB
 | GET | `/inventory/planning/:skuId` | SKU 规划视图。无 `warehouse` / `scope=network` / `warehouse=ALL` → **网络供应**（`buildSkuNetworkTimeline` + 三池汇总 + 分仓一览）；带物理仓码 → **分仓规划**（单仓时间轴 + 分配 + 需求门禁）。响应含 `scope: network \| warehouse` |
 | GET | `/planning/dashboard` | 规划看板 KPI |
 | GET / POST | `/inventory/health`、`/recompute`、`/history` | 健康度 |
-| GET / PATCH | `/inventory/data-issues` | 数据问题队列（PATCH 仅允许 `dismissed`） |
-| GET | `/inventory/data-issues/export` | 数据问题 CSV 导出（与列表筛选一致） |
 | GET / PATCH | `/inventory/exceptions` | 库存异常工单 |
 | GET / PUT / POST | `/safety-stock`、`/suggestions`、`/:skuId/suggestion`、`/:skuId`、`/:skuId/calculate` | 安全库存配置与建议 |
 | GET / PATCH | `/alerts`、`/alerts/:id/resolve` | 预警 |
@@ -558,7 +563,6 @@ flowchart TB
 | 规划看板 `PlanningDashboardPage` | `/inventory/planning-dashboard` |
 | 安全库存 `SafetyStockPage` | `/inventory/safety` |
 | 预警 `AlertsPage` | `/inventory/alerts` |
-| 数据问题 `InventoryDataIssuesPage` | `/inventory/data-issues` |
 
 #### 规划入口健康灯与供应舱（2026-09）
 
@@ -568,14 +572,14 @@ SKU 规划入口（`SkuPlanningEntryPage`）列表列展示**库存健康灯**�
 
 页面 `SkuInventoryPlanningPage`，数据来自 `GET /inventory/planning/:skuId`（`inventory-planning-service.ts` → `SkuPlanningView`）。开放批次是另一路只读查询（`GET /inventory/pools`），**不回写**规划头寸。
 
-同一页上有三套互不相加的数，先分清再看某一列：
+同一页按阶段读事实表（默认）或旧台账（回滚），再叠时间轴：
 
 | 对象 | 回答的问题 | 上游数据源 | 本库落点 |
 |------|------------|------------|----------|
-| 有效供给、销售占比 | 周转快照里，这个物理仓现在记了多少可规划库存 | 迅捷 → 飞书「库存周转」，每天 07:40 拉取。占比、在途分桶在周转行；「采购单最早上架时间」「最早在途上架时间」写入 SKU `encoding_meta` | `inventory_records` 每个 (SKU, 仓) 最新一行；`skus.encoding_meta` |
-| 开放批次 / 可用日 | 三池里还有哪些未关闭批次、预计哪天海外可售 | 周转在产/在途残差，加上采购跟单（飞书跟单列表，每天 08:05）和发运台账。三池同步在每日流水线第一步 | `inventory_supply_lots` |
-| 断货日 / 建议量 / 覆盖天数 | 已能进时间轴的批次逐日扣需求后，哪天确定线见底 | 上表批次中通过入档的子集 + 需求（已采纳需求计划，否则已发布销售预测，再否则销量历史）+ 交期 Profile | 不落库，请求时 `projectDailyInventory` |
-| 分仓健康灯 | 该仓上次流水线判定的决策灯 | 每日库存流水线里的补货任务写入，**不是**打开规划页时重算 | `inventory_health_snapshots` 该仓最新一条 |
+| 有效供给 | 海外仓 / 平台仓 / 在途 / 国内工厂现在各有多少 | 查询分仓 + 调拨明细 + 采购跟单（事实表权威行）；周转为对照 | `stock_position_daily`（`role=authority`）；回滚时 `inventory_records` |
+| 开放批次 / 可用日 | 三池未关闭批次与预计海外可售日 | 事实表生成，或旧路径：周转残差 + 跟单 | `inventory_supply_lots` |
+| 断货日 / 建议量 / 覆盖天数 | 入档批次逐日扣需求后确定线见底日 | 批次子集 + 需求 + 交期 Profile | 请求时 `projectDailyInventory` |
+| 分仓健康灯 | 该仓上次流水线决策灯 | 补货任务写入，非打开页重算 | `inventory_health_snapshots` |
 
 页面上悬停带虚线下划线的字段名，可以看到与上表一致的数据源和算法（中文为主，必要处保留英文仓码/字段名作对照）。
 
@@ -654,7 +658,7 @@ SKU 规划入口（`SkuPlanningEntryPage`）列表列展示**库存健康灯**�
 | 字段 | 定义 | 算法 |
 |------|------|------|
 | 健康灯 | 时间轴决策灯，决定要不要补 | `calcTimelineDecisionHealth`。灰：生命周期滞销/停售，或日均 ≤ 0.1 且确定覆盖 ≥ 90 天。红：确定缺货日 ≤ 今天+总交期，或 `uncoverableByNewPo`。黄：建议量 > 0，或破安全日 ≤ 今天+总交期+安全天数。蓝：建议量 = 0 且确定覆盖 > 超备阈值（默认 180），或没有缺货日且今日确定余额 > 0、日均 = 0（覆盖为无穷）。其余绿。旁注「覆盖天数灯」是 `calcInventoryHealth` 影子灯，不驱动建议量 |
-| 有效供给 | 当前视图的快照头寸合计 | 网络 = 各物理仓有效供给之和（**不含**只存在于 `IN-PRODUCTION` 的在产残差）。分仓 = 该仓一条头寸。与四格、时间轴下方「当前有效供给（快照）」同一字段 |
+| 有效供给 | 当前视图的快照头寸合计 | 网络 = 各物理仓有效供给之和 + `IN-PRODUCTION` 最新在产快照数量（`effectiveQtyWithProductionFallback`，与预警、仓网池同口径）。分仓 = 该仓一条头寸，不含在产。与四格、时间轴下方「当前有效供给（快照）」同一字段 |
 | 覆盖天数 | 确定供给还能撑几天 | 有确定缺货日：该日与今天的日历差。否则：时间轴今天的确定余额 / 日均；日均 ≤ 0 且今日确定余额 > 0 时显示「无消耗」（无穷） |
 | 建议补货量 | 新下一笔要补的件数 | 锚点 `kT = min(总交期, W)`。净缺口 `max(0, ceil(累计需求@kT + 安全库存件数 − 确定供给 − 预计供给 − 计划供给))`。单次数量不超过从今天起 30 天规划需求（含当天，`SINGLE_REPLENISHMENT_COVER_DAYS`）；近 30 天需求为 0 时不封顶。有净缺口再按 MOQ 抬升，起订量可以高于 30 天需求；净缺口为 0 则建议 0。毛缺口只用确定+预计，不按 30 天封顶，页面在两者不一致时标注「毛缺口」。窗口内需求全为 0 则建议量为 0，并清空缺货日 |
 | 断货日 | 确定线第一次见底的日期 | `stockoutDateConfirmed`：`confirmedEnding(k) ≤ 0` 的第一个 `asOf`。需求全 0 则为空，页面显示「暂无」。无时间轴时退回 `今天 + floor(覆盖天数)` |
@@ -687,7 +691,7 @@ SKU 规划入口（`SkuPlanningEntryPage`）列表列展示**库存健康灯**�
 | 在库 | open lots 中 `pool=overseas` 合计 |
 | 无可用日 | `date_unknown` 或 `available_at` 为空的 open lot 数量合计 |
 
-「网络库存位置」在网络视图下**不是**五桶都按仓相加：可售、已确认开放、已分配、欠单来自各物理仓头寸之和；「生产中」改用在产 lot 合计；「在途」改用在途 lot 合计。底部「有效供给」仍是各仓头寸之和，所以可以小于「生产中」。分仓视图五桶都来自该仓 `resolveInventoryPosition`。欠单现网恒为 0。
+「网络库存位置」在网络视图下**不是**五桶都按仓相加：可售、已确认开放、已分配、欠单来自各物理仓头寸之和；「生产中」改用在产 lot 合计；「在途」改用在途 lot 合计。底部「有效供给」= 各仓头寸之和 + 在产快照数量；「生产中」是在产批次合计，两者的在产部分来源不同，数值可能不一致。分仓视图五桶都来自该仓 `resolveInventoryPosition`。欠单现网恒为 0。
 
 供应链提前期六段相加得合计（`calcTotalLeadTime`）。网络视图的下单窗口用 `resolveNetworkOrderLeadDays`：在有销售占比或有开放批次的物理仓上取 `resolveLeadTimeForSkuWarehouse` 的最大 `totalLeadDays`，并与生产段比较后取较大值（新采购要经过生产再加物流才能可售）。没有这类仓时回退 `resolvePreShipmentLeadTimeForSku`（只计生产天数，缺省 50）。展示的六段取合计最长的那一仓；生产段仍长于所有仓时，其余五段为 0。分仓视图用目的仓 Profile 的六段。有 `profileId` 显示「已匹配交期 Profile」，否则「使用分层默认值」。
 
@@ -745,24 +749,25 @@ SKU 规划入口（`SkuPlanningEntryPage`）列表列展示**库存健康灯**�
 | 07:40 | 库存周转飞书拉取 | `POST /tasks/inventory-turnover-pull` |
 | 08:05 | 大件备货飞书拉取 | `POST /tasks/procurement-bulk-stock-pull` |
 | 08:35 | 销量飞书拉取（近 3 日长表，新行插入、已有行覆盖） | `POST /tasks/sales-daily-feishu-pull` |
-| 08:50 | 每日库存流水线（含影子长表构建 → 数据问题扫描 → 补货…） | `POST /tasks/daily-inventory-pipeline` |
+| 08:50 | 每日库存流水线（事实表构建/对比 → 补货…） | `POST /tasks/daily-inventory-pipeline` |
 | 08:25 | 采购跟单飞书拉取 | `POST /tasks/procurement-follow-up-pull` |
-| 每周一 09:00 | 补货建议生成（独立调度） | `POST /tasks/replenishment-forecast` |
+| 已并入 08:50 | 补货建议生成（不再单独每周一调度，与流水线互斥） | `POST /tasks/replenishment-forecast` |
 | 已停用 | 独立缺货预警（已并入流水线） | `POST /tasks/stock-alert` |
 
 任务接口需携带 `X-Cron-Secret`。
 
 **每日库存流水线顺序**（`apps/web/server/tasks/dailyInventoryPipeline.ts`）：
 
-1. `supply_lot_sync` 三池批次同步
-2. `warehouse_stock_facts` 分仓影子长表（查询 + 全链拆列；不写台账）
-3. `inventory_data_issue_scan` 数据问题扫描（含影子长表对账）
-4. `replenishment_forecast` 补货建议
-5. `stock_alert` 缺货 / 时间轴预警（仅可规划 SKU；本仓日均需求为 0 时不报 `stockout`）
-6. `purchase_follow_up` 跟单提醒（T-30/T-14/T-7，跟单仍为 draft 时推送）
-7. 飞书群 digest（待处理建议、开放预警、数据问题统计）
+1. `supply_lot_sync` 三池批次同步（默认由事实表生成批次）
+2. `stock_position_build` 阶段×位置事实表（对照含周转 + 查询/全链拆列）
+3. `stock_position_compare` 新旧口径影子对比
+4. `inventory_sales_cube` 存销立方（读事实表头寸）
+5. `replenishment_forecast` 补货建议
+6. `stock_alert` 缺货 / 时间轴预警
+7. `purchase_follow_up` 跟单提醒
+8. 飞书群 digest
 
-> 2026-10 起 `inventory_exception_scan` 移出流水线（无前端页面），仅保留手动触发接口。
+> 2026-10 起 `inventory_exception_scan` 移出流水线（无前端页面），仅保留手动触发接口。2026-11-30 起 `inventory_data_issue_scan` 移出流水线，菜单与扫描接口一并下线，表保留。
 
 ### 5.2 外部集成
 

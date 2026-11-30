@@ -61,9 +61,10 @@ describe('inventory-supply-lots pure', () => {
   it('maps draft statuses to pools', () => {
     assert.equal(mapDraftToLotPool('in_production'), 'local');
     assert.equal(mapDraftToLotPool('ready_to_ship'), 'local');
+    assert.equal(mapDraftToLotPool('awaiting_inbound'), 'local');
+    assert.equal(mapDraftToLotPool('partial_received'), 'local');
     assert.equal(mapDraftToLotPool('confirmed'), 'local');
     assert.equal(mapDraftToLotPool('in_transit'), 'in_transit');
-    assert.equal(mapDraftToLotPool('partial_received'), 'in_transit');
     assert.equal(mapDraftToLotPool('received'), null);
     assert.equal(mapDraftToLotPool('cancelled'), null);
   });
@@ -423,6 +424,62 @@ describe('inventory-supply-lots pure', () => {
     assert.equal(residuals[0]!.availableAt, null);
     assert.equal(residuals[0]!.dateUnknown, true);
     assert.ok(residuals[0]!.sourceId?.startsWith('transit-unalloc:'));
+  });
+
+  it('deducts same-warehouse in_transit drafts from native snapshot transit once', () => {
+    const { lots } = buildLotsFromInputs({
+      snapshots: [
+        {
+          skuId: 'sku-1',
+          warehouseCode: 'US-EAST',
+          qtyAvailable: 0,
+          qtyInTransit: 100,
+          qtyReserved: 0,
+          recordedDate: '2026-09-17',
+        },
+        {
+          skuId: 'sku-1',
+          warehouseCode: 'OVERSEAS',
+          qtyAvailable: 0,
+          qtyInTransit: 50,
+          qtyReserved: 0,
+          recordedDate: '2026-09-17',
+        },
+      ],
+      drafts: [
+        {
+          draftId: 'd-east-30',
+          skuId: 'sku-1',
+          warehouseCode: 'US-EAST',
+          status: 'in_transit',
+          openQty: 30,
+          etaAvailable: '2026-09-24',
+          remainingLogisticsDays: 0,
+        },
+        {
+          draftId: 'd-west-20',
+          skuId: 'sku-1',
+          warehouseCode: 'US-WEST',
+          status: 'in_transit',
+          openQty: 20,
+          etaAvailable: '2026-09-30',
+          remainingLogisticsDays: 0,
+        },
+      ],
+      shipments: [],
+      today: '2026-09-17',
+      defaultTransitLeadDaysByWarehouse: {},
+      allocationBySku: allocationMap('sku-1', WEST_EAST_SHARE),
+    });
+
+    const residual = (warehouseCode: string) =>
+      lots
+        .filter(
+          (l) => l.source === 'snapshot' && l.pool === 'in_transit' && l.warehouseCode === warehouseCode,
+        )
+        .reduce((sum, l) => sum + l.qty, 0);
+    assert.equal(residual('US-EAST'), 70);
+    assert.equal(residual('OVERSEAS'), 30);
   });
 
   it('keeps dated residual buckets on OVERSEAS and leaves leftover undated', () => {

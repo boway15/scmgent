@@ -268,8 +268,13 @@ safetyStockRoutes.put('/safety-stock/:skuId', requireMenu('inventory.safety'), a
     safetyStockDays?: number | null;
     safetyStockMethod?: SafetyStockMethod;
     serviceLevel?: number | null;
+    calcMethod?: 'manual' | 'eoq' | 'dify_ai';
   }>();
   const method = body.safetyStockMethod ?? 'coverage_days';
+  const calcMethod =
+    body.calcMethod === 'eoq' || body.calcMethod === 'dify_ai' || body.calcMethod === 'manual'
+      ? body.calcMethod
+      : 'manual';
   const values = {
     safetyStockQty: body.safetyStockQty,
     reorderPoint: body.reorderPoint,
@@ -293,7 +298,7 @@ safetyStockRoutes.put('/safety-stock/:skuId', requireMenu('inventory.safety'), a
       .update(safetyStockConfig)
       .set({
         ...values,
-        calcMethod: 'manual',
+        calcMethod,
         updatedAt: new Date(),
       })
       .where(eq(safetyStockConfig.id, existing.id))
@@ -307,7 +312,7 @@ safetyStockRoutes.put('/safety-stock/:skuId', requireMenu('inventory.safety'), a
       skuId,
       warehouseCode,
       ...values,
-      calcMethod: 'manual',
+      calcMethod,
     })
     .returning();
 

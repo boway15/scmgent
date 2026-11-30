@@ -99,6 +99,43 @@ describe('buildCubeRowsForSku', () => {
     assert.equal(row.primaryRisk, 'unallocated');
   });
 
+  it('no share + native physical warehouses: emit warehouse rows instead of only OVERSEAS', () => {
+    const native = new Map([
+      ['US-WEST', { qtyAvailable: 0, qtyInTransit: 75, qtyInProduction: 0 }],
+      ['US-SOUTHEAST', { qtyAvailable: 0, qtyInTransit: 65, qtyInProduction: 0 }],
+      ['US-EAST', { qtyAvailable: 0, qtyInTransit: 60, qtyInProduction: 0 }],
+      ['OVERSEAS', { qtyAvailable: 0, qtyInTransit: 135, qtyInProduction: 0 }],
+    ]);
+    const rows = buildCubeRowsForSku(
+      baseInput({
+        share: {
+          method: 'unallocated',
+          shareSum: 0,
+          shareSumWarning: false,
+          weights: [],
+        },
+        overseasAvailable: 0,
+        overseasInTransit: 135,
+        nativeByWarehouse: native,
+        sales7d: 0,
+        sales14d: 0,
+        sales30d: 0,
+        totalLeadDaysByWarehouse: new Map([
+          ['US-WEST', 30],
+          ['US-SOUTHEAST', 30],
+          ['US-EAST', 30],
+        ]),
+      }),
+    );
+    const byWh = new Map(rows.map((r) => [r.warehouseCode, r]));
+    assert.equal(byWh.get('US-WEST')?.effectiveQty, 75);
+    assert.equal(byWh.get('US-WEST')?.shareMethod, 'native_warehouse');
+    assert.equal(byWh.get('US-SOUTHEAST')?.effectiveQty, 65);
+    assert.equal(byWh.get('US-EAST')?.effectiveQty, 60);
+    assert.equal(byWh.get('OVERSEAS')?.effectiveQty, 135);
+    assert.equal(byWh.get('OVERSEAS')?.shareMethod, 'unallocated');
+  });
+
   it('no sales: sales30d/coverDays null', () => {
     const rows = buildCubeRowsForSku(
       baseInput({
@@ -152,6 +189,34 @@ describe('buildCubeRowsForSku', () => {
     assert.ok(west.coverDays! >= 180);
     // imbalance should be in east's tags (peer-based)
     assert.ok(east.riskTags.includes('imbalance'));
+  });
+
+  it('allocates Europe sales only onto DE and leaves inventory share unchanged', () => {
+    const rows = buildCubeRowsForSku(
+      baseInput({
+        share: makeShare([
+          { warehouse: 'US-EAST', weight: 0.6 },
+          { warehouse: 'DE', weight: 0.4 },
+        ]),
+        sales7d: 14,
+        sales14d: 28,
+        sales30d: 150,
+        salesByRegion: [
+          { region: 'US', sales7d: 10, sales14d: 20, sales30d: 100 },
+          { region: 'EU', sales7d: 4, sales14d: 8, sales30d: 50 },
+        ],
+        totalLeadDaysByWarehouse: new Map([
+          ['US-EAST', 30],
+          ['DE', 30],
+        ]),
+      }),
+    );
+    const east = rows.find((row) => row.warehouseCode === 'US-EAST')!;
+    const de = rows.find((row) => row.warehouseCode === 'DE')!;
+    assert.equal(east.sales30d, 100);
+    assert.equal(de.sales30d, 50);
+    assert.equal(east.qtyAvailable, 60);
+    assert.equal(de.qtyAvailable, 40);
   });
 });
 

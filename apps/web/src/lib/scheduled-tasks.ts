@@ -34,6 +34,22 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     description: '从飞书多维表格同步库存查询分仓明细快照',
   },
   {
+    id: 'transfer_detail_pull',
+    name: '调拨明细飞书拉取',
+    path: '/api/tasks/transfer-detail-pull',
+    cron: '30 7 * * *',
+    cronLabel: '每天 07:30',
+    description: '按视图 vewnE7iSY4 同步调拨明细快照（已上架保留可查，不计入权威在途）',
+  },
+  {
+    id: 'stock_position_build',
+    name: '库存事实表构建',
+    path: '/api/tasks/stock-position-build',
+    cron: '50 8 * * *',
+    cronLabel: '随每日流水线 08:50',
+    description: '按阶段×位置发布 stock_position_daily（权威+对照）；主路径在流水线内',
+  },
+  {
     id: 'inventory_turnover_pull',
     name: '库存周转飞书拉取',
     path: '/api/tasks/inventory-turnover-pull',
@@ -55,7 +71,8 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     path: '/api/tasks/daily-inventory-pipeline',
     cron: '50 8 * * *',
     cronLabel: '每天 08:50',
-    description: '三池批次同步 → 数据问题扫描 → 补货预测 → 缺货/时间轴预警 → 异常扫描 → 飞书 digest',
+    description:
+      '后台执行：三池批次同步 → 库存事实表 → 补货预测 → 缺货/时间轴预警 → 飞书 digest。与单独补货互斥',
   },
   {
     id: 'inventory_sales_cube_rebuild',
@@ -100,20 +117,13 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
       '按采购跟进「二次验货」视图同步；采购单号+SKU+需求单号+调拨单号已存在则只更新，不新增',
   },
   {
-    id: 'inventory_data_issue_scan',
-    name: '库存数据问题扫描',
-    path: '/api/tasks/inventory-data-issue-scan',
-    cron: '50 7 * * *',
-    cronLabel: '随每日流水线 08:50',
-    description: '扫描无期批次、未分仓、占比偏离，生成数据问题工单',
-  },
-  {
     id: 'replenishment_forecast',
     name: '补货建议生成',
     path: '/api/tasks/replenishment-forecast',
     cron: '0 9 * * 1',
-    cronLabel: '每周一 09:00',
-    description: '基于预测与库存位置生成补货建议',
+    cronLabel: '已并入每日流水线（原每周一）',
+    description:
+      '基于预测与库存位置生成补货建议。定时已含在每天 08:50 流水线内；手动触发与流水线互斥，勿再单独挂 crontab',
   },
   {
     id: 'download_jobs_cleanup',
@@ -129,6 +139,9 @@ export const TASK_NAME_LABELS: Record<string, string> = {
   stock_alert: '库存概览更新',
   procurement_ops_pull: '全链库存飞书拉取',
   inventory_query_pull: '库存查询飞书拉取',
+  transfer_detail_pull: '调拨明细飞书拉取',
+  stock_position_build: '库存事实表构建',
+  stock_position_compare: '库存事实表对比',
   inventory_turnover_pull: '库存周转飞书拉取',
   news_ingest: '新闻情报采集',
   procurement_bulk_stock_pull: '大件备货飞书拉取',

@@ -1,54 +1,90 @@
+import { lazy, type ComponentType } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { AppLayout } from '@/layouts/AppLayout';
 import { RequireAuth } from '@/components/RequireAuth';
 import { LoginPage } from '@/pages/LoginPage';
-import {
-  InventoryStockPage,
-  InventorySupplyPage,
-  PlanningParamsPage,
-} from '@/pages/InventoryMergedPages';
-import { LegacyTabRedirect } from '@/components/TabbedPage';
-import { SkuInventoryPlanningPage } from '@/pages/SkuInventoryPlanningPage';
-import { SkuPlanningEntryPage } from '@/pages/SkuPlanningEntryPage';
-import { InventoryDataIssuesPage } from '@/pages/InventoryDataIssuesPage';
-import { PlanningDashboardPage } from '@/pages/PlanningDashboardPage';
-import { AlertsPage } from '@/pages/AlertsPage';
-import { ReorderSuggestionsPage } from '@/pages/ReorderSuggestionsPage';
-import { PurchaseTrackingPage } from '@/pages/PurchaseTrackingPage';
-import { ShipmentsPage } from '@/pages/ShipmentsPage';
-import { RoleMenusPage } from '@/pages/RoleMenusPage';
-import { UsersPage } from '@/pages/UsersPage';
-import { ImportLegacyRedirect } from '@/components/import/ImportLegacyRedirect';
-import { PmcListPage } from '@/pages/PmcListPage';
-import { PmcDetailPage } from '@/pages/PmcDetailPage';
-import { AiChatPage } from '@/pages/AiChatPage';
-import { FobSettlementListPage } from '@/pages/FobSettlementListPage';
-import { FobSettlementDetailPage } from '@/pages/FobSettlementDetailPage';
-import { ProductMasterPage } from '@/pages/ProductMasterPage';
-import { DashboardPage } from '@/pages/DashboardPage';
-import { SalesHistoryPage } from '@/pages/SalesHistoryPage';
-import { RegionMappingPage } from '@/pages/RegionMappingPage';
-import { SalesForecastListPage } from '@/pages/SalesForecastListPage';
-import { DemandPlanPilotPage } from '@/pages/DemandPlanPilotPage';
-import { DemandPlanDetailPage } from '@/pages/DemandPlanDetailPage';
-import { SalesForecastVersionDetailPage } from '@/pages/SalesForecastVersionDetailPage';
-import { SalesAnalyticsPage } from '@/pages/SalesAnalyticsPage';
-import { InventorySalesAnalyticsPage } from '@/pages/InventorySalesAnalyticsPage';
-import { HelpCenterPage } from '@/pages/HelpCenterPage';
 import { RegisterPage } from '@/pages/RegisterPage';
-import { AuditLogsPage } from '@/pages/AuditLogsPage';
-import { NewsIntelPage } from '@/pages/NewsIntelPage';
-import { CsReplyQualityPage } from '@/pages/CsReplyQualityPage';
-import { BulkStockRequestPage, ProcurementFollowUpPage } from '@/pages/ProcurementPages';
-import { ProductCostingListPage } from '@/pages/ProductCostingListPage';
-import { ProductCostingDetailPage } from '@/pages/ProductCostingDetailPage';
+import { LegacyTabRedirect } from '@/components/TabbedPage';
+import { ImportLegacyRedirect } from '@/components/import/ImportLegacyRedirect';
 import { HomeRedirect } from '@/components/HomeRedirect';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { LEGACY_ROUTE_REDIRECTS } from '@/lib/legacy-routes';
-import { SystemTasksPage } from '@/pages/SystemTasksPage';
-import { DownloadsPage } from '@/pages/DownloadsPage';
-import { RuleCenterPage } from '@/pages/RuleCenterPage';
-import { QcReinspectionPage } from '@/pages/QcReinspectionPage';
+
+function lazyPage(loader: () => Promise<Record<string, ComponentType>>, name: string) {
+  return lazy(async () => {
+    const mod = await loader();
+    const page = mod[name];
+    if (!page) throw new Error(`页面模块缺少导出：${name}`);
+    return { default: page };
+  });
+}
+
+const DashboardPage = lazyPage(() => import('@/pages/DashboardPage'), 'DashboardPage');
+const InventoryStockPage = lazyPage(() => import('@/pages/InventoryMergedPages'), 'InventoryStockPage');
+const PlanningParamsPage = lazyPage(() => import('@/pages/InventoryMergedPages'), 'PlanningParamsPage');
+const PlanningDashboardPage = lazyPage(
+  () => import('@/pages/PlanningDashboardPage'),
+  'PlanningDashboardPage',
+);
+const SkuPlanningEntryPage = lazyPage(() => import('@/pages/SkuPlanningEntryPage'), 'SkuPlanningEntryPage');
+const SkuInventoryPlanningPage = lazyPage(
+  () => import('@/pages/SkuInventoryPlanningPage'),
+  'SkuInventoryPlanningPage',
+);
+const AlertsPage = lazyPage(() => import('@/pages/AlertsPage'), 'AlertsPage');
+const ReorderSuggestionsPage = lazyPage(
+  () => import('@/pages/ReorderSuggestionsPage'),
+  'ReorderSuggestionsPage',
+);
+const TransferSuggestionsPage = lazyPage(
+  () => import('@/pages/TransferSuggestionsPage'),
+  'TransferSuggestionsPage',
+);
+const PmcListPage = lazyPage(() => import('@/pages/PmcListPage'), 'PmcListPage');
+const PurchaseTrackingPage = lazyPage(() => import('@/pages/PurchaseTrackingPage'), 'PurchaseTrackingPage');
+const ShipmentsPage = lazyPage(() => import('@/pages/ShipmentsPage'), 'ShipmentsPage');
+const BulkStockRequestPage = lazyPage(() => import('@/pages/ProcurementPages'), 'BulkStockRequestPage');
+const ProcurementFollowUpPage = lazyPage(
+  () => import('@/pages/ProcurementPages'),
+  'ProcurementFollowUpPage',
+);
+const PmcDetailPage = lazyPage(() => import('@/pages/PmcDetailPage'), 'PmcDetailPage');
+const ProductMasterPage = lazyPage(() => import('@/pages/ProductMasterPage'), 'ProductMasterPage');
+const SalesHistoryPage = lazyPage(() => import('@/pages/SalesHistoryPage'), 'SalesHistoryPage');
+const SalesForecastListPage = lazyPage(() => import('@/pages/SalesForecastListPage'), 'SalesForecastListPage');
+const DemandPlanPilotPage = lazyPage(() => import('@/pages/DemandPlanPilotPage'), 'DemandPlanPilotPage');
+const DemandPlanDetailPage = lazyPage(() => import('@/pages/DemandPlanDetailPage'), 'DemandPlanDetailPage');
+const SalesForecastVersionDetailPage = lazyPage(
+  () => import('@/pages/SalesForecastVersionDetailPage'),
+  'SalesForecastVersionDetailPage',
+);
+const SalesAnalyticsPage = lazyPage(() => import('@/pages/SalesAnalyticsPage'), 'SalesAnalyticsPage');
+const InventorySalesAnalyticsPage = lazyPage(
+  () => import('@/pages/InventorySalesAnalyticsPage'),
+  'InventorySalesAnalyticsPage',
+);
+const QcReinspectionPage = lazyPage(() => import('@/pages/QcReinspectionPage'), 'QcReinspectionPage');
+const FobSettlementListPage = lazyPage(
+  () => import('@/pages/FobSettlementListPage'),
+  'FobSettlementListPage',
+);
+const FobSettlementDetailPage = lazyPage(
+  () => import('@/pages/FobSettlementDetailPage'),
+  'FobSettlementDetailPage',
+);
+const AiChatPage = lazyPage(() => import('@/pages/AiChatPage'), 'AiChatPage');
+const HelpCenterPage = lazyPage(() => import('@/pages/HelpCenterPage'), 'HelpCenterPage');
+const UsersPage = lazyPage(() => import('@/pages/UsersPage'), 'UsersPage');
+const ProjectGroupsPage = lazyPage(() => import('@/pages/ProjectGroupsPage'), 'ProjectGroupsPage');
+const RoleMenusPage = lazyPage(() => import('@/pages/RoleMenusPage'), 'RoleMenusPage');
+const AuditLogsPage = lazyPage(() => import('@/pages/AuditLogsPage'), 'AuditLogsPage');
+const SystemTasksPage = lazyPage(() => import('@/pages/SystemTasksPage'), 'SystemTasksPage');
+const DownloadsPage = lazyPage(() => import('@/pages/DownloadsPage'), 'DownloadsPage');
+const RuleCenterPage = lazyPage(() => import('@/pages/RuleCenterPage'), 'RuleCenterPage');
+const RegionMappingPage = lazyPage(() => import('@/pages/RegionMappingPage'), 'RegionMappingPage');
+const NewsIntelPage = lazyPage(() => import('@/pages/NewsIntelPage'), 'NewsIntelPage');
+const CsReplyQualityPage = lazyPage(() => import('@/pages/CsReplyQualityPage'), 'CsReplyQualityPage');
+
 export function AppRouter() {
   return (
     <Routes>
@@ -67,13 +103,16 @@ export function AppRouter() {
             path="inventory/procurement-ops"
             element={<LegacyTabRedirect to="/inventory/overview" tab="procurement-ops" />}
           />
-          <Route path="inventory/pools" element={<InventorySupplyPage />} />
-          <Route path="inventory/data-issues" element={<InventoryDataIssuesPage />} />
+          <Route
+            path="inventory/pools"
+            element={<LegacyTabRedirect to="/inventory/overview" tab="detail" />}
+          />
           <Route
             path="inventory/unallocated"
-            element={<LegacyTabRedirect to="/inventory/pools" tab="unallocated" />}
+            element={<LegacyTabRedirect to="/inventory/overview" tab="unallocated" />}
           />
           <Route path="inventory/planning-dashboard" element={<PlanningDashboardPage />} />
+          <Route path="inventory/data-issues" element={<Navigate to="/inventory/planning-dashboard" replace />} />
           <Route path="inventory/planning" element={<SkuPlanningEntryPage />} />
           <Route path="inventory/planning/:skuId" element={<SkuInventoryPlanningPage />} />
           <Route
@@ -83,13 +122,12 @@ export function AppRouter() {
           <Route path="inventory/safety" element={<PlanningParamsPage />} />
           <Route path="inventory/alerts" element={<AlertsPage />} />
           <Route path="pmc/suggestions" element={<ReorderSuggestionsPage />} />
+          <Route path="pmc/transfer-suggestions" element={<TransferSuggestionsPage />} />
           <Route path="pmc/list" element={<PmcListPage />} />
           <Route path="pmc/tracking" element={<PurchaseTrackingPage />} />
           <Route path="pmc/shipments" element={<ShipmentsPage />} />
           <Route path="procurement/bulk-stock" element={<BulkStockRequestPage />} />
           <Route path="procurement/follow-up" element={<ProcurementFollowUpPage />} />
-          <Route path="procurement/costing" element={<ProductCostingListPage />} />
-          <Route path="procurement/costing/:id" element={<ProductCostingDetailPage />} />
           <Route path="pmc/drafts" element={<Navigate to="/pmc/tracking" replace />} />
           <Route path="pmc/:id" element={<PmcDetailPage />} />
           <Route path="data/products" element={<ProductMasterPage />} />
@@ -116,6 +154,7 @@ export function AppRouter() {
           <Route path="ai/chat" element={<AiChatPage />} />
           <Route path="help" element={<HelpCenterPage />} />
           <Route path="system/users" element={<UsersPage />} />
+          <Route path="system/project-groups" element={<ProjectGroupsPage />} />
           <Route path="system/roles" element={<RoleMenusPage />} />
           <Route path="system/logs" element={<AuditLogsPage />} />
           <Route path="system/tasks" element={<SystemTasksPage />} />

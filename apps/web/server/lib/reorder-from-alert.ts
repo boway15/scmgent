@@ -1,0 +1,141 @@
+import { and, desc, eq, isNull, or } from 'drizzle-orm';
+import { db, reorderSuggestions, skus } from '@scm/db';
+import { getSkuNetworkPlanningView } from './inventory-planning-service.js';
+import { loadMergedPublishedForecastBySkuIds } from './forecast-published-resolve.js';
+import { publishedNetworkAvgDaily } from './alert-network-coverage.js';
+import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
+import {
+  buildXunjieRemark,
+  emptyXunjieDraft,
+  mergeXunjieIntoMetrics,
+  type XunjieDraft,
+} from './reorder-xunjie.js';
+import { normalizeInventoryHealth } from './inventory-light.js';
+
+export type FromAlertInput = {
+  skuId: string;
+};
+
+export type FromAlertResult = {
+  id: string;
+  created: boolean;
+  suggestedQty: number;
+};
+
+/** 仅匹配「网络口径」建议：区域与平台都为空 */
+export function isNetworkScopeSuggestion(row: {
+  fulfillmentRegion?: string | null;
+  platform?: string | null;
+}): boolean {
+  const region = row.fulfillmentRegion?.trim() ?? '';
+  const platform = row.platform?.trim() ?? '';
+  return !region && !platform;
+}
+
+function networkPendingConditions(skuId: string) {
+  return and(
+    eq(reorderSuggestions.skuId, skuId),
+    eq(reorderSuggestions.status, 'pending'),
+    isNull(reorderSuggestions.supersededAt),
+    or(isNull(reorderSuggestions.fulfillmentRegion), eq(reorderSuggestions.fulfillmentRegion, ''))!,
+    or(isNull(reorderSuggestions.platform), eq(reorderSuggestions.platform, ''))!,
+  );
+}
+
+/**
+ * 库存概览「加入补货」：按 SKU 网络规划写入/刷新一条网络维度 pending，
+ * 不覆盖定时任务生成的区域×渠道建议。
+ */
+export async function upsertReorderSuggestionFromAlert(
+  input: FromAlertInput,
+): Promise<FromAlertResult> {
+  const [sku] = await db
+    .select({
+      id: skus.id,
+      code: skus.code,
+    })
+    .from(skus)
+    .where(eq(skus.id, input.skuId))
+    .limit(1);
+  if (!sku) {
+    throw Object.assign(new Error('SKU 不存在'), { status: 404 });
+  }
+
+  const view = await getSkuNetworkPlanningView({ skuId: sku.id });
+  const suggestedQty = view?.suggestedQty ?? 0;
+  const suggestedDate = view?.suggestedDate ?? getShanghaiBusinessDate();
+  const planningAvgDaily = view?.avgDaily ?? null;
+
+  const published = await loadMergedPublishedForecastBySkuIds([sku.id]);
+  const forecastAvgDaily = publishedNetworkAvgDaily(
+    published.get(sku.id),
+    getShanghaiBusinessDate(),
+  );
+
+  const draft: XunjieDraft = emptyXunjieDraft({
+    destWarehouse: '',
+    remark: buildXunjieRemark({
+      extra: '库存概览加入补货 · 网络口径',
+    }),
+  });
+  if (suggestedQty > 0) {
+    draft.amazonQty = suggestedQty;
+  }
+
+  const metrics = mergeXunjieIntoMetrics({}, draft, {
+    source: 'inventory_alerts',
+    scope: 'network',
+    forecastAvgDaily: forecastAvgDaily && forecastAvgDaily > 0 ? forecastAvgDaily : null,
+    planningAvgDaily,
+    planningDemandSource: view?.planningDemandSource ?? null,
+  });
+
+  const reason = '库存概览加入补货 · 网络口径';
+
+  const [existing] = await db
+    .select({ id: reorderSuggestions.id })
+    .from(reorderSuggestions)
+    .where(networkPendingConditions(sku.id))
+    .orderBy(desc(reorderSuggestions.generatedAt))
+    .limit(1);
+
+  if (existing) {
+    await db
+      .update(reorderSuggestions)
+      .set({
+        suggestedQty,
+        suggestedDate,
+        warehouseCode: null,
+        fulfillmentRegion: null,
+        platform: null,
+        reason,
+        healthStatus: normalizeInventoryHealth(view?.healthStatus) ?? null,
+        coverageDays: view?.coverageDays != null ? String(view.coverageDays) : null,
+        totalLeadDays: view?.leadTime?.totalLeadDays ?? null,
+        metrics,
+        generatedAt: new Date(),
+      })
+      .where(eq(reorderSuggestions.id, existing.id));
+    return { id: existing.id, created: false, suggestedQty };
+  }
+
+  const [inserted] = await db
+    .insert(reorderSuggestions)
+    .values({
+      skuId: sku.id,
+      suggestedQty,
+      suggestedDate,
+      warehouseCode: null,
+      fulfillmentRegion: null,
+      platform: null,
+      reason,
+      healthStatus: normalizeInventoryHealth(view?.healthStatus) ?? null,
+      coverageDays: view?.coverageDays != null ? String(view.coverageDays) : null,
+      totalLeadDays: view?.leadTime?.totalLeadDays ?? null,
+      metrics,
+      status: 'pending',
+    })
+    .returning({ id: reorderSuggestions.id });
+
+  return { id: inserted.id, created: true, suggestedQty };
+}

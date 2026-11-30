@@ -76,6 +76,7 @@ import {
   stockoutDaysFromInStockRatio,
 } from '../lib/planning-demand-gate.js';
 import { buildLatePoActions } from '../lib/planning-late-po-actions.js';
+import { coverDaysForWarehouses, enabledUnlessAnyOff } from '../rules/replenishment/apply-scope.js';
 import { createParamsResolver, finishRuleRun, loadActiveParamSets, startRuleRun } from '../rules/core/store.js';
 import type { ActiveParamSet } from '../rules/core/resolve.js';
 import {
@@ -564,13 +565,6 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     for (const region of unitResult.demandRegionsWithoutWarehouse) {
       demandRegionsWithoutWarehouse.set(region, (demandRegionsWithoutWarehouse.get(region) ?? 0) + 1);
     }
-    const usDeferEnabled = skuHealthRows.some(
-      (h) =>
-        fulfillmentRegionByWh.get(h.warehouseCode) === 'US' &&
-        resolveRuleParams({ projectGroup: sku.projectGroup, warehouse: h.warehouseCode }).values
-          .usNetworkDeferEnabled,
-    );
-
     for (const unit of unitResult.units) {
       const { health, plan } = unit;
       const coverage = health.coverage;
@@ -591,6 +585,27 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
         continue;
       }
 
+      const unitWarehouses = unit.regionWarehouseHealth.map((h) => h.warehouseCode);
+      const coverByWarehouse: Record<string, number> = {};
+      for (const code of unitWarehouses) {
+        coverByWarehouse[code] = resolveRuleParams({
+          projectGroup: sku.projectGroup,
+          warehouse: code,
+        }).values.singleCoverDays;
+      }
+      const unitCover = coverDaysForWarehouses(coverByWarehouse, skuParams.values.singleCoverDays);
+      const usDeferEnabled =
+        unit.fulfillmentRegion === 'US'
+          ? enabledUnlessAnyOff(
+              unitWarehouses.map(
+                (code) =>
+                  resolveRuleParams({ projectGroup: sku.projectGroup, warehouse: code }).values
+                    .usNetworkDeferEnabled,
+              ),
+              skuParams.values.usNetworkDeferEnabled,
+            )
+          : false;
+
       let suggestedQty = coverage.suggestedQty;
       let suggestedDate = coverage.suggestedDate;
       let decisionHealth: InventoryHealth = coverageHealthStatus;
@@ -603,7 +618,7 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
           plans: unitResult.plans,
           snapshots: rawSnapshotByKey,
           lotsByKey: openLotsByKey,
-          coverDays: skuParams.values.singleCoverDays,
+          coverDays: unitCover.coverDays,
           moq: effectiveMoq || undefined,
           now: runAt,
         });
@@ -691,6 +706,16 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
         suggestedQty,
         moq: effectiveMoq,
       });
+      health.metrics.singleCoverDays = unitCover.coverDays;
+      health.metrics.singleCoverDaysByWarehouse = unitCover.byWarehouse;
+      if (unitCover.mixed) {
+        candidate.trace.push({
+          rule: 'cover_days',
+          param: 'singleCoverDays',
+          value: unitCover.coverDays,
+          note: `区域内覆盖天数不一致，建议量按较短的 ${unitCover.coverDays} 天封顶`,
+        });
+      }
       health.metrics.ruleTrace = candidate.trace;
       if (!candidate.include) continue;
       const rawQty = suggestedQty;
@@ -822,17 +847,25 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     }
   }
 
-  const linkageBySku = new Map(
-    activeSkus.map((sku) => [sku.id, resolveRuleParams({ projectGroup: sku.projectGroup }).values.yellowLightLinkage]),
-  );
-  const eligibleItems = pending.filter((item) =>
-    shouldReplenishWithLinkage({
+  const projectGroupBySkuId = new Map(activeSkus.map((sku) => [sku.id, sku.projectGroup]));
+  const eligibleItems = pending.filter((item) => {
+    const projectGroup = projectGroupBySkuId.get(item.skuId) ?? null;
+    const triggers = Array.isArray(item.metrics.triggerWarehouses)
+      ? (item.metrics.triggerWarehouses as string[])
+      : [];
+    return shouldReplenishWithLinkage({
       replenishLight: item.replenishLight,
       needsReplenishment: true,
       spuHasRedNeedingReplenishment: item.spuId ? spuRedNeeding.has(item.spuId) : false,
-      yellowLightLinkage: linkageBySku.get(item.skuId) ?? true,
-    }),
-  );
+      yellowLightLinkage: enabledUnlessAnyOff(
+        triggers.map(
+          (code) =>
+            resolveRuleParams({ projectGroup, warehouse: code }).values.yellowLightLinkage,
+        ),
+        resolveRuleParams({ projectGroup }).values.yellowLightLinkage,
+      ),
+    });
+  });
 
   let enhancedReasons = new Map<string, string>();
   let difyEnhanced = false;

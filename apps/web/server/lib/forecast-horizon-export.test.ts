@@ -80,7 +80,19 @@ describe('forecast-horizon-export', () => {
     assert.equal(lines[1], 'SKU-A,商品A,全部,全平台,成熟,T1 主力稳定,10.00,');
   });
 
-  it('buildForecastHorizonDetailCsv exports forecast months with repeated current-month actual', () => {
+  it('buildForecastHorizonDetailCsv keeps actual daily only on the current Shanghai month', () => {
+    const now = new Date();
+    const shanghaiParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+    }).formatToParts(now);
+    const values = Object.fromEntries(shanghaiParts.map((part) => [part.type, part.value]));
+    const currentLabel = `${values.year}-${values.month}`;
+    const next = new Date(Date.UTC(Number(values.year), Number(values.month), 1));
+    const nextLabel = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    const baseMonth = sampleRow().months[0]!;
     const row = sampleRow({
       currentMonthActualDailyAvg: 10,
       historyMonths: [
@@ -93,17 +105,22 @@ describe('forecast-horizon-export', () => {
         },
       ],
       months: [
-        sampleRow().months[0]!,
         {
-          ...sampleRow().months[0]!,
-          id: 'm2',
-          month: 8,
-          monthLabel: '2026-08',
+          ...baseMonth,
+          id: 'm-current',
+          month: Number(values.month),
+          monthLabel: currentLabel,
+        },
+        {
+          ...baseMonth,
+          id: 'm-next',
+          month: next.getUTCMonth() + 1,
+          monthLabel: nextLabel,
         },
       ],
     });
     const { csv, rowCount } = buildForecastHorizonDetailCsv({
-      horizon: [{ monthLabel: '2026-07' }, { monthLabel: '2026-08' }],
+      horizon: [{ monthLabel: currentLabel }, { monthLabel: nextLabel }],
       historyHorizon: [{ monthLabel: '2026-06' }],
       items: [row],
     });
@@ -114,9 +131,14 @@ describe('forecast-horizon-export', () => {
       'SKU,区域,品类,平台,绝对月,生命周期,置信度,基线日均,T层,d6,趋势比,季节朴素,生效日均,系统预测,校准值,实际日均,调整原因',
     );
     assert.equal(lines[0]?.includes('时段'), false);
-    assert.match(lines[1]!, /^SKU-A,全部,猫砂,全平台,"=""2026-07""",成熟,高,9\.00,T1,12\.00,1\.05,10\.50,10\.00,10\.00,,10\.00,$/);
-    assert.match(lines[2]!, /^SKU-A,全部,猫砂,全平台,"=""2026-08""",/);
-    assert.match(lines[2]!, /,10\.00,10\.00,,10\.00,$/);
+    assert.match(
+      lines[1]!,
+      new RegExp(
+        `^SKU-A,全部,猫砂,全平台,"=""${currentLabel}""",成熟,高,9\\.00,T1,12\\.00,1\\.05,10\\.50,10\\.00,10\\.00,,10\\.00,$`,
+      ),
+    );
+    assert.match(lines[2]!, new RegExp(`^SKU-A,全部,猫砂,全平台,"=""${nextLabel}""",`));
+    assert.match(lines[2]!, /,10\.00,10\.00,,,$/);
     assert.equal(csv.includes('历史'), false);
     assert.equal(csv.includes('99.00'), false);
   });

@@ -20,6 +20,8 @@ import {
 } from './inventory-supply-lots.js';
 import { readTurnoverSnapshot } from './inventory-turnover-snapshot.js';
 import { buildCsv } from './csv-export.js';
+import type { ProjectGroupScope } from './data-scope.js';
+import { skuCategoryKeysInCondition, skuProjectGroupCondition } from './data-scope.js';
 import { parseProductScope, productScopeSql, type ProductScope } from './planning-accessory-filter.js';
 import {
   buildDestWarehouseByRequestNo,
@@ -70,15 +72,19 @@ async function loadLatestPhysicalSnapshots(): Promise<
 }
 
 async function loadLatestInProduction(): Promise<Array<{ skuId: string; qty: number }>> {
+  // 先取每个 SKU 最新一行再过滤 >0，否则最新为 0 时会回落到更早的正数
   const rows = await db.execute(sql`
-    SELECT DISTINCT ON (sku_id)
-      sku_id AS "skuId",
-      COALESCE(qty_in_production, 0)::int AS "qty"
-    FROM ${inventoryRecords}
-    WHERE warehouse = ${IN_PRODUCTION_WAREHOUSE}
-      AND COALESCE(qty_in_production, 0) > 0
-      AND source = 'import'
-    ORDER BY sku_id, recorded_date DESC, created_at DESC
+    SELECT "skuId", "qty"
+    FROM (
+      SELECT DISTINCT ON (sku_id)
+        sku_id AS "skuId",
+        COALESCE(qty_in_production, 0)::int AS "qty"
+      FROM ${inventoryRecords}
+      WHERE warehouse = ${IN_PRODUCTION_WAREHOUSE}
+        AND source = 'import'
+      ORDER BY sku_id, recorded_date DESC, created_at DESC
+    ) latest
+    WHERE "qty" > 0
   `);
   return Array.from(rows as unknown as Array<{ skuId: string; qty: number }>);
 }
@@ -190,8 +196,39 @@ async function loadFeishuMirrorDraftInputs(): Promise<
  */
 export async function syncInventorySupplyLots(params?: {
   today?: string;
-}): Promise<{ lotCount: number; eligibleCount: number }> {
+}): Promise<{ lotCount: number; eligibleCount: number; snapshotDate?: string | null }> {
   const today = params?.today ?? todayIso();
+
+  const { getSupplyLotSourceMode } = await import('./inventory-position-source.js');
+  if (getSupplyLotSourceMode() === 'stock_position') {
+    const { loadLatestAuthorityStockPositions } = await import('./stock-position-build.js');
+    const { buildLotsFromStockPositions } = await import(
+      './inventory-supply-lots-from-stock-position.js'
+    );
+    const authority = await loadLatestAuthorityStockPositions();
+    const built = buildLotsFromStockPositions({
+      today,
+      rows: authority.rows
+        .filter((row): row is typeof row & { skuId: string } => Boolean(row.skuId))
+        .map((row) => ({
+          skuId: row.skuId,
+          skuCode: row.skuCode,
+          stage: row.stage,
+          locationCode: row.locationCode,
+          qty: row.qty,
+          availableAt: row.availableAt,
+          dateBasis: row.dateBasis,
+          sourceRef: row.sourceRef,
+        })),
+    });
+    await persistBuiltLots(built.lots);
+    return {
+      lotCount: built.lots.length,
+      eligibleCount: built.eligibleLots.length,
+      snapshotDate: authority.snapshotDate,
+    };
+  }
+
   const snapshots = await loadLatestPhysicalSnapshots();
   const inProduction = await loadLatestInProduction();
   const draftInputs = await loadFeishuMirrorDraftInputs();
@@ -258,6 +295,21 @@ export async function syncInventorySupplyLots(params?: {
   return { lotCount: lots.length, eligibleCount: eligibleLots.length };
 }
 
+/** 同一 upsert 冲突键在一批内只能出现一次，否则 PG 报 cannot affect row a second time。 */
+export function dedupeLotsForPersist(lots: BuiltSupplyLot[]): BuiltSupplyLot[] {
+  const byKey = new Map<string, BuiltSupplyLot>();
+  for (const lot of lots) {
+    const key = `${lot.source}\0${lot.sourceId}\0${lot.pool}\0${lot.warehouseCode}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...lot });
+      continue;
+    }
+    prev.qty += lot.qty;
+  }
+  return [...byKey.values()];
+}
+
 async function persistBuiltLots(lots: BuiltSupplyLot[]) {
   // 取消非 manual 的旧 open 批次，再 upsert 新批次
   await db
@@ -270,10 +322,11 @@ async function persistBuiltLots(lots: BuiltSupplyLot[]) {
       ),
     );
 
-  if (!lots.length) return;
+  const deduped = dedupeLotsForPersist(lots);
+  if (!deduped.length) return;
 
   const now = new Date();
-  const values = lots.map((lot) => ({
+  const values = deduped.map((lot) => ({
     skuId: lot.skuId,
     warehouseCode: lot.warehouseCode,
     pool: lot.pool,
@@ -288,6 +341,8 @@ async function persistBuiltLots(lots: BuiltSupplyLot[]) {
     status: 'open' as const,
     etaEstimated: lot.etaEstimated ?? false,
     dateUnknown: lot.dateUnknown ?? lot.availableAt == null,
+    zoneCode: lot.zoneCode ?? null,
+    sourceDocNo: lot.sourceDocNo ?? null,
     updatedAt: now,
   }));
 
@@ -314,12 +369,13 @@ async function persistBuiltLots(lots: BuiltSupplyLot[]) {
           status: sql`'open'`,
           etaEstimated: sql`excluded.eta_estimated`,
           dateUnknown: sql`excluded.date_unknown`,
+          zoneCode: sql`excluded.zone_code`,
+          sourceDocNo: sql`excluded.source_doc_no`,
           updatedAt: now,
         },
       });
   }
 }
-
 function buildSupplyLotConditions(params: {
   pool?: 'overseas' | 'in_transit' | 'local';
   warehouseCode?: string;
@@ -328,8 +384,15 @@ function buildSupplyLotConditions(params: {
   q?: string;
   dateUnknown?: boolean;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }) {
   const conditions = [productScopeSql(params.productScope ?? 'goods')];
+  const scopeCond = skuProjectGroupCondition(params.projectGroupScope ?? { mode: 'all' });
+  if (scopeCond) conditions.push(scopeCond);
+  if (params.categoryKeys?.length) {
+    conditions.push(skuCategoryKeysInCondition(params.categoryKeys));
+  }
   if (!params.includeCancelled) {
     conditions.push(eq(inventorySupplyLots.status, 'open'));
   }
@@ -366,6 +429,8 @@ export async function countSupplyLots(params: {
   q?: string;
   dateUnknown?: boolean;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }) {
   const where = buildSupplyLotConditions(params);
   const [row] = await db
@@ -386,6 +451,8 @@ export async function listSupplyLots(params: {
   q?: string;
   dateUnknown?: boolean;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }) {
   const limit = params.limit ?? 500;
   const offset = params.offset ?? 0;
@@ -410,6 +477,8 @@ export async function listSupplyLots(params: {
       status: inventorySupplyLots.status,
       etaEstimated: inventorySupplyLots.etaEstimated,
       dateUnknown: inventorySupplyLots.dateUnknown,
+      zoneCode: inventorySupplyLots.zoneCode,
+      sourceDocNo: inventorySupplyLots.sourceDocNo,
       updatedAt: inventorySupplyLots.updatedAt,
     })
     .from(inventorySupplyLots)
@@ -534,6 +603,7 @@ export async function loadOpenLotsBySkuWarehouse(
       .select({
         skuId: inventorySupplyLots.skuId,
         warehouseCode: inventorySupplyLots.warehouseCode,
+        zoneCode: inventorySupplyLots.zoneCode,
         pool: inventorySupplyLots.pool,
         qty: inventorySupplyLots.qty,
         availableAt: inventorySupplyLots.availableAt,
@@ -548,10 +618,15 @@ export async function loadOpenLotsBySkuWarehouse(
       );
 
     for (const row of rows) {
-      const key = `${row.skuId}::${row.warehouseCode}`;
-      const list = grouped.get(key) ?? [];
-      list.push(mapOpenTimelineLot(row));
-      grouped.set(key, list);
+      const codes = new Set<string>([row.warehouseCode]);
+      if (row.zoneCode?.trim()) codes.add(row.zoneCode.trim());
+      const lot = mapOpenTimelineLot(row);
+      for (const code of codes) {
+        const key = `${row.skuId}::${code}`;
+        const list = grouped.get(key) ?? [];
+        list.push(lot);
+        grouped.set(key, list);
+      }
     }
   }
 
@@ -567,7 +642,13 @@ async function loadOpenLotsForSku(params: {
     eq(inventorySupplyLots.status, 'open'),
   ];
   if (params.warehouseCode) {
-    conditions.push(eq(inventorySupplyLots.warehouseCode, params.warehouseCode));
+    // 在途/海外批次可能存物理仓全称，zoneCode=仓区；分仓规划按仓区码匹配两者
+    conditions.push(
+      or(
+        eq(inventorySupplyLots.warehouseCode, params.warehouseCode),
+        eq(inventorySupplyLots.zoneCode, params.warehouseCode),
+      )!,
+    );
   }
 
   const rows = await db
@@ -619,6 +700,8 @@ export type SupplyLotExportFilters = {
   q?: string;
   dateUnknown?: boolean;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 };
 
 export function parseSupplyLotExportFilters(

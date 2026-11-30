@@ -2,15 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
+import {
+  InventoryTabShell,
+  inventoryFilterLabelClass,
+  inventoryFilterSelectClass,
+} from '@/components/InventoryTabShell';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
+import { useInventoryProjectGroupsParam } from '@/lib/inventory-project-groups-url';
 import {
   loadProcurementOpsVisibleColumns,
   saveProcurementOpsVisibleColumns,
 } from '@/lib/procurement-ops-columns';
-import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
 import { useProductScope } from '@/lib/product-scope';
 import { FeishuMirrorSnapshotTable } from '@/components/FeishuMirrorSnapshotTable';
 import { InventorySnapshotStatusLine } from '@/components/InventorySnapshotStatusLine';
@@ -22,15 +26,6 @@ import {
 } from '@/lib/feishu-mirror-column-widths';
 
 const DEFAULT_PAGE_SIZE = 20;
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 export function ProcurementOpsPage() {
   useEffect(() => {
@@ -52,6 +47,7 @@ export function ProcurementOpsPage() {
     ],
   });
   const { productScope } = useProductScope();
+  const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
   const [q, setQ] = useState('');
   const [category, setCategory] = useState('');
   const [salesCountry, setSalesCountry] = useState('');
@@ -103,11 +99,18 @@ export function ProcurementOpsPage() {
     queryFn: () => api.getProcurementOpsDates(),
   });
 
+  useEffect(() => {
+    if (snapshotDate) return;
+    const first = datesQuery.data?.items?.[0]?.snapshotDate;
+    if (first) setSnapshotDate(first);
+  }, [snapshotDate, datesQuery.data?.items]);
+
   const listQuery = useQuery({
-    queryKey: ['procurement-ops', applied, page, pageSize, snapshotDate, productScope],
+    queryKey: ['procurement-ops', applied, projectGroups, page, pageSize, snapshotDate, productScope],
     queryFn: () =>
       api.getProcurementOps({
         q: applied.q || undefined,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
         category: applied.category || undefined,
         salesCountry: applied.salesCountry || undefined,
         lifecycle: applied.lifecycle || undefined,
@@ -132,6 +135,8 @@ export function ProcurementOpsPage() {
     if (visibleColumns?.length) return visibleColumns;
     return loadProcurementOpsVisibleColumns(defaultVisible);
   }, [visibleColumns, defaultVisible]);
+
+  const selectedDate = snapshotDate || data?.selectedSnapshotDate || '';
 
   const applyFilters = () => {
     setPage(1);
@@ -168,6 +173,7 @@ export function ProcurementOpsPage() {
     try {
       await api.exportProcurementOpsCsv({
         q: applied.q || undefined,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
         category: applied.category || undefined,
         salesCountry: applied.salesCountry || undefined,
         lifecycle: applied.lifecycle || undefined,
@@ -181,33 +187,45 @@ export function ProcurementOpsPage() {
   };
 
   return (
-    <div className="space-y-4">
-      <PageHeader title="全链库存">
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={openColumnPicker}>
-            列设置
+    <>
+      <InventoryTabShell
+        title="全链库存"
+        description="飞书全链库存宽表镜像（与库存周转分维）；每日 06:00 自动同步，可切换历史日期。列头右缘可拖动调宽，点击行查看全字段。"
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={openColumnPicker}>
+              列设置
+            </Button>
+            <Button variant="outline" disabled={exporting || !data?.total} onClick={() => void onExport()}>
+              {exporting ? '导出中…' : '导出 CSV'}
+            </Button>
+          </div>
+        }
+        status={
+          <InventorySnapshotStatusLine
+            isStale={data?.isStale}
+            selectedSnapshotDate={data?.selectedSnapshotDate || selectedDate || null}
+            syncedAt={data?.syncedAt}
+            emptyMessage="尚无全链库存快照，请等待每日 06:00 任务或在系统任务页触发。"
+          />
+        }
+        cardTitle="全链库存"
+        cardHeaderRight={
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => columnWidths.resetWidths(appliedColumns)}
+          >
+            重置列宽
           </Button>
-          <Button variant="outline" disabled={exporting || !data?.total} onClick={onExport}>
-            {exporting ? '导出中…' : '导出 CSV'}
-          </Button>
-        </div>
-      </PageHeader>
-      <p className="-mt-2 mb-2 text-sm text-text-sub">
-        飞书全链库存宽表镜像（与库存周转分维）；每日 06:00 自动同步，可切换历史日期。列头右缘可拖动调宽，点击行查看全字段。
-      </p>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">筛选</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <ProductScopeSwitch />
+        }
+        toolbar={
           <div className="flex flex-wrap items-end gap-3">
-            <label className="space-y-1 text-sm">
-              <span className="text-text-sub">快照日期</span>
+            <label className={inventoryFilterLabelClass}>
+              <span>快照日期</span>
               <select
-                className="flex h-9 w-44 rounded-md border border-input bg-card px-3 text-sm text-text-main"
-                value={snapshotDate || data?.selectedSnapshotDate || ''}
+                className={inventoryFilterSelectClass}
+                value={selectedDate}
                 onChange={(e) => {
                   setSnapshotDate(e.target.value);
                   setPage(1);
@@ -224,78 +242,64 @@ export function ProcurementOpsPage() {
               </select>
             </label>
             <Input
-              className="w-44"
+              className="h-9 w-44"
               placeholder="SKU / 名称"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && applyFilters()}
             />
+            <label className="w-56 shrink-0 space-y-1 text-sm">
+              <span className="text-text-sub">项目组（可多选，不选为全部）</span>
+              <ProjectGroupSearchSelect
+                source="scoped"
+                value={projectGroups}
+                onChange={setProjectGroups}
+                placeholder="搜索项目组…"
+                className="w-full min-w-0"
+              />
+            </label>
             <Input
-              className="w-36"
+              className="h-9 w-36"
               placeholder="品类"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
             />
             <Input
-              className="w-36"
+              className="h-9 w-36"
               placeholder="销售国家"
               value={salesCountry}
               onChange={(e) => setSalesCountry(e.target.value)}
             />
             <Input
-              className="w-36"
+              className="h-9 w-36"
               placeholder="生命周期"
               value={lifecycle}
               onChange={(e) => setLifecycle(e.target.value)}
             />
             <Button onClick={applyFilters}>查询</Button>
           </div>
-          <div className="text-sm">
-            <InventorySnapshotStatusLine
-              isStale={data?.isStale}
-              selectedSnapshotDate={data?.selectedSnapshotDate}
-              syncedAt={data?.syncedAt}
-              emptyMessage="尚无全链库存快照，请等待每日 06:00 任务或在系统任务页触发。"
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-base">全链库存明细</CardTitle>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => columnWidths.resetWidths(appliedColumns)}
-          >
-            重置列宽
-          </Button>
-        </CardHeader>
-        <CardContent className="p-0 pt-0">
-          <FeishuMirrorSnapshotTable
-            columns={appliedColumns}
-            items={data?.items ?? []}
-            loading={listQuery.isLoading}
-            getWidth={columnWidths.getWidth}
-            onResizeStart={columnWidths.onResizeStart}
-            layoutKey={columnWidths.layoutKey}
-            onRowClick={(item) => setDrawerItem({ skuCode: item.skuCode, payload: item.payload })}
-          />
-          <div className="border-t p-3">
-            <ListPagination
-              page={page}
-              pageSize={pageSize}
-              total={data?.total ?? 0}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </div>
-        </CardContent>
-      </Card>
+        }
+      >
+        <FeishuMirrorSnapshotTable
+          columns={appliedColumns}
+          items={data?.items ?? []}
+          loading={listQuery.isLoading}
+          getWidth={columnWidths.getWidth}
+          onResizeStart={columnWidths.onResizeStart}
+          layoutKey={columnWidths.layoutKey}
+          onRowClick={(item) => setDrawerItem({ skuCode: item.skuCode, payload: item.payload })}
+        />
+        <ListPagination
+          page={page}
+          pageSize={pageSize}
+          total={data?.total ?? 0}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      </InventoryTabShell>
 
       <dialog
         ref={columnDialogRef}
@@ -304,7 +308,7 @@ export function ProcurementOpsPage() {
       >
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b px-4 py-3">
-            <h2 className="font-semibold">列设置</h2>
+            <h2 className="text-module-title font-semibold text-text-main">列设置</h2>
             <Button variant="outline" size="sm" onClick={() => setShowColumnPicker(false)}>
               关闭
             </Button>
@@ -354,7 +358,9 @@ export function ProcurementOpsPage() {
       >
         <div className="flex h-full flex-col">
           <div className="flex items-center justify-between border-b px-4 py-3">
-            <h2 className="font-semibold">{drawerItem?.skuCode ?? 'SKU 明细'}</h2>
+            <h2 className="text-module-title font-semibold text-text-main">
+              {drawerItem?.skuCode ?? 'SKU 明细'}
+            </h2>
             <Button variant="outline" size="sm" onClick={() => setDrawerItem(null)}>
               关闭
             </Button>
@@ -372,6 +378,6 @@ export function ProcurementOpsPage() {
           </dl>
         </div>
       </dialog>
-    </div>
+    </>
   );
 }

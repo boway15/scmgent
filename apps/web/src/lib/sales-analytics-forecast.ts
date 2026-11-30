@@ -1,5 +1,6 @@
 import type {
   ChosenModel,
+  DashboardInheritedSeasonality,
   ForecastModelType,
   ForecastPoint,
   LinearFit,
@@ -13,9 +14,13 @@ export const MODEL_NAME: Record<ForecastModelType, string> = {
   naive: '朴素法',
 };
 
-/** 与发布版预测季节限幅对齐（看板粗估） */
-export const DASHBOARD_SEASONALITY_CLIP_MIN = 0.85;
-export const DASHBOARD_SEASONALITY_CLIP_MAX = 1.15;
+/** 看板粗估的月度季节限幅。宽于发布版预测的 0.85–1.15，避免旺季、淡季被压成同一条边界。 */
+export const DASHBOARD_SEASONALITY_CLIP_MIN = 0.7;
+export const DASHBOARD_SEASONALITY_CLIP_MAX = 1.3;
+
+export function dashboardSeasonalityClipLabel(): string {
+  return `${DASHBOARD_SEASONALITY_CLIP_MIN}–${DASHBOARD_SEASONALITY_CLIP_MAX}`;
+}
 export const DASHBOARD_MIN_MONTHS_FOR_SEASONAL = 24;
 
 export type DashboardForecastPath = 'seasonal' | 'trend' | 'avg' | 'naive';
@@ -33,6 +38,12 @@ export type TrendSeasonalForecastResult = {
   avgWindow?: number;
   /** 参与拟合的最后一期标签（月度为上月末，不含当月） */
   trainingEndLabel: string;
+  /** own：本序列季节；inherited：全量季节（可能已向 1 收缩）；none：未乘季节 */
+  seasonalitySource: 'own' | 'inherited' | 'none';
+  /** 1 表示原样使用因子；小于 1 表示向 1 收缩的权重 */
+  seasonalityWeight: number;
+  /** 未结束月份按已售 + 剩余节日日预估回填；没有则为空 */
+  openMonthDetail?: OpenMonthProjection | null;
   fc: ForecastPoint[];
 };
 
@@ -84,9 +95,139 @@ function fitLinear(v: number[]): LinearFit {
   return { n, a, b, r2, my };
 }
 
-function seasonalShrinkWeight(sampleCount: number): number {
-  if (sampleCount >= 3) return 1;
-  if (sampleCount === 2) return 0.65;
+/** 两年倍数相差在此以内，且同向偏离 1，视为稳定季节（如 11/12 月活动），用满幅。 */
+const TWO_YEAR_SEASON_AGREEMENT = 1.15;
+
+/** 黑五与网一之间的周末，相对节前一周。取 2025 周日、2026 周六的观察值。 */
+export const PROMO_WEEKEND_UPLIFT = 1.38;
+/** 网一相对节前一周。2025-12-01 约为节前一周的 2.15 倍。 */
+export const CYBER_MONDAY_UPLIFT = 2.15;
+export const BLACK_FRIDAY_UPLIFT = 2.5;
+export const THANKSGIVING_UPLIFT = 1.2;
+
+export type OpenMonthDay = { date: string; qty: number };
+export type RetailDayKind = 'normal' | 'thanksgiving' | 'blackFriday' | 'promoWeekend' | 'cyberMonday';
+export type OpenMonthProjection = {
+  month: string;
+  asOf: string;
+  actualToDate: number;
+  baselineDaily: number;
+  days: Array<{ date: string; qty: number; kind: RetailDayKind }>;
+  /** 已售 + 剩余日期。 */
+  total: number;
+  /** 网一高出普通日的部分。今年落在 11 月时，从 12 月预测里扣回，避免两年历史把网一算进 12 月。 */
+  cyberMondayExtra: number;
+};
+
+function parseUtcYmd(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1));
+}
+
+function formatUtcYmd(dt: Date): string {
+  return dt.toISOString().slice(0, 10);
+}
+
+function addUtcDays(ymd: string, days: number): string {
+  const dt = parseUtcYmd(ymd);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return formatUtcYmd(dt);
+}
+
+/** 美国感恩节：11 月第四个周四。网一是其后的周一。 */
+export function thanksgivingYmd(year: number): string {
+  const first = new Date(Date.UTC(year, 10, 1));
+  const offset = (4 - first.getUTCDay() + 7) % 7;
+  return formatUtcYmd(new Date(Date.UTC(year, 10, 1 + offset + 21)));
+}
+
+export function retailDayKind(ymd: string): RetailDayKind {
+  const year = Number(ymd.slice(0, 4));
+  if (!Number.isFinite(year)) return 'normal';
+  const tg = thanksgivingYmd(year);
+  if (ymd === tg) return 'thanksgiving';
+  if (ymd === addUtcDays(tg, 1)) return 'blackFriday';
+  if (ymd === addUtcDays(tg, 2) || ymd === addUtcDays(tg, 3)) return 'promoWeekend';
+  if (ymd === addUtcDays(tg, 4)) return 'cyberMonday';
+  return 'normal';
+}
+
+function upliftForKind(kind: RetailDayKind): number {
+  if (kind === 'cyberMonday') return CYBER_MONDAY_UPLIFT;
+  if (kind === 'promoWeekend') return PROMO_WEEKEND_UPLIFT;
+  if (kind === 'blackFriday') return BLACK_FRIDAY_UPLIFT;
+  if (kind === 'thanksgiving') return THANKSGIVING_UPLIFT;
+  return 1;
+}
+
+function monthEndYmd(month: string): string {
+  const [y, m] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y ?? 1970, m ?? 1, 0)).getUTCDate();
+  return `${month}-${String(last).padStart(2, '0')}`;
+}
+
+/**
+ * 未结束的月份：已售保持不动，只补 asOf 之后的日期。
+ * 节前 7 天的日均作底，周末和网一按历史倍数放大。筛选后的序列按已售占比缩放。
+ */
+export function projectRemainingPromoDays(input: {
+  asOf: string;
+  actualToDate: number;
+  daily: OpenMonthDay[];
+}): OpenMonthProjection | null {
+  const month = input.asOf.slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(month) || input.actualToDate <= 0) return null;
+  const inMonth = input.daily.filter((d) => d.date.slice(0, 7) === month && d.date <= input.asOf);
+  const dailySum = inMonth.reduce((s, d) => s + d.qty, 0);
+  if (dailySum <= 0) return null;
+  const scale = input.actualToDate / dailySum;
+  const year = Number(month.slice(0, 4));
+  const tg = thanksgivingYmd(year);
+  const windowStart = addUtcDays(tg, -7);
+  const windowEnd = addUtcDays(tg, -1);
+  const baselinePool = inMonth.filter((d) => d.date >= windowStart && d.date <= windowEnd && d.qty > 0);
+  const pool = baselinePool.length >= 3
+    ? baselinePool
+    : inMonth.filter((d) => d.qty > 0 && retailDayKind(d.date) === 'normal');
+  if (pool.length === 0) return null;
+  const baselineDaily = pool.reduce((s, d) => s + d.qty, 0) / pool.length;
+  if (baselineDaily <= 0) return null;
+
+  const end = monthEndYmd(month);
+  const days: OpenMonthProjection['days'] = [];
+  let cyberMondayExtra = 0;
+  for (let date = addUtcDays(input.asOf, 1); date <= end; date = addUtcDays(date, 1)) {
+    const kind = retailDayKind(date);
+    const qty = Math.max(0, Math.round(baselineDaily * upliftForKind(kind) * scale));
+    days.push({ date, qty, kind });
+    if (kind === 'cyberMonday') {
+      cyberMondayExtra += Math.max(0, qty - Math.round(baselineDaily * scale));
+    }
+  }
+  const added = days.reduce((s, d) => s + d.qty, 0);
+  return {
+    month,
+    asOf: input.asOf,
+    actualToDate: input.actualToDate,
+    baselineDaily: baselineDaily * scale,
+    days,
+    total: input.actualToDate + added,
+    cyberMondayExtra,
+  };
+}
+
+function seasonalShrinkWeight(samples: number[]): number {
+  if (samples.length >= 3) return 1;
+  if (samples.length === 2) {
+    const a = samples[0]!;
+    const b = samples[1]!;
+    if (a > 0 && b > 0 && (a - 1) * (b - 1) > 0) {
+      const hi = Math.max(a, b);
+      const lo = Math.min(a, b);
+      if (hi / lo <= TWO_YEAR_SEASON_AGREEMENT) return 1;
+    }
+    return 0.65;
+  }
   return 0.35;
 }
 
@@ -137,7 +278,7 @@ function seasonalFactors(v: number[], fit: LinearFit, periods: string[]): Season
   return { sIdx, peakM, troughM, strength: mean ? (smax - smin) / mean : 0 };
 }
 
-/** 季节因子：按样本数向 1 收缩，并限幅到 [0.85, 1.15] */
+/** 季节因子：按样本数向 1 收缩，并限幅到看板区间 */
 function seasonalFactorsRobust(
   v: number[],
   fit: LinearFit,
@@ -170,7 +311,7 @@ function seasonalFactorsRobust(
   const sIdx: Record<number, number> = {};
   for (let m = 1; m <= 12; m++) {
     const normalized = mean ? rawIdx[m]! / mean : 1;
-    const shrunk = 1 + (normalized - 1) * seasonalShrinkWeight(season[m]?.length ?? 0);
+    const shrunk = 1 + (normalized - 1) * seasonalShrinkWeight(season[m] ?? []);
     sIdx[m] = clipDashboardSeasonality(shrunk);
   }
 
@@ -267,19 +408,6 @@ function forecastMonth(lastLbl: string, k: number): number {
   return mm;
 }
 
-function buildAvgModel(v: number[], isWeek: boolean): ChosenModel {
-  const fit = fitLinear(v);
-  const W = isWeek ? Math.min(8, v.length) : Math.min(6, v.length);
-  const tail = v.slice(-W);
-  const base = tail.reduce((a, b) => a + b, 0) / (W || 1);
-  return {
-    type: 'avg',
-    fit,
-    params: { W, base },
-    last: v[v.length - 1] ?? 0,
-  };
-}
-
 function emptyForecastResult(last: number): TrendSeasonalForecastResult {
   const sIdx: Record<number, number> = {};
   for (let m = 1; m <= 12; m++) sIdx[m] = 1;
@@ -294,7 +422,62 @@ function emptyForecastResult(last: number): TrendSeasonalForecastResult {
     last,
     anchor: last,
     trainingEndLabel: '',
+    seasonalitySource: 'none',
+    seasonalityWeight: 0,
     fc: [],
+  };
+}
+
+function factorAt(sIdx: Record<number, number> | undefined, month: number): number {
+  if (!sIdx) return 1;
+  const rec = sIdx as Record<string, number>;
+  const raw = rec[month] ?? rec[String(month)];
+  return Number.isFinite(raw) ? raw : 1;
+}
+
+function shrinkSeasonality(
+  sIdx: Record<number, number>,
+  weight: number,
+): { sIdx: Record<number, number>; peakM: number; troughM: number } {
+  const next: Record<number, number> = {};
+  for (let m = 1; m <= 12; m++) {
+    const raw = factorAt(sIdx, m);
+    next[m] = clipDashboardSeasonality(1 + (raw - 1) * weight);
+  }
+  let peakM = 1;
+  let troughM = 1;
+  for (let m = 1; m <= 12; m++) {
+    if (next[m]! > next[peakM]!) peakM = m;
+    if (next[m]! < next[troughM]!) troughM = m;
+  }
+  return { sIdx: next, peakM, troughM };
+}
+
+/**
+ * 全量月度季节因子。历史不足 24 个月或季节强度不够时返回 null，调用方不要借用。
+ * 在按项目组裁剪之前对合计序列调用。
+ */
+export function dashboardInheritedSeasonality(
+  series: number[],
+  periods: string[],
+  now: Date = new Date(),
+): DashboardInheritedSeasonality | null {
+  const { series: clean, periods: cleanPeriods } = preprocessForecastSeries(
+    series,
+    periods,
+    false,
+    now,
+  );
+  if (clean.length < DASHBOARD_MIN_MONTHS_FOR_SEASONAL || !cleanPeriods[0]) return null;
+  const fit = fitLinear(clean);
+  const sf = seasonalFactorsRobust(clean, fit, cleanPeriods);
+  if (sf.strength <= 0.05) return null;
+  return {
+    sIdx: sf.sIdx,
+    peakM: sf.peakM,
+    troughM: sf.troughM,
+    strength: sf.strength,
+    monthsUsed: clean.length,
   };
 }
 
@@ -398,8 +581,14 @@ function fmtPieces(n: number): string {
   return Math.round(n).toLocaleString('zh-CN');
 }
 
+function flatFactors(): Record<number, number> {
+  return Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 1]));
+}
+
 /**
- * 看板统一粗估：预处理 → 弱信号退回均线/朴素 → 否则线性趋势外推（与锚定衰减取优）× 限幅季节。
+ * 看板统一粗估。
+ * 水平取本序列：趋势够强走线性与锚定衰减的较优值；否则有斜率就只做衰减趋势，没有斜率就用近 6 期均值。
+ * 季节：本序列满 24 个月且季节明显时用自己的因子；否则借用全量因子，并按历史长短向 1 收缩。
  */
 export function trendSeasonalForecast(
   series: number[],
@@ -407,6 +596,8 @@ export function trendSeasonalForecast(
   horizon: number,
   isWeek: boolean,
   now: Date = new Date(),
+  inherited?: DashboardInheritedSeasonality | null,
+  openMonth?: { asOf: string; daily: OpenMonthDay[] } | null,
 ): TrendSeasonalForecastResult {
   if (series.length < 2 || !periods[periods.length - 1]) {
     const last = series[series.length - 1] ?? 0;
@@ -436,55 +627,76 @@ export function trendSeasonalForecast(
 
   const fit = fitLinear(clean);
   const anchor = computeAnchor(clean, isWeek);
-  let auto = chooseModel(clean, isWeek, cleanPeriods);
-
-  const insufficientSeasonalHistory =
-    !isWeek && clean.length < DASHBOARD_MIN_MONTHS_FOR_SEASONAL;
-  if (insufficientSeasonalHistory && auto.type === 'seasonal') {
-    auto = buildAvgModel(clean, isWeek);
-  }
-
+  const auto = chooseModel(clean, isWeek, cleanPeriods);
+  const n = clean.length;
   const minAvgHistory = isWeek ? 8 : 6;
-  if (auto.type === 'naive' && clean.length >= minAvgHistory) {
-    auto = buildAvgModel(clean, isWeek);
+  const avgWindow = Math.min(minAvgHistory, n);
+  const trendRel = Math.abs(fit.b) / (anchor || 1);
+  const strongTrend =
+    auto.type === 'trend' ||
+    (auto.type === 'seasonal' && n >= DASHBOARD_MIN_MONTHS_FOR_SEASONAL);
+
+  const ownSf = isWeek ? null : seasonalFactorsRobust(clean, fit, cleanPeriods);
+  const useOwnSeasonal =
+    !isWeek &&
+    auto.type === 'seasonal' &&
+    n >= DASHBOARD_MIN_MONTHS_FOR_SEASONAL &&
+    (ownSf?.strength ?? 0) > 0.05;
+
+  let sIdx = flatFactors();
+  let peakM = 1;
+  let troughM = 1;
+  let seasonalitySource: TrendSeasonalForecastResult['seasonalitySource'] = 'none';
+  let seasonalityWeight = 0;
+
+  if (useOwnSeasonal && ownSf) {
+    sIdx = ownSf.sIdx;
+    peakM = ownSf.peakM;
+    troughM = ownSf.troughM;
+    seasonalitySource = 'own';
+    seasonalityWeight = 1;
+  } else if (!isWeek && inherited && inherited.strength > 0.05) {
+    seasonalityWeight = Math.max(0, Math.min(1, n / DASHBOARD_MIN_MONTHS_FOR_SEASONAL));
+    if (seasonalityWeight > 0) {
+      const shrunk = shrinkSeasonality(inherited.sIdx, seasonalityWeight);
+      sIdx = shrunk.sIdx;
+      peakM = shrunk.peakM;
+      troughM = shrunk.troughM;
+      seasonalitySource = 'inherited';
+    }
   }
 
-  if (auto.type === 'naive' || auto.type === 'avg') {
-    const fc = modelForecast(auto, clean.length, horizon, forecastBaseLbl, isWeek);
-    return {
-      path: auto.type,
-      a: fit.a,
-      b: fit.b,
-      r2: fit.r2,
-      sIdx: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 1])),
-      peakM: 1,
-      troughM: 1,
-      last,
-      anchor: auto.type === 'avg' ? (auto.params.base ?? anchor) : last,
-      avgWindow: auto.params.W,
-      trainingEndLabel: forecastBaseLbl,
-      fc,
-    };
-  }
-
-  const sf = isWeek ? null : seasonalFactorsRobust(clean, fit, cleanPeriods);
-  const useSeasonal =
-    !isWeek && auto.type === 'seasonal' && (sf?.strength ?? 0) > 0.05;
-  const path: DashboardForecastPath = useSeasonal ? 'seasonal' : 'trend';
-  const sIdx = sf?.sIdx ?? Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, 1]));
-  const peakM = sf?.peakM ?? 1;
-  const troughM = sf?.troughM ?? 1;
+  const hasSlope = strongTrend || trendRel > 0.02;
+  const path: DashboardForecastPath = useOwnSeasonal
+    ? 'seasonal'
+    : hasSlope
+      ? 'trend'
+      : n >= minAvgHistory
+        ? 'avg'
+        : 'naive';
 
   const fc: ForecastPoint[] = [];
-  const n = clean.length;
   for (let k = 1; k <= horizon; k++) {
-    let val = computeForecastBaseLevel(fit, n, k, anchor, isWeek);
-    if (useSeasonal) {
-      val *= sIdx[forecastMonth(forecastBaseLbl, k)] ?? 1;
+    let val: number;
+    if (strongTrend) {
+      val = computeForecastBaseLevel(fit, n, k, anchor, isWeek);
+    } else if (trendRel > 0.02) {
+      val = anchor * dampedTrendFactor(fit.b, anchor, k, isWeek);
+    } else if (n >= minAvgHistory) {
+      val = anchor;
+    } else {
+      val = last;
+    }
+    if (seasonalitySource !== 'none') {
+      val *= factorAt(sIdx, forecastMonth(forecastBaseLbl, k));
     }
     if (val < 0) val = 0;
     fc.push({ ym: nextPeriodLabel(forecastBaseLbl, k, isWeek), val: Math.round(val) });
   }
+
+  const openMonthDetail = !isWeek && openMonth
+    ? applyOpenMonth(fc, series, periods, openMonth)
+    : null;
 
   return {
     path,
@@ -495,35 +707,88 @@ export function trendSeasonalForecast(
     peakM,
     troughM,
     last,
-    anchor,
+    anchor: path === 'naive' ? last : anchor,
+    avgWindow,
     trainingEndLabel: forecastBaseLbl,
+    seasonalitySource,
+    seasonalityWeight,
+    openMonthDetail,
     fc,
   };
 }
 
+function applyOpenMonth(
+  fc: ForecastPoint[],
+  series: number[],
+  periods: string[],
+  openMonth: { asOf: string; daily: OpenMonthDay[] },
+): OpenMonthProjection | null {
+  const month = openMonth.asOf.slice(0, 7);
+  const idx = periods.indexOf(month);
+  if (idx < 0) return null;
+  const projected = projectRemainingPromoDays({
+    asOf: openMonth.asOf,
+    actualToDate: series[idx] ?? 0,
+    daily: openMonth.daily,
+  });
+  if (!projected) return null;
+  const row = fc.find((p) => p.ym === month);
+  if (!row) return null;
+  row.val = projected.total;
+  if (projected.cyberMondayExtra > 0) {
+    const december = `${month.slice(0, 4)}-12`;
+    const dec = fc.find((p) => p.ym === december);
+    if (dec) dec.val = Math.max(0, dec.val - projected.cyberMondayExtra);
+  }
+  return projected;
+}
+
+function levelBasis(
+  f: Pick<TrendSeasonalForecastResult, 'path' | 'b' | 'anchor' | 'last' | 'avgWindow'>,
+): string {
+  if (f.path === 'naive') return `最新期 ${Math.round(f.last)} 件`;
+  if (f.path === 'avg') return `近 ${f.avgWindow ?? 6} 期均值 ${Math.round(f.anchor)} 件`;
+  return `趋势外推（斜率 ${signed(f.b)} 件/期，锚定 ${Math.round(f.anchor)} 件）`;
+}
+
 export function trendSeasonalRowBasis(
-  f: Pick<TrendSeasonalForecastResult, 'path' | 'b' | 'sIdx' | 'anchor' | 'last' | 'avgWindow'>,
+  f: Pick<
+    TrendSeasonalForecastResult,
+    | 'path'
+    | 'b'
+    | 'sIdx'
+    | 'anchor'
+    | 'last'
+    | 'avgWindow'
+    | 'seasonalitySource'
+    | 'seasonalityWeight'
+  >,
   ym: string,
   isWeek: boolean,
 ): string {
-  if (f.path === 'avg') {
-    return `近 ${f.avgWindow ?? 6} 期均值 ${Math.round(f.anchor)} 件`;
-  }
-  if (f.path === 'naive') {
-    return `最新期 ${Math.round(f.last)} 件`;
-  }
-  const trendPart = `趋势外推（斜率 ${signed(f.b)} 件/期，锚定 ${Math.round(f.anchor)} 件）`;
-  if (isWeek) {
-    return trendPart;
-  }
+  const level = levelBasis(f);
+  if (isWeek || f.seasonalitySource === 'none') return level;
   const mm = +(ym.split('-')[1] ?? 1);
-  return `${trendPart} × 季节因子 ${(f.sIdx[mm] ?? 1).toFixed(2)}`;
+  const factor = factorAt(f.sIdx, mm).toFixed(2);
+  if (f.seasonalitySource === 'inherited') {
+    const shrink = f.seasonalityWeight < 0.999 ? '（本序列历史不足，已向 1 收缩）' : '';
+    return `${level} × 全量季节因子 ${factor}${shrink}`;
+  }
+  return `${level} × 季节因子 ${factor}`;
 }
 
-export function trendSeasonalPanelTag(isWeek: boolean): string {
-  return isWeek
-    ? '近8周锚定 + 衰减趋势'
-    : '趋势外推 + 限幅季节（0.85–1.15）';
+export function trendSeasonalPanelTag(
+  isWeek: boolean,
+  path: DashboardForecastPath = 'seasonal',
+  seasonalitySource: TrendSeasonalForecastResult['seasonalitySource'] = 'own',
+): string {
+  if (isWeek) return '近8周锚定 + 衰减趋势';
+  const clip = dashboardSeasonalityClipLabel();
+  if (seasonalitySource === 'inherited') return `本序列水平 × 全量季节（${clip}）`;
+  if (path === 'avg') return '近6期均值';
+  if (path === 'naive') return '最新期外推';
+  if (path === 'trend') return '趋势外推';
+  return `趋势外推 + 限幅季节（${clip}）`;
 }
 
 export type FitConfidence = '较高' | '中等' | '偏低';
@@ -551,12 +816,35 @@ export function trendSeasonalModelLabel(
 export function trendSeasonalModelReason(
   f: Pick<
     TrendSeasonalForecastResult,
-    'path' | 'a' | 'b' | 'r2' | 'sIdx' | 'peakM' | 'troughM' | 'last' | 'anchor' | 'avgWindow'
+    | 'path'
+    | 'a'
+    | 'b'
+    | 'r2'
+    | 'sIdx'
+    | 'peakM'
+    | 'troughM'
+    | 'last'
+    | 'anchor'
+    | 'avgWindow'
+    | 'seasonalitySource'
+    | 'seasonalityWeight'
   >,
   isWeek: boolean,
   periodCount: number,
 ): string {
   const conf = fitConfidenceFromR2(f.r2);
+  if (f.seasonalitySource === 'inherited') {
+    const shrink =
+      f.seasonalityWeight < 0.999 ? '本序列历史不足，全量季节因子已向 1 收缩；' : '季节形状采用全量因子；';
+    const level =
+      f.path === 'trend'
+        ? `斜率 ${signed(f.b)} 件/期，锚定 ${fmtPieces(f.anchor)} 件`
+        : `近 ${f.avgWindow ?? 6} 期均值 ${fmtPieces(f.anchor)} 件`;
+    return (
+      `本序列水平 × 全量季节（与底部预估同口径）：${level}；${shrink}` +
+      `R²=${f.r2.toFixed(2)}（可信度${conf}）。看板粗估，非系统发布预测。`
+    );
+  }
   if (f.path === 'avg') {
     return (
       `移动平均粗估（与底部预估同口径）：趋势弱或历史不足 ${DASHBOARD_MIN_MONTHS_FOR_SEASONAL} 月，` +

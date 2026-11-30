@@ -30,6 +30,7 @@ export const supplyLotSourceEnum = pgEnum('supply_lot_source', [
   'purchase_draft',
   'shipment',
   'manual',
+  'stock_position',
 ]);
 
 export const supplyLotStatusEnum = pgEnum('supply_lot_status', [
@@ -59,6 +60,8 @@ export const inventorySupplyLots = pgTable(
     status: supplyLotStatusEnum('status').notNull().default('open'),
     etaEstimated: boolean('eta_estimated').notNull().default(false),
     dateUnknown: boolean('date_unknown').notNull().default(false),
+    zoneCode: varchar('zone_code', { length: 40 }),
+    sourceDocNo: varchar('source_doc_no', { length: 100 }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

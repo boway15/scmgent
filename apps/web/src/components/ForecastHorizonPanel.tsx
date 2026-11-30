@@ -9,6 +9,7 @@ import {
   formatTierDisplayLabel,
 } from '@/lib/forecast-labels';
 import { resolveAiAssistModeFromMonths } from '@/lib/forecast-detail-columns';
+import { detailActualDailyForMonth } from '@/lib/forecast-detail-actual-display';
 import {
   formatForecastChannelLabel,
   formatSalesRegionLabel,
@@ -27,13 +28,10 @@ import { useProductScope } from '@/lib/product-scope';
 import { FORECAST_EMPTY_EXCLUDED } from '@/lib/product-scope-copy';
 import { ForecastCalibrationImportDialog } from '@/components/ForecastCalibrationImportDialog';
 
-export type ForecastHorizonViewMode = 'future' | 'history' | 'detail';
-
-/** 数据明细历史窗口固定月数（与创建时预测月数无关） */
-const PANEL_HISTORY_MONTH_COUNT = 12;
+export type ForecastHorizonViewMode = 'wide' | 'detail';
 
 const DETAIL_CURRENT_MONTH_ACTUAL_HELP =
-  '本月实际日均：当前自然月 1 日到销量截止日的销量 ÷ 天数。截止日为上海业务日减 2 天。同一 SKU、平台、销售区域的各预测月重复此值。截止日仍在上个月时为空。分区域或分平台时，此列已是该切片的日均。';
+  '本月实际日均：仅当前自然月展示。取当月 1 日到销量截止日的销量 ÷ 天数；截止日为上海业务日减 2 天。未来月、截止日仍在上个月、或当月无销量为 -。分区域或分平台时，此列已是该切片的日均。';
 
 const formatFactor = (value: number | null | undefined) =>
   value == null || !Number.isFinite(value) ? '-' : value.toFixed(2);
@@ -46,16 +44,19 @@ const cellEffective = (cell: {
   cell.effectiveDailyAvg ??
   (cell.manualDailyAvg != null ? cell.manualDailyAvg : cell.forecastDailyAvg);
 
-const cellDailyTitle = (cell: {
-  forecastDailyAvg: number;
-  manualDailyAvg?: number | null;
-  effectiveDailyAvg?: number;
-  platformBreakdown?: ForecastHorizonRow['months'][0]['platformBreakdown'];
-  horizonFactors?: ForecastHorizonRow['months'][0]['horizonFactors'];
-  allCatV41Factors?: ForecastHorizonRow['months'][0]['allCatV41Factors'];
-  baselineDailyAvg: number | null;
-  categoryCombinedFactor: number;
-}, rowProfileSegment?: string | null) => {
+const cellDailyTitle = (
+  cell: {
+    forecastDailyAvg: number;
+    manualDailyAvg?: number | null;
+    effectiveDailyAvg?: number;
+    platformBreakdown?: ForecastHorizonRow['months'][0]['platformBreakdown'];
+    horizonFactors?: ForecastHorizonRow['months'][0]['horizonFactors'];
+    allCatV41Factors?: ForecastHorizonRow['months'][0]['allCatV41Factors'];
+    baselineDailyAvg: number | null;
+    categoryCombinedFactor: number;
+  },
+  rowProfileSegment?: string | null,
+) => {
   const effective = cellEffective(cell);
   const parts = [`生效 ${formatFactor(effective)}`];
   if (cell.manualDailyAvg != null) {
@@ -66,9 +67,7 @@ const cellDailyTitle = (cell: {
     parts.push('待校准');
   }
   if (cell.allCatV41Factors) {
-    parts.push(
-      `d6 ${formatFactor(cell.allCatV41Factors.d6)}`,
-    );
+    parts.push(`d6 ${formatFactor(cell.allCatV41Factors.d6)}`);
     if (cell.allCatV41Factors.seasonalDaily != null) {
       parts.push(`季节朴素 ${formatFactor(cell.allCatV41Factors.seasonalDaily)}`);
     }
@@ -104,7 +103,7 @@ type QueryFilters = {
   platform?: string;
   platforms?: string[];
   channelView?: 'merged' | 'by_channel';
-  categories?: string[];
+  projectGroups?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
   salesRegion?: string;
@@ -140,7 +139,7 @@ export function ForecastHorizonPanel({
   initialCalibrationImportOpen = false,
 }: Props) {
   const { productScope } = useProductScope();
-  const [viewMode, setViewMode] = useState<ForecastHorizonViewMode>('future');
+  const [viewMode, setViewMode] = useState<ForecastHorizonViewMode>('wide');
   const [page, setPage] = useState(1);
   const [pageSizeState, setPageSizeState] = useState(pageSize);
   const [exporting, setExporting] = useState<'wide' | 'detail' | 'calibration' | null>(null);
@@ -152,7 +151,15 @@ export function ForecastHorizonPanel({
 
   useEffect(() => {
     setPage(1);
-  }, [filters.salesRegion, filters.salesRegions, filters.splitByRegion, filters.channelView, filters.skuCode, filters.platform]);
+  }, [
+    filters.salesRegion,
+    filters.salesRegions,
+    filters.splitByRegion,
+    filters.channelView,
+    filters.skuCode,
+    filters.platform,
+    viewMode,
+  ]);
 
   const channelView = filters.channelView;
   const splitByRegion = filters.splitByRegion === true;
@@ -195,15 +202,16 @@ export function ForecastHorizonPanel({
         platform: channelView
           ? undefined
           : resolveHorizonPlatformScope(filters.platform),
-        categories: filters.categories?.length ? filters.categories : undefined,
+        projectGroups: filters.projectGroups?.length ? filters.projectGroups : undefined,
         profileSegment: filters.profileSegment || undefined,
         pendingCalibration: filters.pendingCalibration || undefined,
         page,
         pageSize: pageSizeState,
         productScope,
         // 不传 monthCount：按版本创建时落库地平线展示
-        historyMonthCount: viewMode === 'history' ? PANEL_HISTORY_MONTH_COUNT : 0,
+        historyMonthCount: 0,
         includeCurrentMonthActual: viewMode === 'detail',
+        paginateBy: viewMode === 'detail' ? 'detail' : 'identity',
       }),
     enabled: active && Boolean(filters.versionId),
     staleTime: 0,
@@ -248,10 +256,10 @@ export function ForecastHorizonPanel({
         platform: channelView
           ? undefined
           : resolveHorizonPlatformScope(filters.platform),
-        categories: filters.categories?.length ? filters.categories : undefined,
+        projectGroups: filters.projectGroups?.length ? filters.projectGroups : undefined,
         profileSegment: filters.profileSegment || undefined,
         pendingCalibration: filters.pendingCalibration || undefined,
-        historyMonthCount: mode === 'wide' || mode === 'detail' ? 0 : PANEL_HISTORY_MONTH_COUNT,
+        historyMonthCount: 0,
         productScope,
       });
     } catch (err) {
@@ -306,70 +314,80 @@ export function ForecastHorizonPanel({
     horizon?.items.some((row) => row.months.some((cell) => isAllCatV41ForecastCell(cell))),
   );
   const canExport = Boolean(filters.versionId) && (horizon?.total ?? 0) > 0;
+  const showCalibrationActions = Boolean(filters.versionId) && (showCalibrationExport || calibrationImportEnabled);
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="flex gap-1">
+      <div className="flex flex-col gap-3 rounded-md border border-border/80 bg-muted/25 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div
+          className="inline-flex shrink-0 rounded-md border border-border bg-card p-0.5 shadow-sm"
+          role="group"
+          aria-label="表格视图"
+        >
           <Button
             size="sm"
-            variant={viewMode === 'future' ? 'default' : 'outline'}
-            onClick={() => setViewMode('future')}
+            className="h-7 px-3"
+            variant={viewMode === 'wide' ? 'default' : 'ghost'}
+            onClick={() => setViewMode('wide')}
           >
-            未来
+            宽表
           </Button>
           <Button
             size="sm"
-            variant={viewMode === 'history' ? 'default' : 'outline'}
-            onClick={() => setViewMode('history')}
-          >
-            历史
-          </Button>
-          <Button
-            size="sm"
-            variant={viewMode === 'detail' ? 'default' : 'outline'}
+            className="h-7 px-3"
+            variant={viewMode === 'detail' ? 'default' : 'ghost'}
             onClick={() => setViewMode('detail')}
           >
             明细
           </Button>
         </div>
-        <div className="ml-auto flex gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canExport || exporting != null}
-            onClick={() => void handleExport('wide')}
-          >
-            {exporting === 'wide' ? '导出中…' : '导出宽表'}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!canExport || exporting != null}
-            onClick={() => void handleExport('detail')}
-          >
-            {exporting === 'detail' ? '导出中…' : '导出明细'}
-          </Button>
-          {showCalibrationExport && filters.versionId && (
+
+        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="outline"
-              disabled={!canExport || exporting != null || !calibrationExportReady}
-              title={
-                calibrationExportReady
-                  ? '仅含导入所需列，推荐发给运营'
-                  : CALIBRATION_LEAF_VIEW_HINT
-              }
-              onClick={() => void handleExport('calibration')}
+              disabled={!canExport || exporting != null}
+              onClick={() => void handleExport('wide')}
             >
-              {exporting === 'calibration' ? '导出中…' : '导出校准表'}
+              {exporting === 'wide' ? '导出中…' : '导出宽表'}
             </Button>
-          )}
-          {calibrationImportEnabled && filters.versionId && (
-            <Button size="sm" variant="outline" onClick={() => setImportOpen(true)}>
-              导入校准
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canExport || exporting != null}
+              onClick={() => void handleExport('detail')}
+            >
+              {exporting === 'detail' ? '导出中…' : '导出明细'}
             </Button>
-          )}
+          </div>
+          {showCalibrationActions ? (
+            <>
+              <div className="hidden h-5 w-px shrink-0 bg-border sm:block" aria-hidden />
+              <div className="flex flex-wrap items-center gap-2">
+                {showCalibrationExport ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canExport || exporting != null || !calibrationExportReady}
+                    title={
+                      calibrationExportReady
+                        ? '仅含导入所需列，推荐发给运营'
+                        : CALIBRATION_LEAF_VIEW_HINT
+                    }
+                    onClick={() => void handleExport('calibration')}
+                  >
+                    {exporting === 'calibration' ? '导出中…' : '导出校准表'}
+                  </Button>
+                ) : null}
+                {calibrationImportEnabled ? (
+                  <Button size="sm" variant="default" onClick={() => setImportOpen(true)}>
+                    导入校准
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -397,7 +415,7 @@ export function ForecastHorizonPanel({
             <span> 该平台没有预测行。</span>
           ) : null}
         </p>
-      ) : viewMode === 'future' ? (
+      ) : viewMode === 'wide' ? (
         <div className="overflow-auto">
           <table className="min-w-full text-sm">
             <thead>
@@ -416,14 +434,20 @@ export function ForecastHorizonPanel({
             </thead>
             <tbody>
               {horizon.items.map((row) => (
-                <tr key={`${row.skuId}:${row.salesRegion ?? ''}:${row.station}:${row.platform}`} className="border-b border-border/60">
+                <tr
+                  key={`${row.skuId}:${row.salesRegion ?? ''}:${row.station}:${row.platform}`}
+                  className="border-b border-border/60"
+                >
                   <td className="sticky left-0 z-10 bg-card p-2">{renderSkuCell(row)}</td>
                   <td className={FORECAST_DIMENSION_CELL_CLASS}>
                     {formatSalesRegionLabel(row.salesRegion)}
                   </td>
                   <td className={FORECAST_DIMENSION_CELL_CLASS}>{channelLabel(row.platform)}</td>
                   <td className="p-2 text-text-sub">{formatLifecycleLabel(row.lifecycle)}</td>
-                  <td className="p-2 text-xs text-text-sub whitespace-nowrap" title={row.profileSegment ?? undefined}>
+                  <td
+                    className="p-2 text-xs text-text-sub whitespace-nowrap"
+                    title={row.profileSegment ?? undefined}
+                  >
                     {row.profileSegment
                       ? formatTierDisplayLabel(
                           row.profileSegment,
@@ -442,78 +466,39 @@ export function ForecastHorizonPanel({
                       !calibrated &&
                       (cell?.forecastDailyAvg ?? 0) === 0;
                     return (
-                    <td
-                      key={col.monthLabel}
-                      className={cn(
-                        'p-2 text-center font-numeric',
-                        effective > 0 ? (calibrated ? 'text-amber-700 dark:text-amber-300' : 'text-primary') : 'text-text-sub',
-                      )}
-                      title={
-                        cell
-                          ? effectiveCellTitle(
-                              cell,
-                              row.profileSegment,
-                              filters.channelView === 'merged',
-                              mergedRegionView,
-                            )
-                          : '暂无预测'
-                      }
-                    >
-                      {cell ? formatFactor(effective) : '—'}
-                      {calibrated && (
-                        <div className="text-[10px] text-text-sub font-normal">校</div>
-                      )}
-                      {t99Pending && (
-                        <div className="text-[10px] text-amber-700 dark:text-amber-300 font-normal">待校准</div>
-                      )}
-                    </td>
+                      <td
+                        key={col.monthLabel}
+                        className={cn(
+                          'p-2 text-center font-numeric',
+                          effective > 0
+                            ? calibrated
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-primary'
+                            : 'text-text-sub',
+                        )}
+                        title={
+                          cell
+                            ? effectiveCellTitle(
+                                cell,
+                                row.profileSegment,
+                                filters.channelView === 'merged',
+                                mergedRegionView,
+                              )
+                            : '暂无预测'
+                        }
+                      >
+                        {cell ? formatFactor(effective) : '—'}
+                        {calibrated && (
+                          <div className="text-[10px] font-normal text-text-sub">校</div>
+                        )}
+                        {t99Pending && (
+                          <div className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                            待校准
+                          </div>
+                        )}
+                      </td>
                     );
                   })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : viewMode === 'history' ? (
-        <div className="overflow-auto">
-          <p className="mb-2 text-xs text-text-sub">
-            历史为销量月表折算日均（件/天）。预测列随区域切换；历史月表仍是平台汇总，尚未按销售区域拆开。
-          </p>
-          <table className="min-w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-text-sub">
-                <th className="sticky left-0 z-10 bg-card p-2 font-normal">SKU</th>
-                <th className="p-2 font-normal">区域</th>
-                <th className="p-2 font-normal">平台</th>
-                <th className="p-2 font-normal">生命周期</th>
-                {(horizon.historyHorizon ?? []).map((col) => (
-                  <th key={col.monthLabel} className="p-2 font-normal whitespace-nowrap">
-                    {col.monthLabel}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {horizon.items.map((row) => (
-                <tr key={`hist-${row.skuId}:${row.salesRegion ?? ''}:${row.station}:${row.platform}`} className="border-b border-border/60">
-                  <td className="sticky left-0 z-10 bg-card p-2">{renderSkuCell(row)}</td>
-                  <td className={FORECAST_DIMENSION_CELL_CLASS}>
-                    {formatSalesRegionLabel(row.salesRegion)}
-                  </td>
-                  <td className={FORECAST_DIMENSION_CELL_CLASS}>{channelLabel(row.platform)}</td>
-                  <td className="p-2 text-text-sub">{formatLifecycleLabel(row.lifecycle)}</td>
-                  {(row.historyMonths ?? []).map((cell) => (
-                    <td
-                      key={cell.monthLabel}
-                      className={cn(
-                        'p-2 text-center font-numeric',
-                        cell.actualDailyAvg > 0 ? 'text-text-main' : 'text-text-sub',
-                      )}
-                      title={`月销量 ${cell.qtySold} 件`}
-                    >
-                      {formatFactor(cell.actualDailyAvg)}
-                    </td>
-                  ))}
                 </tr>
               ))}
             </tbody>
@@ -569,16 +554,17 @@ export function ForecastHorizonPanel({
                         <button
                           type="button"
                           className="text-left text-primary hover:underline"
-                          onClick={() =>
-                            onSkuClick(row, skuClickCtx(row))
-                          }
+                          onClick={() => onSkuClick(row, skuClickCtx(row))}
                         >
                           {row.skuCode}
                         </button>
                       ) : (
                         row.skuCode
                       )}
-                      <div className="max-w-[120px] truncate text-xs text-text-sub" title={row.category ?? ''}>
+                      <div
+                        className="max-w-[120px] truncate text-xs text-text-sub"
+                        title={row.category ?? ''}
+                      >
                         {row.category ?? '-'}
                       </div>
                     </td>
@@ -592,19 +578,33 @@ export function ForecastHorizonPanel({
                     <td className="p-2 font-numeric">{formatFactor(cell.baselineDailyAvg)}</td>
                     {useV41DetailColumns ? (
                       <>
-                        <td className="p-2 font-mono text-xs">{cell.allCatV41Factors?.tier ?? '-'}</td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.allCatV41Factors?.d6)}</td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.allCatV41Factors?.trendRatio)}</td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.allCatV41Factors?.seasonalDaily)}</td>
+                        <td className="p-2 font-mono text-xs">
+                          {cell.allCatV41Factors?.tier ?? '-'}
+                        </td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.allCatV41Factors?.d6)}
+                        </td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.allCatV41Factors?.trendRatio)}
+                        </td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.allCatV41Factors?.seasonalDaily)}
+                        </td>
                       </>
                     ) : (
                       <>
                         <td className="p-2 font-numeric">
                           {cell.horizonFactors ? formatPct(cell.horizonFactors.wNear) : '-'}
                         </td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.horizonFactors?.nearLevel)}</td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.horizonFactors?.structuralLevel)}</td>
-                        <td className="p-2 font-numeric">{formatFactor(cell.horizonFactors?.growthFactor)}</td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.horizonFactors?.nearLevel)}
+                        </td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.horizonFactors?.structuralLevel)}
+                        </td>
+                        <td className="p-2 font-numeric">
+                          {formatFactor(cell.horizonFactors?.growthFactor)}
+                        </td>
                         <td className="p-2 font-numeric">{formatFactor(cell.seasonalityFactor)}</td>
                         <td className="p-2 font-numeric">{formatFactor(cell.trendFactor)}</td>
                         <td
@@ -618,15 +618,19 @@ export function ForecastHorizonPanel({
                       </>
                     )}
                     <td
-                      className="p-2 font-numeric text-primary font-medium cursor-help"
+                      className="cursor-help p-2 font-numeric font-medium text-primary"
                       title={
                         filters.channelView === 'merged' || mergedRegionView
                           ? appendMergedEffectiveBreakdownToTitle(
                               `生效 ${formatFactor(cellEffective(cell))}`,
                               {
                                 platformBreakdown:
-                                  filters.channelView === 'merged' ? cell.platformBreakdown : undefined,
-                                regionBreakdown: mergedRegionView ? cell.regionBreakdown : undefined,
+                                  filters.channelView === 'merged'
+                                    ? cell.platformBreakdown
+                                    : undefined,
+                                regionBreakdown: mergedRegionView
+                                  ? cell.regionBreakdown
+                                  : undefined,
                               },
                             )
                           : undefined
@@ -640,13 +644,20 @@ export function ForecastHorizonPanel({
                     <td
                       className={cn(
                         'p-2 font-numeric',
-                        cell.manualDailyAvg != null ? 'text-amber-700 dark:text-amber-300' : 'text-text-sub',
+                        cell.manualDailyAvg != null
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-text-sub',
                       )}
                     >
                       {cell.manualDailyAvg != null ? formatFactor(cell.manualDailyAvg) : '-'}
                     </td>
                     <td className="p-2 font-numeric" title={DETAIL_CURRENT_MONTH_ACTUAL_HELP}>
-                      {formatFactor(row.currentMonthActualDailyAvg)}
+                      {formatFactor(
+                        detailActualDailyForMonth({
+                          monthLabel: cell.monthLabel,
+                          currentMonthActualDailyAvg: row.currentMonthActualDailyAvg,
+                        }),
+                      )}
                     </td>
                   </tr>
                 )),
@@ -661,6 +672,7 @@ export function ForecastHorizonPanel({
           page={page}
           pageSize={pageSizeState}
           total={horizon.total}
+          totalUnit={viewMode === 'detail' ? '行明细' : '条'}
           onPageChange={setPage}
           onPageSizeChange={(next) => {
             setPageSizeState(next);

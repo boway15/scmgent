@@ -21,6 +21,12 @@ export const inventoryDataIssueTypeEnum = pgEnum('inventory_data_issue_type', [
   'unmapped_station',
   'position_source_mismatch',
   'position_share_gap',
+  'stale_source',
+  'unknown_follow_up_status',
+  'stage_source_mismatch',
+  'unassigned_transit',
+  'unknown_warehouse_zone',
+  'unassigned_stock',
 ]);
 
 export const inventoryDataIssueStatusEnum = pgEnum('inventory_data_issue_status', [

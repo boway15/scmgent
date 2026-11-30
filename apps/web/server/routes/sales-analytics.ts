@@ -3,12 +3,14 @@ import { getCurrentUserOptional } from '../lib/auth-context.js';
 import { requireMenu } from '../lib/rbac.js';
 import { parseProductScope } from '../lib/planning-accessory-filter.js';
 import {
+  attachDashboardSeasonality,
   filterCubeByProjectGroupScope,
   getCubeStatus,
   getLatestReadyCube,
   rebuildSalesAnalyticsCube,
 } from '../lib/sales-analytics-cube.js';
 import { resolveRequestProjectGroupScope } from '../lib/data-scope.js';
+import { loadOpenMonthDaily } from '../lib/sales-analytics-open-month.js';
 
 export const salesAnalyticsRoutes = new Hono();
 
@@ -22,7 +24,7 @@ salesAnalyticsRoutes.get('/sales-analytics/cube', requireMenu('data.sales_analyt
   if (!cube) return c.json({ error: 'NO_CUBE' }, 404);
 
   const scope = await resolveRequestProjectGroupScope(c);
-  const filtered = filterCubeByProjectGroupScope(cube, scope);
+  const filtered = filterCubeByProjectGroupScope(attachDashboardSeasonality(cube), scope);
   if (!filtered.ok) {
     return c.json(
       {
@@ -32,7 +34,15 @@ salesAnalyticsRoutes.get('/sales-analytics/cube', requireMenu('data.sales_analyt
       409,
     );
   }
-  return c.json(filtered.cube);
+  const openMonthDaily = await loadOpenMonthDaily(
+    productScope,
+    scope,
+    filtered.cube.meta.dateEnd,
+  );
+  return c.json({
+    ...filtered.cube,
+    meta: { ...filtered.cube.meta, openMonthDaily },
+  });
 });
 
 salesAnalyticsRoutes.post('/sales-analytics/rebuild', requireMenu('data.sales_analytics'), async (c) => {

@@ -162,7 +162,7 @@ export function DemandSourceCard({ defaultCollapsed = false }: DemandSourceCardP
                 <span className="text-xs text-text-sub">（{sellingHistoricalPct.toFixed(1)}%）</span>
               </p>
               <p className="mt-1 text-xs text-text-hint">
-                动销 = 非配件、非停售，且销量截止日前 90 天有销量。全量 SKU×仓共{' '}
+                动销 = 非配件、非停售，且销量截止日前 90 天有销量。当前可见 SKU×仓共{' '}
                 {latestHealth.historicalRows} 行（{rowHistoricalPct.toFixed(0)}%）回退，其余多为休眠 / 停售 / 配件
               </p>
               {latestHealth.computedAt ? (

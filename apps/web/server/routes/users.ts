@@ -10,7 +10,7 @@ import {
   listUserProjectGroupScopes,
   replaceUserProjectGroupScopes,
 } from '../lib/data-scope.js';
-import { searchSkuProjectGroups } from '../lib/sku-category.js';
+import { searchActiveLogicalProjectGroups } from '../lib/project-groups-service.js';
 
 export const userRoutes = new Hono();
 
@@ -65,11 +65,14 @@ userRoutes.get('/users', requireSuperAdmin, async (c) => {
   });
 });
 
-/** 静态路径须在 /users/:id 之前注册，避免被当成 id。 */
+/** 静态路径须在 /users/:id 之前注册，避免被当成 id。返回逻辑项目组 code（权限键）。 */
 userRoutes.get('/users/project-groups', requireSuperAdmin, async (c) => {
   const q = c.req.query('q')?.trim();
-  const items = await searchSkuProjectGroups(q, 200);
-  return c.json({ items });
+  const logical = await searchActiveLogicalProjectGroups(q || undefined, 200);
+  return c.json({
+    items: logical.map((g) => g.code),
+    options: logical,
+  });
 });
 
 userRoutes.patch('/users/:id', requireSuperAdmin, async (c) => {

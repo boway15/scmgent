@@ -23,8 +23,17 @@ import {
 import { alertSupplyKey, loadAlertListSupply, type AlertListSupply } from './alert-list-supply.js';
 import { finiteCoverageDays, resolveNetworkForecastCoverage } from './alert-network-coverage.js';
 import { orderRecommendYes, shipRecommendYes } from './alert-recommendation-filter.js';
+import { inArray } from 'drizzle-orm';
+import { db, skus } from '@scm/db';
 import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
 import { DEFAULT_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
+import { SINGLE_REPLENISHMENT_COVER_DAYS } from './inventory-timeline.js';
+import {
+  alertActionOverrides,
+  alertDecisionPolicy,
+  loadPlanningRuleResolvers,
+  type AlertDecisionPolicy,
+} from '../rules/runtime.js';
 
 const LEVEL_RANK: Record<string, number> = { l3: 0, l2: 1, l1: 2 };
 
@@ -65,7 +74,13 @@ function moreSevereLevel(current: AlertLevel | null, next: AlertLevel | null): A
   return (LEVEL_RANK[next] ?? 3) < (LEVEL_RANK[current] ?? 3) ? next : current;
 }
 
-function resolveNetworkCoverageForSupply(input: { today: string; supply: AlertListSupply }) {
+function resolveNetworkCoverageForSupply(input: {
+  today: string;
+  supply: AlertListSupply;
+  policy?: AlertDecisionPolicy;
+}) {
+  const safety = input.policy?.safetyStockDays ?? DEFAULT_SAFETY_STOCK_DAYS;
+  const singleCover = input.policy?.singleCoverDays ?? SINGLE_REPLENISHMENT_COVER_DAYS;
   return resolveNetworkForecastCoverage({
     today: input.today,
     localQty: input.supply.networkLocalQty,
@@ -77,7 +92,8 @@ function resolveNetworkCoverageForSupply(input: { today: string; supply: AlertLi
     forecastP90Daily: input.supply.forecastP90Daily,
     inTransitWithin45: input.supply.networkInTransitWithin45 ?? 0,
     inTransitWithin60: input.supply.networkInTransitWithin60 ?? 0,
-    coverDays: orderCoverDays(input.supply.totalLeadDays, DEFAULT_SAFETY_STOCK_DAYS),
+    coverDays: orderCoverDays(input.supply.totalLeadDays, safety),
+    singleCoverDays: singleCover,
   });
 }
 
@@ -109,10 +125,12 @@ export function resolveNetworkSkuAlertAction(input: {
   shippingLeadDays: number;
   hasShippableLots: boolean;
   noise: boolean;
+  policy?: AlertDecisionPolicy;
 }): { action: AlertAction; priceReason: PriceReason | null } {
   const network = resolveNetworkCoverageForSupply({
     today: input.today,
     supply: input.supply,
+    policy: input.policy,
   });
   const { shipDays } = shipDaysFromNetworkCoverage(input.today, network);
 
@@ -123,6 +141,7 @@ export function resolveNetworkSkuAlertAction(input: {
     hasShippableLots: input.hasShippableLots,
     noise: input.noise,
     totalLeadDays: input.supply.totalLeadDays,
+    ...(input.policy ? alertActionOverrides(input.policy) : {}),
   });
 }
 
@@ -140,6 +159,7 @@ export type SkuNetworkClassified = SkuClassifyWarehouseRow & {
   shipRecommendation?: ShipRecommendation;
   orderRecommendYes?: boolean;
   shipRecommendYes?: boolean;
+  projectGroup?: string | null;
 };
 
 /** 按 SKU 聚合后做全网分档；用于 SKU 全网列表与概览卡片计数。 */
@@ -162,10 +182,19 @@ export async function classifyAlertsBySkuNetwork(
       projectedStockoutDate: null as string | null,
     };
   });
-  const [supplyByKey, shippingLead] = await Promise.all([
+  const skuIds = [...bySku.keys()];
+  const [supplyByKey, shippingLead, resolvers, groupRows] = await Promise.all([
     loadAlertListSupply(supplyRows),
     loadWarehouseShippingLeadMap(),
+    loadPlanningRuleResolvers(),
+    skuIds.length
+      ? db
+          .select({ id: skus.id, projectGroup: skus.projectGroup })
+          .from(skus)
+          .where(inArray(skus.id, skuIds))
+      : Promise.resolve([]),
   ]);
+  const projectGroupBySku = new Map(groupRows.map((row) => [row.id, row.projectGroup]));
   const today = getShanghaiBusinessDate();
 
   const out: SkuNetworkClassified[] = [];
@@ -178,7 +207,12 @@ export async function classifyAlertsBySkuNetwork(
       shippingLead,
     );
     const hasShippable = skuHasShippableLots(rows);
-    const network = resolveNetworkCoverageForSupply({ today, supply });
+    const projectGroup = projectGroupBySku.get(skuId) ?? null;
+    const policy = alertDecisionPolicy(resolvers, {
+      projectGroup,
+      warehouse: rep.warehouseCode,
+    });
+    const network = resolveNetworkCoverageForSupply({ today, supply, policy });
     const { shipDays, onHandTransitCoverageDays } = shipDaysFromNetworkCoverage(today, network);
     const fullDays = finiteCoverageDays(network.coverageDays);
     const resolved = resolveAlertAction({
@@ -188,6 +222,7 @@ export async function classifyAlertsBySkuNetwork(
       hasShippableLots: hasShippable,
       noise: false,
       totalLeadDays: supply.totalLeadDays,
+      ...alertActionOverrides(policy),
     });
     if (resolved.action === 'none') continue;
     const level = moreSevereLevel(
@@ -198,6 +233,7 @@ export async function classifyAlertsBySkuNetwork(
         fullDays,
         profileClass: null,
         totalLeadDays: supply.totalLeadDays,
+        urgentSlackDays: policy.shipSlackUrgentDays,
       }),
     );
     const networkActionForRec = resolved.action;
@@ -205,7 +241,7 @@ export async function classifyAlertsBySkuNetwork(
       today,
       coverageDays: network.coverageDays,
       totalLeadDays: supply.totalLeadDays ?? null,
-      safetyStockDays: DEFAULT_SAFETY_STOCK_DAYS,
+      safetyStockDays: policy.safetyStockDays,
       horizons: network.horizons,
       networkAction: networkActionForRec,
       priceReason: resolved.priceReason,
@@ -231,6 +267,7 @@ export async function classifyAlertsBySkuNetwork(
 
     out.push({
       ...rep,
+      projectGroup,
       hasShippableLots: hasShippable,
       level,
       networkAction: resolved.action,

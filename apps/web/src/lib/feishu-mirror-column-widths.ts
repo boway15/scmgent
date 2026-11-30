@@ -33,7 +33,7 @@ export function saveProcurementOpsColumnWidths(widths: Record<string, number>): 
   saveStoredColumnWidths(PROCUREMENT_OPS_COLUMN_WIDTHS_KEY, widths);
 }
 
-/** 镜像表单元格展示口径（三表统一） */
+/** 镜像表单元格展示口径（三表统一；中文名用 sans，仅编码/SKU 用 mono） */
 export function feishuMirrorCellClass(columnId: string, raw: string): string {
   const value = raw.trim();
   if (!value || value === '—') return 'text-text-hint';
@@ -41,7 +41,8 @@ export function feishuMirrorCellClass(columnId: string, raw: string): string {
   if (/数量|库存|销量|在途|可售|合计|占比/.test(columnId) || /^-?\d+([.,]\d+)?%?$/.test(value)) {
     return 'font-numeric tabular-nums text-text-main';
   }
-  if (/编码|仓|国家|区域|平台|渠道/i.test(columnId)) {
+  // 仅「…编码 / 仓代码」等标识列用等宽；「仓库」「仓区」等中文名走正文 sans，避免与品类/名称字体分裂
+  if (/(编码|代码)$|^国家$|^区域$|^平台$|^渠道$/i.test(columnId)) {
     return 'font-mono text-text-sub';
   }
   return 'text-text-main';

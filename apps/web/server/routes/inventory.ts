@@ -1,7 +1,8 @@
 import { eq, desc, and, inArray } from 'drizzle-orm';
 import {
+  isSkuIdInProjectGroupCategoryFilter,
+  resolveLogicalProjectGroupCategoryFilter,
   resolveRequestProjectGroupScope,
-  skuInProjectGroupScope,
   skuProjectGroupCondition,
 } from '../lib/data-scope.js';
 import { Hono } from 'hono';
@@ -17,7 +18,11 @@ import {
   type ReplenishLight,
 } from '../lib/replenish-light.js';
 import { writeAuditLog } from '../lib/audit-log.js';
-import { buildInventoryOverviewRows, buildInventoryOverviewItemBySkuId } from '../lib/inventory-overview-service.js';
+import {
+  buildEmptyInventoryOverviewListResponse,
+  buildInventoryOverviewRows,
+  buildInventoryOverviewItemBySkuId,
+} from '../lib/inventory-overview-service.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 import {
   DEFAULT_INVENTORY_TREND_FIELDS,
@@ -25,26 +30,34 @@ import {
   loadInventoryTrend,
 } from '../lib/inventory-daily-snapshot.js';
 import {
+  buildEmptyProcurementOpsListResponse,
   listProcurementOpsRows,
   listProcurementOpsSnapshotDates,
 } from '../lib/procurement-ops-service.js';
 import {
+  buildEmptyInventoryQueryListResponse,
   listInventoryQueryRows,
   listInventoryQuerySnapshotDates,
 } from '../lib/inventory-query-service.js';
 import { parseProductScope } from '../lib/planning-accessory-filter.js';
 import { parseHealthStatusesParam } from '../lib/sku-health-aggregate.js';
+import { readProjectGroupsQuery } from '../lib/project-group-query.js';
 
 export const inventoryRoutes = new Hono();
 
-function parseOverviewFilters(c: { req: { query: (k: string) => string | undefined } }) {
+function parseOverviewFilters(c: {
+  req: {
+    query: (k: string) => string | undefined;
+    queries?: (k: string) => string[];
+  };
+}) {
   const columnsRaw = c.req.query('columns')?.trim();
   const columns = columnsRaw
     ? columnsRaw.split(',').map((s) => decodeURIComponent(s.trim())).filter(Boolean)
     : undefined;
   return {
     q: c.req.query('q')?.trim() || undefined,
-    category: c.req.query('category')?.trim() || undefined,
+    projectGroups: readProjectGroupsQuery(c),
     lifecycle: c.req.query('lifecycle')?.trim() || undefined,
     salesCountry: c.req.query('salesCountry')?.trim() || undefined,
     merchantCode: c.req.query('merchantCode')?.trim() || undefined,
@@ -58,14 +71,19 @@ function parseOverviewFilters(c: { req: { query: (k: string) => string | undefin
   };
 }
 
-function parseQueryFilters(c: { req: { query: (k: string) => string | undefined } }) {
+function parseQueryFilters(c: {
+  req: {
+    query: (k: string) => string | undefined;
+    queries?: (k: string) => string[];
+  };
+}) {
   const columnsRaw = c.req.query('columns')?.trim();
   const columns = columnsRaw
     ? columnsRaw.split(',').map((s) => decodeURIComponent(s.trim())).filter(Boolean)
     : undefined;
   return {
     q: c.req.query('q')?.trim() || undefined,
-    category: c.req.query('category')?.trim() || undefined,
+    projectGroups: readProjectGroupsQuery(c),
     lifecycle: c.req.query('lifecycle')?.trim() || undefined,
     salesCountry: c.req.query('salesCountry')?.trim() || undefined,
     snapshotDate: c.req.query('snapshotDate')?.trim() || undefined,
@@ -98,12 +116,27 @@ inventoryRoutes.get('/inventory/query', requireMenu('inventory.overview'), async
   );
   const filters = parseQueryFilters(c);
   const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+    scope: projectGroupScope,
+    logicalCodes: filters.projectGroups,
+  });
+  if (empty) {
+    return c.json(
+      await buildEmptyInventoryQueryListResponse({
+        page,
+        pageSize,
+        snapshotDate: filters.snapshotDate,
+      }),
+    );
+  }
+  const { projectGroups: _projectGroups, ...queryFilters } = filters;
   return c.json(
     await listInventoryQueryRows({
       page,
       pageSize,
       offset,
-      ...filters,
+      ...queryFilters,
+      categoryKeys: categoryKeys.length ? categoryKeys : undefined,
       projectGroupScope,
     }),
   );
@@ -144,12 +177,27 @@ inventoryRoutes.get(
     );
     const filters = parseQueryFilters(c);
     const projectGroupScope = await resolveRequestProjectGroupScope(c);
+    const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+      scope: projectGroupScope,
+      logicalCodes: filters.projectGroups,
+    });
+    if (empty) {
+      return c.json(
+        await buildEmptyProcurementOpsListResponse({
+          page,
+          pageSize,
+          snapshotDate: filters.snapshotDate,
+        }),
+      );
+    }
+    const { projectGroups: _projectGroups, ...opsFilters } = filters;
     return c.json(
       await listProcurementOpsRows({
         page,
         pageSize,
         offset,
-        ...filters,
+        ...opsFilters,
+        categoryKeys: categoryKeys.length ? categoryKeys : undefined,
         projectGroupScope,
       }),
     );
@@ -188,12 +236,19 @@ inventoryRoutes.get(
       ? requestedFields.slice(0, 12)
       : [...DEFAULT_INVENTORY_TREND_FIELDS];
     const scope = await resolveRequestProjectGroupScope(c);
-    const [sku] = await db
-      .select({ projectGroup: skus.projectGroup })
-      .from(skus)
-      .where(eq(skus.id, skuId))
-      .limit(1);
-    if (!sku || !skuInProjectGroupScope(sku.projectGroup, scope)) {
+    const logicalCodes = readProjectGroupsQuery(c);
+    const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+      scope,
+      logicalCodes,
+    });
+    if (empty) return c.json({ message: 'SKU not found' }, 404);
+    if (
+      !(await isSkuIdInProjectGroupCategoryFilter(
+        skuId,
+        scope,
+        categoryKeys.length ? categoryKeys : undefined,
+      ))
+    ) {
       return c.json({ message: 'SKU not found' }, 404);
     }
     return c.json({ fields, items: await loadInventoryTrend(skuId, fields) });
@@ -203,11 +258,18 @@ inventoryRoutes.get(
 inventoryRoutes.get('/inventory/overview/:skuId', requireMenu('inventory.overview'), async (c) => {
   const skuId = c.req.param('skuId');
   if (!skuId) return c.json({ message: 'skuId required' }, 400);
-  const scope = await resolveRequestProjectGroupScope(c);
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const logicalCodes = readProjectGroupsQuery(c);
+  const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+    scope: projectGroupScope,
+    logicalCodes,
+  });
+  if (empty) return c.json({ message: 'SKU not found' }, 404);
   const item = await buildInventoryOverviewItemBySkuId(
     skuId,
     c.req.query('snapshotDate')?.trim() || undefined,
-    scope,
+    projectGroupScope,
+    categoryKeys.length ? categoryKeys : undefined,
   );
   if (!item) return c.json({ message: 'SKU not found' }, 404);
   return c.json(item);
@@ -222,13 +284,28 @@ inventoryRoutes.get('/inventory/overview', requireMenu('inventory.overview'), as
 
   const filters = parseOverviewFilters(c);
   const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+    scope: projectGroupScope,
+    logicalCodes: filters.projectGroups,
+  });
+  if (empty) {
+    return c.json(
+      await buildEmptyInventoryOverviewListResponse({
+        page,
+        pageSize,
+        snapshotDate: filters.snapshotDate,
+      }),
+    );
+  }
 
+  const { projectGroups: _projectGroups, ...overviewFilters } = filters;
   return c.json(
     await buildInventoryOverviewRows({
       page,
       pageSize,
       offset,
-      ...filters,
+      ...overviewFilters,
+      categoryKeys: categoryKeys.length ? categoryKeys : undefined,
       projectGroupScope,
     }),
   );

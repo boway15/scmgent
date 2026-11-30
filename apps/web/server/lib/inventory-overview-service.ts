@@ -22,7 +22,13 @@ import {
 } from './inventory-daily-snapshot.js';
 import { productScopeOnSkuAlias, type ProductScope } from './planning-accessory-filter.js';
 import { attachHealthStatusToItems, loadWorstHealthBySkuIds } from './sku-health-aggregate.js';
-import { skuInProjectGroupScope, type ProjectGroupScope } from './data-scope.js';
+import {
+  isSkuIdInProjectGroupScope,
+  normalizeCategoryKey,
+  skuCategoryKeysOnAlias,
+  skuProjectGroupScopeClause,
+  type ProjectGroupScope,
+} from './data-scope.js';
 
 export type InventoryOverviewQuery = {
   page: number;
@@ -30,6 +36,8 @@ export type InventoryOverviewQuery = {
   offset: number;
   q?: string;
   category?: string;
+  /** 逻辑项目组展开并与权限取交后的完整类目键 */
+  categoryKeys?: string[];
   lifecycle?: string;
   salesCountry?: string;
   merchantCode?: string;
@@ -134,15 +142,6 @@ function payloadContains(column: string, raw?: string) {
 
 type SnapshotListQuery = Omit<InventoryOverviewQuery, 'page' | 'pageSize' | 'offset'>;
 
-function projectGroupScopeOnSkuAlias(scope: ProjectGroupScope | undefined, alias: string) {
-  if (!scope || scope.mode === 'all') return sql``;
-  if (scope.groups.length === 0) return sql`AND false`;
-  return sql`AND ${sql.raw(alias)}.project_group IN (${sql.join(
-    scope.groups.map((g) => sql`${g}`),
-    sql`, `,
-  )})`;
-}
-
 /** 文本条件打在快照 payload 上，产品范围用当前主数据，和页面上的范围开关一致。 */
 function buildSnapshotWhere(query: SnapshotListQuery, snapshotDate: string) {
   const parts = [
@@ -162,12 +161,16 @@ function buildSnapshotWhere(query: SnapshotListQuery, snapshotDate: string) {
   }
 
   const textFilter = parts.length ? sql`AND ${sql.join(parts, sql` AND `)}` : sql``;
+  const categoryKeysFilter = query.categoryKeys?.length
+    ? sql`AND ${skuCategoryKeysOnAlias(query.categoryKeys, 's')}`
+    : sql``;
   return sql`
     FROM inventory_daily_snapshots ids
     INNER JOIN skus s ON s.id = ids.sku_id
     WHERE ids.snapshot_date = CAST(${snapshotDate} AS date)
     ${productScopeOnSkuAlias(query.productScope ?? 'goods', 's')}
-    ${projectGroupScopeOnSkuAlias(query.projectGroupScope, 's')}
+    ${skuProjectGroupScopeClause(query.projectGroupScope, 's')}
+    ${categoryKeysFilter}
     ${textFilter}
     ${buildWorstHealthSkuFilter(query.healthStatuses)}
   `;
@@ -226,6 +229,9 @@ function buildSkuFilters(query: InventoryOverviewQuery) {
   if (query.category?.trim()) {
     parts.push(sql`s.category ILIKE ${ilikePattern(query.category)}`);
   }
+  if (query.categoryKeys?.length) {
+    parts.push(skuCategoryKeysOnAlias(query.categoryKeys, 's'));
+  }
   if (query.lifecycle?.trim()) {
     parts.push(sql`s.lifecycle ILIKE ${ilikePattern(query.lifecycle)}`);
   }
@@ -243,7 +249,7 @@ function buildSkuFilters(query: InventoryOverviewQuery) {
   }
 
   const scopeClause = productScopeOnSkuAlias(query.productScope ?? 'goods', 's');
-  const projectGroupClause = projectGroupScopeOnSkuAlias(query.projectGroupScope, 's');
+  const projectGroupClause = skuProjectGroupScopeClause(query.projectGroupScope, 's');
   if (!parts.length) return sql`${scopeClause} ${projectGroupClause}`;
   return sql`${scopeClause} ${projectGroupClause} AND ${sql.join(parts, sql` AND `)}`;
 }
@@ -525,6 +531,30 @@ export function getInventoryOverviewColumnCatalog(): OverviewColumnDef[] {
   return INVENTORY_OVERVIEW_COLUMNS;
 }
 
+export async function buildEmptyInventoryOverviewListResponse(
+  input: Pick<InventoryOverviewQuery, 'page' | 'pageSize' | 'snapshotDate'>,
+) {
+  const snapshotSelection = await getPublishedSnapshotDate(input.snapshotDate);
+  return {
+    items: [] as InventoryTurnoverOverviewItem[],
+    total: 0,
+    page: input.page,
+    pageSize: input.pageSize,
+    columns: getInventoryOverviewColumnCatalog(),
+    defaultVisibleColumns: getDefaultVisibleColumnIds(),
+    ...snapshotSelection,
+  };
+}
+
+function skuCategoryMatchesKeys(
+  skuCategory: string | null | undefined,
+  categoryKeys: string[] | undefined,
+): boolean {
+  if (!categoryKeys?.length) return true;
+  const key = normalizeCategoryKey(skuCategory);
+  return key ? categoryKeys.includes(key) : false;
+}
+
 export async function buildInventoryOverviewRows(query: InventoryOverviewQuery) {
   const columnProjection = resolveOverviewColumnIds({
     view: query.view,
@@ -606,6 +636,7 @@ export async function buildInventoryOverviewItemBySkuId(
   skuId: string,
   snapshotDate?: string,
   projectGroupScope?: ProjectGroupScope,
+  categoryKeys?: string[],
 ): Promise<InventoryTurnoverOverviewItem | null> {
   const snapshotSelection = await getPublishedSnapshotDate(snapshotDate);
   if (snapshotSelection.selectedSnapshotDate) {
@@ -616,20 +647,16 @@ export async function buildInventoryOverviewItemBySkuId(
     });
     const item = (archived?.payload as InventoryTurnoverOverviewItem | undefined) ?? null;
     if (!item) return null;
-    if (projectGroupScope?.mode === 'restricted') {
-      const skuResult = await db.execute(sql`
-        SELECT project_group AS "projectGroup" FROM skus WHERE id = ${skuId}::uuid LIMIT 1
-      `);
-      const pg = Array.from(skuResult as unknown as Array<{ projectGroup: string | null }>)[0]
-        ?.projectGroup;
-      if (!skuInProjectGroupScope(pg, projectGroupScope)) return null;
+    if (!skuCategoryMatchesKeys(item.category, categoryKeys)) return null;
+    if (projectGroupScope && !(await isSkuIdInProjectGroupScope(skuId, projectGroupScope))) {
+      return null;
     }
     return item;
   }
   if (snapshotDate) return null;
 
   const rows = await fetchSkuRows(
-    { page: 1, pageSize: 1, offset: 0, projectGroupScope },
+    { page: 1, pageSize: 1, offset: 0, projectGroupScope, categoryKeys },
     { limit: 1, offset: 0, skuId },
   );
   const row = rows[0];

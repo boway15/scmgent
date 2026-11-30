@@ -1,14 +1,18 @@
 import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ImportDrawer } from '@/components/import/ImportDrawer';
 import { useImportDrawer } from '@/hooks/use-import-drawer';
 import { Input } from '@/components/ui/input';
-import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { InventoryOverviewTable } from '@/components/InventoryOverviewTable';
 import { InventoryOverviewRowDrawer } from '@/components/InventoryOverviewRowDrawer';
+import {
+  InventoryTabShell,
+  inventoryFilterLabelClass,
+  inventoryFilterSelectClass,
+} from '@/components/InventoryTabShell';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import {
   getDefaultVisibleColumnIds,
   mergeColumnCatalog,
@@ -33,8 +37,8 @@ import {
 } from '@/lib/inventory-overview-density';
 import { useResizableColumnWidths } from '@/hooks/use-resizable-column-widths';
 import { useEffect, useMemo, useState, useCallback } from 'react';
-import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
 import { useProductScope } from '@/lib/product-scope';
+import { useInventoryProjectGroupsParam } from '@/lib/inventory-project-groups-url';
 
 const DEFAULT_PAGE_SIZE = 20;
 
@@ -43,6 +47,7 @@ const initialView = loadInitialViewState();
 export function InventoryOverviewPage() {
   const qc = useQueryClient();
   const { productScope } = useProductScope();
+  const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
 
   const [viewId, setViewId] = useState<OverviewViewId>(initialView.viewId);
   const [customColumnIds, setCustomColumnIds] = useState<string[]>(initialView.customColumnIds);
@@ -57,7 +62,6 @@ export function InventoryOverviewPage() {
   const [snapshotDate, setSnapshotDate] = useState('');
 
   const [q, setQ] = useState('');
-  const [category, setCategory] = useState('');
   const [lifecycle, setLifecycle] = useState('');
   const [salesCountry, setSalesCountry] = useState('');
   const [merchantCode, setMerchantCode] = useState('');
@@ -69,7 +73,6 @@ export function InventoryOverviewPage() {
   const [columnFilter, setColumnFilter] = useState('');
   const [applied, setApplied] = useState({
     q: '',
-    category: '',
     lifecycle: '',
     salesCountry: '',
     merchantCode: '',
@@ -89,6 +92,7 @@ export function InventoryOverviewPage() {
     queryKey: [
       'inventory-overview',
       applied,
+      projectGroups,
       page,
       pageSize,
       viewId,
@@ -99,7 +103,7 @@ export function InventoryOverviewPage() {
     queryFn: () =>
       api.getInventoryOverview({
         q: applied.q || undefined,
-        category: applied.category || undefined,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
         lifecycle: applied.lifecycle || undefined,
         salesCountry: applied.salesCountry || undefined,
         merchantCode: applied.merchantCode || undefined,
@@ -119,6 +123,10 @@ export function InventoryOverviewPage() {
   useEffect(() => {
     setPage(1);
   }, [productScope]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [projectGroups]);
 
   const { data: snapshotDates } = useQuery({
     queryKey: ['inventory-overview-dates'],
@@ -327,7 +335,7 @@ export function InventoryOverviewPage() {
 
   const exportParams = {
     q: applied.q || undefined,
-    category: applied.category || undefined,
+    projectGroups: projectGroups.length ? projectGroups : undefined,
     lifecycle: applied.lifecycle || undefined,
     salesCountry: applied.salesCountry || undefined,
     merchantCode: applied.merchantCode || undefined,
@@ -341,7 +349,14 @@ export function InventoryOverviewPage() {
 
   const applyFilters = () => {
     setPage(1);
-    setApplied({ q, category, lifecycle, salesCountry, merchantCode, ownerName, developerName });
+    setApplied({
+      q,
+      lifecycle,
+      salesCountry,
+      merchantCode,
+      ownerName,
+      developerName,
+    });
   };
 
   const handlePageSizeChange = (next: number) => {
@@ -352,99 +367,95 @@ export function InventoryOverviewPage() {
   if (isLoading) return <p className="text-text-sub">加载中...</p>;
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="库存周转">
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => api.exportInventoryOverviewCsv(exportParams)}>
-            导出当前视图
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => api.exportInventoryOverviewCsv({ ...exportParams, full: true })}
-          >
-            导出全字段
-          </Button>
-          <Button variant="outline" onClick={() => api.exportInventoryCsv()}>
-            导出分仓 CSV
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => previewFeishu.mutate()}
-            disabled={!feishuConfigured || previewFeishu.isPending}
-            title={
-              feishuConfigured
-                ? '预览飞书「SKU周转相关信息」'
-                : feishuConfigHint ?? '未配置 FEISHU_BITABLE_TABLE_INVENTORY / app token'
-            }
-          >
-            {previewFeishu.isPending ? '预览中…' : '从飞书同步预览'}
-          </Button>
-          <Button
-            onClick={() => {
-              if (
-                !window.confirm(
-                  '将从飞书拉取「SKU周转相关信息」（约数千行）并写入库存总览快照，是否继续？',
-                )
-              ) {
-                return;
+    <>
+      <InventoryTabShell
+        title="库存周转"
+        description="飞书「SKU周转相关信息」对照镜像，用于补货日常视图与销售占比等。权威三类库存与批次下钻请看「库存明细」。"
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => api.exportInventoryOverviewCsv(exportParams)}>
+              导出当前视图
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => api.exportInventoryOverviewCsv({ ...exportParams, full: true })}
+            >
+              导出全字段
+            </Button>
+            <Button variant="outline" onClick={() => api.exportInventoryCsv()}>
+              导出分仓 CSV
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => previewFeishu.mutate()}
+              disabled={!feishuConfigured || previewFeishu.isPending}
+              title={
+                feishuConfigured
+                  ? '预览飞书「SKU周转相关信息」'
+                  : feishuConfigHint ?? '未配置 FEISHU_BITABLE_TABLE_INVENTORY / app token'
               }
-              syncFeishu.mutate();
-            }}
-            disabled={!feishuConfigured || syncFeishu.isPending}
-          >
-            {syncFeishu.isPending ? '同步中…' : '从飞书同步'}
-          </Button>
-          <Button variant="outline" onClick={openImportDrawer}>
-            导入库存
-          </Button>
-        </div>
-      </PageHeader>
-
-      {feishuMessage ? (
-        <p className="rounded-md border border-border bg-muted/20 px-3 py-2 text-sm text-text-sub">
-          {feishuMessage}
-        </p>
-      ) : null}
-
-      {!feishuConfigured && feishuConfigHint ? (
-        <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          飞书同步不可用：{feishuConfigHint}
-        </div>
-      ) : null}
-
-      {data?.selectedSnapshotDate ? (
-        <div
-          className={`rounded-md border px-3 py-2 text-sm ${
-            data.isStale
-              ? 'border-amber-300 bg-amber-50 text-amber-800'
-              : 'border-border bg-muted/20 text-text-sub'
-          }`}
-        >
-          当前展示库存快照：{data.selectedSnapshotDate}
-          {data.isStale ? '（今日尚无成功快照，已回退最近一次成功数据）' : ''}
-        </div>
-      ) : (
-        <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          尚无每日归档快照，当前展示实时库存数据；下一次飞书完整同步成功后开始归档。
-        </div>
-      )}
-
-      <ProductScopeSwitch />
-
-      <Card>
-        <CardHeader>
-          <CardTitle>SKU 库存周转</CardTitle>
-          <p className="text-sm text-text-sub">
-            字段与飞书「SKU周转相关信息」对齐（{TURNOVER_SHEET_COLUMN_COUNT} 列）。默认「补货日常」视图；
-            点击行查看全字段详情；列头右缘可拖动调宽。
-          </p>
-        </CardHeader>
-        <CardContent>
-          <div className="mb-4 flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-sm text-text-sub">
-              更新日期
+            >
+              {previewFeishu.isPending ? '预览中…' : '从飞书同步预览'}
+            </Button>
+            <Button
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    '将从飞书拉取「SKU周转相关信息」（约数千行）并写入库存总览快照，是否继续？',
+                  )
+                ) {
+                  return;
+                }
+                syncFeishu.mutate();
+              }}
+              disabled={!feishuConfigured || syncFeishu.isPending}
+            >
+              {syncFeishu.isPending ? '同步中…' : '从飞书同步'}
+            </Button>
+            <Button variant="outline" onClick={openImportDrawer}>
+              导入库存
+            </Button>
+          </div>
+        }
+        status={
+          <>
+            {feishuMessage ? (
+              <p className="rounded-md border border-border bg-muted/20 px-3 py-2 text-sm text-text-sub">
+                {feishuMessage}
+              </p>
+            ) : null}
+            {!feishuConfigured && feishuConfigHint ? (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                飞书同步不可用：{feishuConfigHint}
+              </div>
+            ) : null}
+            {data?.selectedSnapshotDate ? (
+              <div
+                className={`rounded-md border px-3 py-2 text-sm ${
+                  data.isStale
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                    : 'border-border bg-muted/20 text-text-sub'
+                }`}
+              >
+                当前展示库存快照：{data.selectedSnapshotDate}
+                {data.isStale ? '（今日尚无成功快照，已回退最近一次成功数据）' : ''}
+              </div>
+            ) : (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                尚无每日归档快照，当前展示实时库存数据；下一次飞书完整同步成功后开始归档。
+              </div>
+            )}
+          </>
+        }
+        cardTitle="SKU 库存周转"
+        cardDescription={`字段与飞书「SKU周转相关信息」对齐（${TURNOVER_SHEET_COLUMN_COUNT} 列）。默认「补货日常」视图；点击行查看全字段详情；列头右缘可拖动调宽。`}
+        toolbar={
+          <>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className={inventoryFilterLabelClass}>
+              <span>更新日期</span>
               <select
-                className="h-9 rounded-md border border-input bg-card px-2 text-sm text-text-main"
+                className={inventoryFilterSelectClass}
                 value={snapshotDate || data?.selectedSnapshotDate || ''}
                 onChange={(e) => {
                   setSnapshotDate(e.target.value);
@@ -460,7 +471,7 @@ export function InventoryOverviewPage() {
               </select>
             </label>
             <select
-              className="h-9 rounded-md border border-input bg-card px-2 text-sm"
+              className={inventoryFilterSelectClass}
               value={viewId}
               onChange={(e) => applyView(e.target.value as OverviewViewId)}
             >
@@ -470,6 +481,16 @@ export function InventoryOverviewPage() {
                 </option>
               ))}
             </select>
+            <label className="w-56 shrink-0 space-y-1 text-sm">
+              <span className="text-text-sub">项目组（可多选，不选为全部）</span>
+              <ProjectGroupSearchSelect
+                source="scoped"
+                value={projectGroups}
+                onChange={setProjectGroups}
+                placeholder="搜索项目组…"
+                className="w-full min-w-0"
+              />
+            </label>
             <Input
               className="h-9 max-w-[140px]"
               placeholder="SKU / 名称"
@@ -487,7 +508,7 @@ export function InventoryOverviewPage() {
               {showColumnPicker ? '收起字段' : '显示字段'}
             </Button>
             <select
-              className="h-9 rounded-md border border-input bg-card px-2 text-sm"
+              className={inventoryFilterSelectClass}
               value={density}
               onChange={(e) => {
                 const next = e.target.value as OverviewTableDensity;
@@ -516,9 +537,8 @@ export function InventoryOverviewPage() {
             </Button>
           </div>
 
-          {showAdvancedFilters && (
-            <div className="mb-4 grid gap-2 rounded-md border border-border bg-muted/20 p-4 md:grid-cols-3 lg:grid-cols-6">
-              <Input placeholder="品类" value={category} onChange={(e) => setCategory(e.target.value)} />
+          {showAdvancedFilters ? (
+            <div className="grid gap-2 rounded-md border border-border bg-muted/20 p-4 md:grid-cols-3 lg:grid-cols-5">
               <Input
                 placeholder="生命周期（系统计算）"
                 value={lifecycle}
@@ -529,10 +549,10 @@ export function InventoryOverviewPage() {
               <Input placeholder="负责人" value={ownerName} onChange={(e) => setOwnerName(e.target.value)} />
               <Input placeholder="开发人员" value={developerName} onChange={(e) => setDeveloperName(e.target.value)} />
             </div>
-          )}
+          ) : null}
 
-          {showColumnPicker && (
-            <div className="mb-4 rounded-md border border-border bg-muted/20 p-4">
+          {showColumnPicker ? (
+            <div className="rounded-md border border-border bg-muted/20 p-4">
               <div className="mb-3 flex flex-wrap items-center gap-2">
                 <Input
                   className="max-w-xs"
@@ -605,31 +625,33 @@ export function InventoryOverviewPage() {
                 ))}
               </div>
             </div>
-          )}
+          ) : null}
+          </>
+        }
+      >
+        <InventoryOverviewTable
+          items={items}
+          visibleColumns={visibleColumns}
+          getColumnWidth={getWidth}
+          onResizeStart={onResizeStart}
+          onRowClick={(item) => setDrawerSkuId(item.skuId)}
+          density={density}
+          columnJumpTarget={columnJumpTarget}
+        />
 
-          <InventoryOverviewTable
-            items={items}
-            visibleColumns={visibleColumns}
-            getColumnWidth={getWidth}
-            onResizeStart={onResizeStart}
-            onRowClick={(item) => setDrawerSkuId(item.skuId)}
-            density={density}
-            columnJumpTarget={columnJumpTarget}
-          />
-
-          <ListPagination
-            page={page}
-            pageSize={pageSize}
-            total={total}
-            onPageChange={setPage}
-            onPageSizeChange={handlePageSizeChange}
-          />
-        </CardContent>
-      </Card>
+        <ListPagination
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          onPageChange={setPage}
+          onPageSizeChange={handlePageSizeChange}
+        />
+      </InventoryTabShell>
 
       <InventoryOverviewRowDrawer
         skuId={drawerSkuId}
         snapshotDate={data?.selectedSnapshotDate ?? undefined}
+        projectGroups={projectGroups.length ? projectGroups : undefined}
         onClose={() => setDrawerSkuId(null)}
       />
       <ImportDrawer
@@ -642,6 +664,6 @@ export function InventoryOverviewPage() {
           void qc.invalidateQueries({ queryKey: ['skus'] });
         }}
       />
-    </div>
+    </>
   );
 }

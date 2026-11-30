@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { diffSuggestions, overlayDraft } from './simulate.js';
+import { diffHealth, diffSuggestions, overlayDraft } from './simulate.js';
 
 describe('overlayDraft', () => {
   it('replaces active set of same scope', () => {
@@ -29,5 +29,21 @@ describe('diffSuggestions', () => {
     assert.deepEqual(out.map((r) => r.skuCode), ['B', 'C', 'D']);
     assert.equal(out[1].after, null);
     assert.equal(out[2].before, null);
+  });
+});
+
+describe('diffHealth', () => {
+  it('keeps light changes that do not create a suggestion', () => {
+    const out = diffHealth(
+      [
+        { skuCode: 'A', warehouseCode: 'UK', healthStatus: 'green' },
+        { skuCode: 'B', warehouseCode: 'UK', healthStatus: 'blue' },
+      ],
+      [
+        { skuCode: 'A', warehouseCode: 'UK', healthStatus: 'blue' },
+        { skuCode: 'B', warehouseCode: 'UK', healthStatus: 'blue' },
+      ],
+    );
+    assert.deepEqual(out, [{ skuCode: 'A', warehouseCode: 'UK', before: 'green', after: 'blue' }]);
   });
 });

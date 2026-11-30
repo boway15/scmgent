@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -8,6 +8,10 @@ import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ListSearchBar } from '@/components/ListSearchBar';
 import { ChecklistSearchSelect } from '@/components/ChecklistSearchSelect';
+
+function formatProjectGroupLabel(code: string, name: string): string {
+  return `${code} ${name}`;
+}
 
 export function UsersPage() {
   const qc = useQueryClient();
@@ -23,6 +27,7 @@ export function UsersPage() {
   const [scopeSearch, setScopeSearch] = useState('');
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
+  const [scopeLabelMap, setScopeLabelMap] = useState<Record<string, string>>({});
 
   const { data, isLoading } = useQuery({
     queryKey: ['users', page, pageSize, appliedKeyword],
@@ -48,6 +53,20 @@ export function UsersPage() {
     setScopeDraft(scopeQuery.data.projectGroups);
     setScopeError(null);
   }, [scopeQuery.data]);
+
+  useEffect(() => {
+    const opts = projectGroupOptionsQuery.data?.options;
+    if (!opts?.length) return;
+    setScopeLabelMap((prev) => {
+      const next = { ...prev };
+      for (const o of opts) {
+        next[o.code] = formatProjectGroupLabel(o.code, o.name);
+      }
+      return next;
+    });
+  }, [projectGroupOptionsQuery.data?.options]);
+
+  const scopeOptionLabels = useMemo(() => scopeLabelMap, [scopeLabelMap]);
 
   const updateUser = useMutation({
     mutationFn: ({ id, roleId, isActive }: { id: string; roleId?: string; isActive?: boolean }) =>
@@ -96,6 +115,7 @@ export function UsersPage() {
     setScopeSearch('');
     setScopeOpen(false);
     setScopeError(null);
+    setScopeLabelMap({});
   };
 
   if (isLoading) return <p className="text-text-sub">加载中...</p>;
@@ -183,8 +203,9 @@ export function UsersPage() {
                       <td colSpan={6} className="p-3">
                         <div className="space-y-3">
                           <div className="text-sm text-text-main">
-                            为 <span className="font-medium">{u.name}</span> 配置可见项目组。
-                            留空并保存表示看全部。
+                            为 <span className="font-medium">{u.name}</span> 配置可见
+                            <span className="font-medium">逻辑项目组</span>。
+                            留空并保存表示看全部。合并改号后请在「系统设置 → 项目组」维护映射。
                           </div>
                           {scopeQuery.isLoading ? (
                             <p className="text-sm text-text-sub">加载数据范围...</p>
@@ -194,18 +215,21 @@ export function UsersPage() {
                                 当前：
                                 {scopeDraft.length === 0
                                   ? '全部'
-                                  : `已选 ${scopeDraft.length} 个项目组`}
+                                  : scopeDraft
+                                      .map((code) => scopeOptionLabels[code] ?? code)
+                                      .join('、')}
                               </p>
                               <ChecklistSearchSelect
                                 value={scopeDraft}
                                 onChange={setScopeDraft}
                                 options={projectGroupOptionsQuery.data?.items ?? []}
+                                optionLabelByValue={scopeOptionLabels}
                                 isFetching={projectGroupOptionsQuery.isFetching}
                                 search={scopeSearch}
                                 onSearchChange={setScopeSearch}
                                 open={scopeOpen}
                                 onOpenChange={setScopeOpen}
-                                placeholder="搜索项目组…"
+                                placeholder="搜索编号 / 名称…"
                                 allLabel="全部项目组（不限制）"
                                 clearAriaLabel="清空已选项目组"
                                 emptyHint="暂无项目组候选"

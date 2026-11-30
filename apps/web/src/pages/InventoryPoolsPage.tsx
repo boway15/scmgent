@@ -1,88 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { PageHeader } from '@/components/PageHeader';
+import { useSearchParams } from 'react-router-dom';
 import { ListPagination } from '@/components/ListPagination';
+import { InventoryPoolsSkuDrawer } from '@/components/InventoryPoolsSkuDrawer';
+import {
+  InventoryTabShell,
+  inventoryFilterLabelClass,
+  inventoryFilterSelectClass,
+  inventoryTableFrameClass,
+  inventoryTableHeadClass,
+  inventoryTableHintClass,
+  inventoryTableTdClass,
+  inventoryTableTdMonoClass,
+  inventoryTableThClass,
+} from '@/components/InventoryTabShell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { api, type SupplyLotBatchFilters, type SupplyLotRow, type SupplyLotSummaryFilters, type SupplyLotSummaryRow } from '@/lib/api';
-import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
-import { SegmentedControl } from '@/components/SegmentedControl';
-import { useProductScope, type ProductScope } from '@/lib/product-scope';
+import { api, type SupplyLotSummaryFilters, type SupplyLotSummaryRow } from '@/lib/api';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
+import { useInventoryProjectGroupsParam } from '@/lib/inventory-project-groups-url';
+import { useProductScope } from '@/lib/product-scope';
 import { POOL_DISPLAY_LABEL } from '@/lib/inventory-pool-labels';
 import { cn } from '@/lib/utils';
-
-const VIEW_MODES = [
-  { id: 'summary' as const, label: '汇总视图' },
-  { id: 'batches' as const, label: '批次明细' },
-];
-
-const POOL_TABS = [
-  { id: 'local' as const, label: POOL_DISPLAY_LABEL.local },
-  { id: 'in_transit' as const, label: POOL_DISPLAY_LABEL.in_transit },
-  { id: 'overseas' as const, label: POOL_DISPLAY_LABEL.overseas },
-];
-
-const PROD_LABEL: Record<string, string> = {
-  in_production: '生产中',
-  qc_pending: '待质检',
-  completed: '已完成',
-};
-
-const DETAIL_POOLS = [
-  { id: 'local' as const, label: POOL_DISPLAY_LABEL.local },
-  { id: 'overseas' as const, label: POOL_DISPLAY_LABEL.overseas },
-  { id: 'in_transit' as const, label: POOL_DISPLAY_LABEL.in_transit },
-];
-
-function sortLotsByAvailableAt(items: SupplyLotRow[]) {
-  return [...items].sort((a, b) => {
-    const ad = a.availableAt ?? '9999-99-99';
-    const bd = b.availableAt ?? '9999-99-99';
-    if (ad !== bd) return ad.localeCompare(bd);
-    return b.qty - a.qty;
-  });
-}
-
-function shareSourceLabel(sourceId: string | null): string | null {
-  if (!sourceId) return null;
-  if (
-    sourceId.includes('avail-share') ||
-    sourceId.includes('transit-share') ||
-    sourceId.includes('prod-share')
-  ) {
-    return '占比拆仓';
-  }
-  if (sourceId.endsWith('#share')) return '仓由占比推定';
-  return null;
-}
-
-function summaryRowKey(row: Pick<SupplyLotSummaryRow, 'skuId' | 'warehouseCode'>) {
-  return `${row.skuId}::${row.warehouseCode}`;
-}
-
-/** 逻辑仓进网络供应视图；物理仓进分仓规划。 */
-function planningTimelineHref(skuId: string, warehouseCode: string): string {
-  if (
-    warehouseCode === 'OVERSEAS' ||
-    warehouseCode === 'IN-PRODUCTION' ||
-    warehouseCode === 'ALL'
-  ) {
-    return `/inventory/planning/${skuId}?scope=network`;
-  }
-  return `/inventory/planning/${skuId}?scope=warehouse&warehouse=${encodeURIComponent(warehouseCode)}`;
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
 
 type AppliedPoolFilters = {
   keyword: string;
@@ -92,7 +31,6 @@ type AppliedPoolFilters = {
   hasLocal: boolean;
   hasUndatedTransit: boolean;
   multiTransitBatch: boolean;
-  dateUnknownOnly: boolean;
 };
 
 const EMPTY_APPLIED_FILTERS: AppliedPoolFilters = {
@@ -103,8 +41,19 @@ const EMPTY_APPLIED_FILTERS: AppliedPoolFilters = {
   hasLocal: false,
   hasUndatedTransit: false,
   multiTransitBatch: false,
-  dateUnknownOnly: false,
 };
+
+function hasActiveFilters(applied: AppliedPoolFilters): boolean {
+  return Boolean(
+    applied.keyword ||
+      applied.warehouse ||
+      applied.hasOverseas ||
+      applied.hasInTransit ||
+      applied.hasLocal ||
+      applied.hasUndatedTransit ||
+      applied.multiTransitBatch,
+  );
+}
 
 function toSummaryFilters(applied: AppliedPoolFilters): SupplyLotSummaryFilters {
   return {
@@ -115,19 +64,12 @@ function toSummaryFilters(applied: AppliedPoolFilters): SupplyLotSummaryFilters 
     hasLocal: applied.hasLocal || undefined,
     hasUndatedTransit: applied.hasUndatedTransit || undefined,
     multiTransitBatch: applied.multiTransitBatch || undefined,
+    groupBy: 'sku',
   };
 }
 
-function toBatchFilters(
-  applied: AppliedPoolFilters,
-  pool: 'local' | 'in_transit' | 'overseas',
-): SupplyLotBatchFilters {
-  return {
-    pool,
-    q: applied.keyword || undefined,
-    warehouse: applied.warehouse || undefined,
-    dateUnknown: applied.dateUnknownOnly || undefined,
-  };
+function skuTotalQty(row: SupplyLotSummaryRow): number {
+  return row.localQty + row.inTransitQty + row.overseasQty;
 }
 
 function FilterChip({
@@ -156,22 +98,34 @@ function FilterChip({
   );
 }
 
+type DrawerSku = {
+  skuId: string;
+  skuCode: string;
+  skuName: string;
+  localQty: number;
+  inTransitQty: number;
+  overseasQty: number;
+};
+
 export function InventoryPoolsPage() {
   const { productScope } = useProductScope();
-  const [viewMode, setViewMode] = useState<'summary' | 'batches'>('summary');
-  const [pool, setPool] = useState<'local' | 'in_transit' | 'overseas'>('local');
+  const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
+  const [searchParams] = useSearchParams();
+  const initialQ = searchParams.get('q')?.trim() ?? '';
   const [page, setPage] = useState(1);
   const [pageSize] = useState(20);
-  const [keyword, setKeyword] = useState('');
+  const [keyword, setKeyword] = useState(initialQ);
   const [warehouse, setWarehouse] = useState('');
   const [hasOverseas, setHasOverseas] = useState(false);
   const [hasInTransit, setHasInTransit] = useState(false);
   const [hasLocal, setHasLocal] = useState(false);
   const [hasUndatedTransit, setHasUndatedTransit] = useState(false);
   const [multiTransitBatch, setMultiTransitBatch] = useState(false);
-  const [dateUnknownOnly, setDateUnknownOnly] = useState(false);
-  const [applied, setApplied] = useState<AppliedPoolFilters>(EMPTY_APPLIED_FILTERS);
+  const [applied, setApplied] = useState<AppliedPoolFilters>(() =>
+    initialQ ? { ...EMPTY_APPLIED_FILTERS, keyword: initialQ } : EMPTY_APPLIED_FILTERS,
+  );
   const [exporting, setExporting] = useState(false);
+  const [drawerSku, setDrawerSku] = useState<DrawerSku | null>(null);
   const qc = useQueryClient();
 
   const warehouses = useQuery({
@@ -181,49 +135,32 @@ export function InventoryPoolsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [viewMode, pool, applied, productScope]);
+  }, [applied, productScope, projectGroups]);
 
-  const lots = useQuery({
-    queryKey: ['inventory-pools', pool, page, pageSize, applied, productScope],
-    queryFn: () =>
-      api.getSupplyLots({
-        ...toBatchFilters(applied, pool),
-        productScope,
-        page,
-        pageSize,
-      }),
-    enabled: viewMode === 'batches',
-  });
-
-  const summaries = useQuery({
-    queryKey: ['inventory-pools-summary', page, pageSize, applied, productScope],
+  const list = useQuery({
+    queryKey: ['inventory-pools-sku-summary', page, pageSize, applied, productScope, projectGroups],
     queryFn: () =>
       api.getSupplyLotSummaries({
         ...toSummaryFilters(applied),
-        productScope,
         page,
         pageSize,
+        productScope,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
       }),
-    enabled: viewMode === 'summary',
   });
 
   const sync = useMutation({
     mutationFn: api.syncSupplyLots,
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['inventory-pools'] });
-      qc.invalidateQueries({ queryKey: ['inventory-pools-summary'] });
-      qc.invalidateQueries({ queryKey: ['inventory-pools-row-lots'] });
+      qc.invalidateQueries({ queryKey: ['inventory-pools-sku-summary'] });
+      qc.invalidateQueries({ queryKey: ['inventory-pools-sku-drawer'] });
       qc.invalidateQueries({ queryKey: ['inventory-pool-warehouses'] });
     },
   });
 
-  const batchItems = lots.data?.items ?? [];
-  const batchTotal = lots.data?.total ?? 0;
-  const dateUnknownCount = lots.data?.dateUnknownCount ?? 0;
-  const summaryItems = summaries.data?.items ?? [];
-  const summaryTotal = summaries.data?.total ?? 0;
-  const loading = viewMode === 'summary' ? summaries.isLoading : lots.isLoading;
-  const total = viewMode === 'summary' ? summaryTotal : batchTotal;
+  const items = list.data?.items ?? [];
+  const total = list.data?.total ?? 0;
+  const loading = list.isLoading;
 
   const applyFilters = () => {
     setPage(1);
@@ -235,7 +172,6 @@ export function InventoryPoolsPage() {
       hasLocal,
       hasUndatedTransit,
       multiTransitBatch,
-      dateUnknownOnly,
     });
   };
 
@@ -247,7 +183,6 @@ export function InventoryPoolsPage() {
     setHasLocal(false);
     setHasUndatedTransit(false);
     setMultiTransitBatch(false);
-    setDateUnknownOnly(false);
     setPage(1);
     setApplied(EMPTY_APPLIED_FILTERS);
   };
@@ -255,479 +190,217 @@ export function InventoryPoolsPage() {
   const onExport = async () => {
     setExporting(true);
     try {
-      if (viewMode === 'summary') {
-        await api.exportSupplyLotSummariesCsv({
-          ...toSummaryFilters(applied),
-          productScope,
-        });
-      } else {
-        await api.exportSupplyLotsCsv({
-          ...toBatchFilters(applied, pool),
-          productScope,
-        });
-      }
+      await api.exportSupplyLotSummariesCsv({
+        ...toSummaryFilters(applied),
+        productScope,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
+      });
     } finally {
       setExporting(false);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="库存三池"
-        description="按 SKU × 目的仓查看未发、在库、在途和最近到货，展开行可看批次。未发=国内还没发出，在途=头程路上，在库=已进海外仓。数据以迅捷 / 飞书为准，本页只读。"
-      >
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={exporting || !total} onClick={() => void onExport()}>
-            {exporting ? '导出中…' : viewMode === 'summary' ? '导出汇总 CSV' : '导出批次 CSV'}
-          </Button>
-          <Button onClick={() => sync.mutate()} disabled={sync.isPending}>
-            {sync.isPending ? '同步中...' : '从快照/跟单同步'}
-          </Button>
-        </div>
-      </PageHeader>
-
-      {sync.isSuccess && sync.data && (
-        <p className="text-sm text-text-sub">
-          已同步 {sync.data.lotCount} 条批次（其中 {sync.data.eligibleCount} 条可进时间轴）。本地无跟单时会投影飞书「供应商订单」。
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <ProductScopeSwitch />
-        <div className="flex flex-wrap items-center gap-2">
-          <SegmentedControl
-            aria-label="视图"
-            value={viewMode}
-            options={VIEW_MODES}
-            onChange={setViewMode}
-          />
-          {viewMode === 'batches' ? (
-            <SegmentedControl
-              aria-label="库存池"
-              value={pool}
-              options={POOL_TABS}
-              onChange={(id) => {
-                setPool(id);
-                setPage(1);
-              }}
-            />
-          ) : null}
-        </div>
-      </div>
-
-      {viewMode === 'batches' && dateUnknownCount > 0 && (
-        <Card className="border-amber-200 bg-amber-50">
-          <CardContent className="pt-4 text-sm text-amber-900">
-            当前池有 {dateUnknownCount} 条批次缺少可用日（available_at），已高亮，不会进入时间轴。
-            <Link className="ml-2 text-primary underline" to="/inventory/data-issues">
-              去数据问题队列
-            </Link>
-          </CardContent>
-        </Card>
-      )}
-      {viewMode === 'batches' && batchItems.some((row) => row.warehouseCode === 'OVERSEAS') && (
-        <Card className="border-amber-200 bg-amber-50">
-          <CardContent className="pt-4 text-sm text-amber-900">
-            当前池有停在 OVERSEAS 的批次，未确认目的仓前不计入某仓确定线。
-            <Link className="ml-2 text-primary underline" to="/inventory/pools?tab=unallocated">
-              去未定仓供应
-            </Link>
-          </CardContent>
-        </Card>
-      )}
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base">筛选</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-end gap-3">
-            <label className="space-y-1 text-sm">
-              <span className="text-text-sub">目的仓</span>
-              <select
-                className="flex h-9 min-w-40 rounded-md border border-border bg-white px-3 text-sm"
-                value={warehouse}
-                onChange={(e) => setWarehouse(e.target.value)}
-              >
-                <option value="">全部</option>
-                {(warehouses.data?.items ?? []).map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="space-y-1 text-sm">
-              <span className="text-text-sub">关键词</span>
-              <Input
-                className="h-9 w-64"
-                placeholder="SKU / 名称 / 工厂"
-                value={keyword}
-                onChange={(e) => setKeyword(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    applyFilters();
-                  }
-                }}
-              />
-            </label>
-            <Button onClick={applyFilters}>应用筛选</Button>
-            <Button variant="ghost" onClick={resetFilters}>
-              重置
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {viewMode === 'summary' ? (
-              <>
-                <FilterChip
-                  active={hasOverseas}
-                  label="有在库"
-                  onClick={() => setHasOverseas((v) => !v)}
-                />
-                <FilterChip
-                  active={hasInTransit}
-                  label="有在途"
-                  onClick={() => setHasInTransit((v) => !v)}
-                />
-                <FilterChip
-                  active={multiTransitBatch}
-                  label="在途多批"
-                  onClick={() => setMultiTransitBatch((v) => !v)}
-                />
-                <FilterChip
-                  active={hasUndatedTransit}
-                  label="无期在途"
-                  onClick={() => setHasUndatedTransit((v) => !v)}
-                />
-                <FilterChip active={hasLocal} label="有未发" onClick={() => setHasLocal((v) => !v)} />
-              </>
-            ) : (
-              <FilterChip
-                active={dateUnknownOnly}
-                label="仅缺可用日"
-                onClick={() => setDateUnknownOnly((v) => !v)}
-              />
-            )}
-            <span className="text-xs text-text-hint">
-              快捷条件需点「应用筛选」后生效，导出按已应用的条件导出全部匹配行。
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            {viewMode === 'summary'
-              ? `SKU×目的仓汇总（${total}）`
-              : `${POOL_TABS.find((t) => t.id === pool)?.label}（${total}）`}
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          {loading ? (
-            <p className="text-text-sub">加载中...</p>
-          ) : viewMode === 'summary' ? (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="w-8 py-2 pr-1" />
-                  <th className="py-2 pr-3">SKU</th>
-                  <th className="py-2 pr-3">目的仓</th>
-                  <th className="py-2 pr-3">{POOL_DISPLAY_LABEL.local}</th>
-                  <th className="py-2 pr-3">{POOL_DISPLAY_LABEL.overseas}</th>
-                  <th className="py-2 pr-3">{POOL_DISPLAY_LABEL.in_transit}</th>
-                  <th className="py-2 pr-3">最近到货</th>
-                  <th className="py-2 pr-3">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {summaryItems.map((row) => (
-                  <SummaryRow
-                    key={summaryRowKey(row)}
-                    row={row}
-                    productScope={productScope}
-                  />
-                ))}
-                {!summaryItems.length && (
-                  <tr>
-                    <td colSpan={8} className="py-6 text-text-sub">
-                      暂无汇总数据。可点击「从快照/跟单同步」生成。
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-2 pr-3">SKU</th>
-                  <th className="py-2 pr-3">目的仓</th>
-                  <th className="py-2 pr-3">数量</th>
-                  {pool === 'local' && <th className="py-2 pr-3">生产状态</th>}
-                  {pool === 'local' && <th className="py-2 pr-3">可出货日</th>}
-                  <th className="py-2 pr-3">预计可售日</th>
-                  <th className="py-2 pr-3">来源</th>
-                  <th className="py-2 pr-3">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {batchItems.map((row) => (
-                  <LotRow
-                    key={row.id}
-                    row={row}
-                    pool={pool}
-                  />
-                ))}
-                {!batchItems.length && (
-                  <tr>
-                    <td colSpan={8} className="py-6 text-text-sub">
-                      {pool === 'local'
-                        ? '暂无未发批次：当前没有开放跟单，且没有飞书供应商订单（在产）可投影。在途 / 在库请切换上方标签。'
-                        : '暂无批次。可点击「从快照/跟单同步」生成。'}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-          {!loading && total > 0 ? (
-            <ListPagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
-          ) : null}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-function SummaryRow({
-  row,
-  productScope,
-}: {
-  row: SupplyLotSummaryRow;
-  productScope: ProductScope;
-}) {
-  const [open, setOpen] = useState(false);
-  const lots = useQuery({
-    queryKey: ['inventory-pools-row-lots', row.skuId, row.warehouseCode, productScope],
-    queryFn: () =>
-      api.getSupplyLots({
-        skuId: row.skuId,
-        warehouse: row.warehouseCode,
-        productScope,
-        page: 1,
-        pageSize: 100,
-      }),
-    enabled: open,
-  });
+  const openDrawer = (row: SupplyLotSummaryRow) => {
+    setDrawerSku({
+      skuId: row.skuId,
+      skuCode: row.skuCode,
+      skuName: row.skuName,
+      localQty: row.localQty,
+      inTransitQty: row.inTransitQty,
+      overseasQty: row.overseasQty,
+    });
+  };
 
   return (
     <>
-      <tr className="border-b">
-        <td className="py-2 pr-1">
-          <button
-            type="button"
-            className="rounded p-1 text-text-sub hover:bg-layout hover:text-text-main"
-            aria-expanded={open}
-            aria-label={open ? '收起批次明细' : '展开批次明细'}
-            onClick={() => setOpen((value) => !value)}
-          >
-            {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          </button>
-        </td>
-        <td className="py-2 pr-3">
-          <Link
-            className="font-mono text-primary hover:underline"
-            to={planningTimelineHref(row.skuId, row.warehouseCode)}
-          >
-            {row.skuCode}
-          </Link>
-          <div className="text-xs text-text-hint">{row.skuName}</div>
-        </td>
-        <td className="py-2 pr-3 font-mono">{row.warehouseCode}</td>
-        <td className="py-2 pr-3 font-mono">{row.localQty || '—'}</td>
-        <td className="py-2 pr-3 font-mono">{row.overseasQty || '—'}</td>
-        <td className="py-2 pr-3 font-mono">
-          {row.inTransitQty || '—'}
-          {row.undatedTransitQty > 0 ? (
-            <div className="text-xs text-amber-700">无期 {row.undatedTransitQty}</div>
-          ) : null}
-        </td>
-        <td className="py-2 pr-3 font-mono">
-          {row.nextTransitAt ? (
-            <>
-              {row.nextTransitAt}
-              <span className="ml-1 text-xs text-text-sub">×{row.nextTransitQty}</span>
-              {row.nextTransitEstimated ? (
-                <span className="ml-1 text-xs text-text-hint">(估)</span>
-              ) : null}
-            </>
-          ) : row.inTransitQty > 0 ? (
-            <span className="text-amber-700">待补日期</span>
-          ) : (
-            '—'
-          )}
-        </td>
-        <td className="py-2 pr-3">
-          <button
-            type="button"
-            className="text-xs text-primary hover:underline"
-            onClick={() => setOpen((value) => !value)}
-          >
-            {open ? '收起明细' : `明细 ${row.batchCount}`}
-          </button>
-          <Link
-            className="ml-3 text-xs text-primary hover:underline"
-            to={planningTimelineHref(row.skuId, row.warehouseCode)}
-          >
-            时间轴
-          </Link>
-        </td>
-      </tr>
-      {open ? (
-        <tr className="border-b bg-layout/60">
-          <td colSpan={8} className="px-3 py-3">
-            <SummaryLotDetails
-              loading={lots.isLoading}
-              error={lots.isError}
-              items={lots.data?.items ?? []}
-              total={lots.data?.total ?? 0}
-            />
-          </td>
-        </tr>
+      <InventoryTabShell
+        title="库存明细"
+        description="按 SKU 查看三类库存合计（海外 / 在途 / 国内未发）；点行可看仓、单号与到货日。数据来自系统已同步的库存日结，本页只读。"
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={exporting || !total} onClick={() => void onExport()}>
+              {exporting ? '导出中…' : '导出汇总 CSV'}
+            </Button>
+            <Button onClick={() => sync.mutate()} disabled={sync.isPending}>
+              {sync.isPending ? '更新中…' : '更新库存'}
+            </Button>
+          </div>
+        }
+        status={
+          sync.isSuccess && sync.data ? (
+            <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-text-sub">
+              {sync.data.lotCount > 0 ? (
+                <>
+                  已按库存日结
+                  {sync.data.snapshotDate ? (
+                    <span className="font-mono"> {sync.data.snapshotDate} </span>
+                  ) : (
+                    ' '
+                  )}
+                  刷新：共 {sync.data.lotCount} 条批次（{sync.data.eligibleCount}{' '}
+                  条可进规划时间轴）。日常由定时任务自动更新，一般不必手动点。
+                </>
+              ) : (
+                <>
+                  更新完成，但未生成批次（共 0 条）。请确认库存日结任务已跑出最近一日数据；若刚部署，可稍后再点「更新库存」。
+                </>
+              )}
+            </div>
+          ) : null
+        }
+        cardTitle={`SKU 三类合计（${total}）`}
+        toolbar={
+          <>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="w-56 shrink-0 space-y-1 text-sm">
+                <span className="text-text-sub">项目组（可多选，不选为全部）</span>
+                <ProjectGroupSearchSelect
+                  source="scoped"
+                  value={projectGroups}
+                  onChange={setProjectGroups}
+                  placeholder="搜索项目组…"
+                  className="w-full min-w-0"
+                />
+              </label>
+              <label className={inventoryFilterLabelClass}>
+                <span>仓/位置</span>
+                <select
+                  className={inventoryFilterSelectClass}
+                  value={warehouse}
+                  onChange={(e) => setWarehouse(e.target.value)}
+                >
+                  <option value="">全部</option>
+                  {(warehouses.data?.items ?? []).map((code) => (
+                    <option key={code} value={code}>
+                      {code}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={inventoryFilterLabelClass}>
+                <span>关键词</span>
+                <Input
+                  className="h-9 w-64"
+                  placeholder="SKU / 名称 / 工厂"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyFilters();
+                    }
+                  }}
+                />
+              </label>
+              <Button onClick={applyFilters}>应用筛选</Button>
+              <Button variant="ghost" onClick={resetFilters}>
+                重置
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <FilterChip
+                active={hasOverseas}
+                label="有海外库存"
+                onClick={() => setHasOverseas((v) => !v)}
+              />
+              <FilterChip
+                active={hasInTransit}
+                label="有在途"
+                onClick={() => setHasInTransit((v) => !v)}
+              />
+              <FilterChip
+                active={multiTransitBatch}
+                label="在途多批"
+                onClick={() => setMultiTransitBatch((v) => !v)}
+              />
+              <FilterChip
+                active={hasUndatedTransit}
+                label="无期在途"
+                onClick={() => setHasUndatedTransit((v) => !v)}
+              />
+              <FilterChip
+                active={hasLocal}
+                label="有国内未发"
+                onClick={() => setHasLocal((v) => !v)}
+              />
+              <span className={inventoryTableHintClass}>
+                快捷条件需点「应用筛选」后生效
+              </span>
+            </div>
+          </>
+        }
+      >
+        {loading ? (
+          <p className="text-sm text-text-sub">加载中...</p>
+        ) : (
+          <div className={inventoryTableFrameClass}>
+            <table className="w-full text-sm">
+              <thead className={inventoryTableHeadClass}>
+                <tr>
+                  <th className={inventoryTableThClass}>SKU</th>
+                  <th className={inventoryTableThClass}>名称</th>
+                  <th className={inventoryTableThClass}>{POOL_DISPLAY_LABEL.local}</th>
+                  <th className={inventoryTableThClass}>{POOL_DISPLAY_LABEL.in_transit}</th>
+                  <th className={inventoryTableThClass}>{POOL_DISPLAY_LABEL.overseas}</th>
+                  <th className={inventoryTableThClass}>合计</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((row) => (
+                  <tr
+                    key={row.skuId}
+                    className="cursor-pointer border-b border-border/60 transition-colors hover:bg-muted/40"
+                    onClick={() => openDrawer(row)}
+                  >
+                    <td className={`${inventoryTableTdMonoClass} text-primary`}>{row.skuCode}</td>
+                    <td className={`max-w-xs ${inventoryTableTdClass}`}>{row.skuName}</td>
+                    <td className={inventoryTableTdMonoClass}>{row.localQty || '—'}</td>
+                    <td className={inventoryTableTdMonoClass}>
+                      {row.inTransitQty || '—'}
+                      {row.undatedTransitQty > 0 ? (
+                        <div className="text-sm text-amber-700">无期 {row.undatedTransitQty}</div>
+                      ) : null}
+                    </td>
+                    <td className={inventoryTableTdMonoClass}>{row.overseasQty || '—'}</td>
+                    <td className={`${inventoryTableTdMonoClass} font-medium`}>
+                      {skuTotalQty(row) || '—'}
+                    </td>
+                  </tr>
+                ))}
+                {!items.length ? (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-sm text-text-sub">
+                      {hasActiveFilters(applied)
+                        ? '当前筛选条件下没有匹配的 SKU，请调整仓/位置、关键词或快捷条件后重试。'
+                        : '暂无汇总。点「更新库存」按最近库存日结生成列表；日常由定时任务自动更新。'}
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {!loading && total > 0 ? (
+          <ListPagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
+        ) : null}
+      </InventoryTabShell>
+
+      {drawerSku ? (
+        <InventoryPoolsSkuDrawer
+          skuId={drawerSku.skuId}
+          skuCode={drawerSku.skuCode}
+          skuName={drawerSku.skuName}
+          open={Boolean(drawerSku)}
+          onClose={() => setDrawerSku(null)}
+          productScope={productScope}
+          projectGroups={projectGroups.length ? projectGroups : undefined}
+          summary={{
+            localQty: drawerSku.localQty,
+            inTransitQty: drawerSku.inTransitQty,
+            overseasQty: drawerSku.overseasQty,
+          }}
+        />
       ) : null}
     </>
-  );
-}
-
-function SummaryLotDetails({
-  loading,
-  error,
-  items,
-  total,
-}: {
-  loading: boolean;
-  error: boolean;
-  items: SupplyLotRow[];
-  total: number;
-}) {
-  if (loading) return <p className="text-sm text-text-sub">加载批次明细…</p>;
-  if (error) return <p className="text-sm text-amber-700">批次明细加载失败，请重试。</p>;
-  if (!items.length) return <p className="text-sm text-text-sub">该 SKU×目的仓没有开放批次。</p>;
-
-  const grouped = DETAIL_POOLS.map((pool) => ({
-    ...pool,
-    lots: sortLotsByAvailableAt(items.filter((lot) => lot.pool === pool.id)),
-  })).filter((group) => group.lots.length > 0);
-
-  return (
-    <div className="space-y-3">
-      {grouped.map((group) => (
-        <div key={group.id}>
-          <p className="mb-1 text-xs font-medium text-text-sub">
-            {group.label} {group.lots.length} 批
-          </p>
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b text-left text-text-hint">
-                <th className="py-1 pr-3">数量</th>
-                <th className="py-1 pr-3">生产状态</th>
-                <th className="py-1 pr-3">可出货日</th>
-                <th className="py-1 pr-3">预计可售日</th>
-                <th className="py-1 pr-3">来源</th>
-              </tr>
-            </thead>
-            <tbody>
-              {group.lots.map((lot) => (
-                <SummaryLotRow key={lot.id} lot={lot} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ))}
-      {total > items.length ? (
-        <p className="text-xs text-amber-700">
-          该行开放批次共 {total} 条，此处展示前 {items.length} 条。完整列表请用「批次明细」。
-        </p>
-      ) : null}
-    </div>
-  );
-}
-
-function SummaryLotRow({ lot }: { lot: SupplyLotRow }) {
-  const unknown = lot.dateUnknown || !lot.availableAt;
-  const shareLabel = shareSourceLabel(lot.sourceId);
-
-  return (
-    <tr className={unknown ? 'bg-amber-50/80' : undefined}>
-      <td className="py-1 pr-3 font-mono">{lot.qty}</td>
-      <td className="py-1 pr-3 text-text-sub">
-        {lot.productionStatus ? (PROD_LABEL[lot.productionStatus] ?? lot.productionStatus) : '—'}
-      </td>
-      <td className="py-1 pr-3 font-mono text-text-sub">{lot.shipReadyAt || '—'}</td>
-      <td className="py-1 pr-3 font-mono">
-        {lot.availableAt ?? <span className="text-amber-700">不可计入可售</span>}
-        {lot.etaEstimated ? <span className="ml-1 text-text-hint">(估)</span> : null}
-      </td>
-      <td className="py-1 pr-3 text-text-sub">
-        {lot.source}
-        {shareLabel ? <span className="ml-1 text-text-hint">{shareLabel}</span> : null}
-      </td>
-    </tr>
-  );
-}
-
-function LotRow({
-  row,
-  pool,
-}: {
-  row: SupplyLotRow;
-  pool: 'local' | 'in_transit' | 'overseas';
-}) {
-  const productionStatus = row.productionStatus ?? 'completed';
-  const shipReadyAt = row.shipReadyAt ?? '';
-  const unknown = row.dateUnknown || !row.availableAt;
-  const shareLabel = shareSourceLabel(row.sourceId);
-
-  return (
-    <tr className={unknown ? 'bg-amber-50/80' : undefined}>
-      <td className="py-2 pr-3">
-        <Link
-          className="font-mono text-primary hover:underline"
-          to={planningTimelineHref(row.skuId, row.warehouseCode)}
-        >
-          {row.skuCode}
-        </Link>
-        <div className="text-xs text-text-hint">{row.skuName}</div>
-      </td>
-      <td className="py-2 pr-3 font-mono">
-        {row.warehouseCode}
-        {shareLabel ? (
-          <span className="ml-1 text-xs font-sans text-text-hint">{shareLabel}</span>
-        ) : null}
-      </td>
-      <td className="py-2 pr-3 font-mono">{row.qty}</td>
-      {pool === 'local' && (
-        <td className="py-2 pr-3 text-text-sub">{PROD_LABEL[productionStatus] ?? productionStatus}</td>
-      )}
-      {pool === 'local' && (
-        <td className="py-2 pr-3 font-mono text-text-sub">{shipReadyAt || '—'}</td>
-      )}
-      <td className="py-2 pr-3 font-mono">
-        {row.availableAt ?? <span className="text-amber-700">不可计入可售</span>}
-        {row.etaEstimated ? <span className="ml-1 text-xs text-text-hint">(估)</span> : null}
-      </td>
-      <td className="py-2 pr-3 text-xs text-text-sub">{row.source}</td>
-      <td className="py-2 pr-3">
-        <Link
-          className="text-xs text-primary hover:underline"
-          to={planningTimelineHref(row.skuId, row.warehouseCode)}
-        >
-          时间轴
-        </Link>
-      </td>
-    </tr>
   );
 }

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  allocateRegionalSalesWindows,
   allocateSalesWindows,
   calcCoverDays,
   calcSellThrough30d,
   buildRiskTags,
   coverBandFromDays,
 } from './inventory-sales-metrics.js';
+import { fulfillmentRegionForCubeWarehouse } from './warehouse-zone.js';
 import type { ShareParseResult } from './inventory-share-allocation.js';
 
 const share: ShareParseResult = {
@@ -32,6 +34,32 @@ describe('inventory-sales-metrics', () => {
     assert.equal(east.sales30d + west.sales30d, 100);
     assert.equal(east.sales7d + west.sales7d, 10);
     assert.ok(Math.abs(east.shareWeight - 0.6) < 1e-9);
+  });
+
+  it('keeps Europe sales, including Mexico, off US warehouses', () => {
+    const mixed: ShareParseResult = {
+      method: 'sales_share',
+      shareSum: 1,
+      shareSumWarning: false,
+      weights: [
+        { warehouse: 'US-EAST', weight: 0.6 },
+        { warehouse: 'DE', weight: 0.4 },
+      ],
+    };
+    const map = allocateRegionalSalesWindows({
+      byRegion: [
+        { region: 'US', sales7d: 10, sales14d: 20, sales30d: 100 },
+        { region: 'EU', sales7d: 4, sales14d: 8, sales30d: 50 },
+        { region: 'UK', sales7d: 1, sales14d: 2, sales30d: 30 },
+      ],
+      share: mixed,
+      regionOfWarehouse: fulfillmentRegionForCubeWarehouse,
+    });
+    assert.equal(map.get('US-EAST')?.sales30d, 100);
+    assert.equal(map.get('DE')?.sales30d, 50);
+    assert.equal(map.get('US-EAST')?.sales7d, 10);
+    assert.equal(map.get('DE')?.sales7d, 4);
+    assert.equal(map.has('UK'), false);
   });
 
   it('returns empty map when unallocated', () => {

@@ -307,6 +307,149 @@ export const procurementOpsDailySnapshots = pgTable(
   }),
 );
 
+/** 飞书调拨明细每日发布批次 */
+export const transferDetailSnapshotRuns = pgTable(
+  'transfer_detail_snapshot_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    snapshotDate: date('snapshot_date').notNull(),
+    syncedAt: timestamp('synced_at', { withTimezone: true }).notNull().defaultNow(),
+    source: varchar('source', { length: 50 }).notNull().default('feishu-bitable'),
+    status: varchar('status', { length: 20 }).notNull().default('published'),
+    rowCount: integer('row_count').notNull(),
+    columns: jsonb('columns').$type<string[]>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    snapshotDateStatusIdx: index('transfer_detail_snapshot_runs_date_status_idx').on(
+      table.snapshotDate,
+      table.status,
+    ),
+  }),
+);
+
+export const transferDetailDailySnapshots = pgTable(
+  'transfer_detail_daily_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => transferDetailSnapshotRuns.id, { onDelete: 'cascade' }),
+    snapshotDate: date('snapshot_date').notNull(),
+    skuId: uuid('sku_id').references(() => skus.id, { onDelete: 'set null' }),
+    skuCode: varchar('sku_code', { length: 100 }).notNull(),
+    payload: jsonb('payload').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    dateSkuCodeIdx: index('transfer_detail_daily_snapshots_date_sku_code_idx').on(
+      table.snapshotDate,
+      table.skuCode,
+    ),
+    skuCodeDateIdx: index('transfer_detail_daily_snapshots_sku_code_date_idx').on(
+      table.skuCode,
+      table.snapshotDate,
+    ),
+    runIdx: index('transfer_detail_daily_snapshots_run_id_idx').on(table.runId),
+  }),
+);
+
+/** 库存统一事实表发布批次 */
+export const stockPositionRuns = pgTable(
+  'stock_position_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    snapshotDate: date('snapshot_date').notNull(),
+    status: varchar('status', { length: 20 }).notNull().default('published'),
+    sources: jsonb('sources').$type<Record<string, unknown>>().notNull().default({}),
+    rowCount: integer('row_count').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    snapshotDateStatusIdx: index('stock_position_runs_date_status_idx').on(
+      table.snapshotDate,
+      table.status,
+    ),
+  }),
+);
+
+/**
+ * 阶段 × 位置库存事实行。
+ * role=authority 驱动规划（Phase 2+）；role=reference 仅对照。
+ */
+export const stockPositionDaily = pgTable(
+  'stock_position_daily',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id').references(() => stockPositionRuns.id, { onDelete: 'cascade' }),
+    snapshotDate: date('snapshot_date').notNull(),
+    skuId: uuid('sku_id').references(() => skus.id, { onDelete: 'set null' }),
+    skuCode: varchar('sku_code', { length: 100 }).notNull(),
+    stage: varchar('stage', { length: 40 }).notNull(),
+    locationCode: varchar('location_code', { length: 100 }).notNull(),
+    locationBasis: varchar('location_basis', { length: 40 }).notNull().default('actual'),
+    qty: integer('qty').notNull().default(0),
+    availableAt: date('available_at'),
+    dateBasis: varchar('date_basis', { length: 40 }).notNull().default('unknown'),
+    role: varchar('role', { length: 20 }).notNull().default('authority'),
+    source: varchar('source', { length: 40 }).notNull(),
+    sourceRef: varchar('source_ref', { length: 200 }).notNull().default(''),
+    isResidual: boolean('is_residual').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    uniqueIdx: uniqueIndex('stock_position_daily_unique_idx').on(
+      table.snapshotDate,
+      table.skuCode,
+      table.stage,
+      table.locationCode,
+      table.role,
+      table.source,
+      table.sourceRef,
+    ),
+    dateSkuIdx: index('stock_position_daily_date_sku_idx').on(table.snapshotDate, table.skuId),
+    dateStageIdx: index('stock_position_daily_date_stage_idx').on(
+      table.snapshotDate,
+      table.stage,
+      table.role,
+    ),
+  }),
+);
+
+/** Phase 2：新旧口径影子对比 */
+export const stockPositionCompareDaily = pgTable(
+  'stock_position_compare_daily',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    snapshotDate: date('snapshot_date').notNull(),
+    skuId: uuid('sku_id').references(() => skus.id, { onDelete: 'set null' }),
+    skuCode: varchar('sku_code', { length: 100 }).notNull(),
+    warehouseCode: varchar('warehouse_code', { length: 100 }).notNull().default('ALL'),
+    oldEffectiveQty: integer('old_effective_qty').notNull().default(0),
+    newEffectiveQty: integer('new_effective_qty').notNull().default(0),
+    oldStockoutDate: date('old_stockout_date'),
+    newStockoutDate: date('new_stockout_date'),
+    oldSuggestedQty: integer('old_suggested_qty').notNull().default(0),
+    newSuggestedQty: integer('new_suggested_qty').notNull().default(0),
+    oldHealth: varchar('old_health', { length: 20 }),
+    newHealth: varchar('new_health', { length: 20 }),
+    diffReason: varchar('diff_reason', { length: 40 }).notNull().default('other'),
+    metrics: jsonb('metrics'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    uniqueIdx: uniqueIndex('stock_position_compare_daily_unique_idx').on(
+      table.snapshotDate,
+      table.skuCode,
+      table.warehouseCode,
+    ),
+    dateReasonIdx: index('stock_position_compare_daily_date_reason_idx').on(
+      table.snapshotDate,
+      table.diffReason,
+    ),
+  }),
+);
+
 /**
  * 分仓库存影子长表：SKU × 仓库 × 状态。
  * 由库存查询 / 全链库存日快照拆列构建；默认不写 inventory_records、不驱动规划。

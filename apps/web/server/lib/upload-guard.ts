@@ -8,6 +8,7 @@ const MAX_ROWS = 5000;
 const MAX_ROWS_BY_IMPORT_TYPE: Record<string, number> = {
   inventory: 25_000,
   inventory_query: 50_000,
+  transfer_detail: 50_000,
   procurement_ops: 50_000,
   sales: 200_000,
   sales_daily: 50_000,

@@ -170,7 +170,7 @@ const SECTIONS: HelpSection[] = [
           <strong>US 仓网</strong>：美西/美东等仓可互调，单仓低于 ROP 但仓网合计充足时可能推迟补货。
         </li>
         <li>
-          <strong>安全库存 / ROP / EOQ</strong>：基于近 90 天销量本地计算；交期取自 SKU 主数据。
+          <strong>安全库存</strong>：交期之外多留的天数，默认 14 天，件数按日均销量自动算。工厂交期按商品上的供应商简称维护，默认 50 天；海运和入仓按目的仓默认。
         </li>
         <li>
           <strong>缺货预警</strong>：每日任务检测（或手动触发 <code className="rounded bg-muted px-1">POST /api/tasks/stock-alert</code>），支持飞书群推送（需配置环境变量）。

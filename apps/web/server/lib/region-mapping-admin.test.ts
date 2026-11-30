@@ -29,6 +29,37 @@ describe('region mapping target', () => {
     assert.deepEqual(parsed, { ok: true, station: 'Amazon德国', salesRegion: 'EU' });
   });
 
+  it('accepts a warehouse zone and rejects an unknown zone', () => {
+    const parsed = parseWarehouseMappingBody({
+      warehouseCode: ' HK-东莞仓 ',
+      fulfillmentRegion: 'OTHER',
+      zoneCode: 'domestic-unshipped',
+    });
+    assert.deepEqual(parsed, {
+      ok: true,
+      warehouseCode: 'HK-东莞仓',
+      fulfillmentRegion: 'OTHER',
+      zoneCode: 'DOMESTIC-UNSHIPPED',
+    });
+    const unknown = parseWarehouseMappingBody({
+      warehouseCode: 'HK-东莞仓',
+      fulfillmentRegion: 'OTHER',
+      zoneCode: '美东',
+    });
+    assert.equal(unknown.ok, false);
+  });
+
+  it('parses a warehouse CSV with zone_code', () => {
+    const parsed = parseMappingCsv(
+      'warehouse_code,fulfillment_region,zone_code\nHK-东莞仓,OTHER,DOMESTIC-UNSHIPPED\n',
+      'warehouse',
+    );
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.deepEqual(parsed.rows, [
+      { key: 'HK-东莞仓', region: 'OTHER', zoneCode: 'DOMESTIC-UNSHIPPED' },
+    ]);
+  });
   it('rejects a CSV that targets UNMAPPED', () => {
     const parsed = parseMappingCsv('station,sales_region\nAmazon德国,UNMAPPED\n', 'station');
     assert.equal(parsed.ok, false);

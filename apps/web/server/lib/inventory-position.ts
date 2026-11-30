@@ -16,13 +16,20 @@ export type InventoryDedupeMode = 'snapshot_only' | 'drafts_fill_gap' | 'sum_bot
 export const PLANNING_INVENTORY_DEDUPE_MODE: InventoryDedupeMode = 'snapshot_only';
 
 /** 规划头寸数量来源：默认周转合计×占比；warehouse_facts 用影子长表在库/调拨在途 */
-export type InventoryPositionSourceMode = 'turnover_share' | 'warehouse_facts';
+export type InventoryPositionSourceMode =
+  | 'turnover_share'
+  | 'warehouse_facts'
+  | 'stock_position';
 
 export function getInventoryPositionSourceMode(
   env: NodeJS.ProcessEnv = process.env,
 ): InventoryPositionSourceMode {
   const raw = env.INVENTORY_POSITION_SOURCE?.trim().toLowerCase();
-  return raw === 'warehouse_facts' ? 'warehouse_facts' : 'turnover_share';
+  if (raw === 'warehouse_facts') return 'warehouse_facts';
+  if (raw === 'turnover_share') return 'turnover_share';
+  // Phase 3 默认：stock_position；显式 turnover_share / warehouse_facts 可回滚
+  if (raw === 'stock_position' || raw == null || raw === '') return 'stock_position';
+  return 'stock_position';
 }
 
 export type InventoryPositionBucket =
@@ -132,8 +139,10 @@ export function mapDraftStatusToBucket(status: string): InventoryPositionBucket 
     case 'ready_to_ship':
       return 'inProduction';
     case 'in_transit':
-    case 'partial_received':
       return 'inTransit';
+    case 'partial_received':
+    case 'awaiting_inbound':
+      return 'inProduction';
     default:
       return null;
   }
@@ -336,6 +345,16 @@ export function resolvePlanningInventoryPositionFromSnapshots(params: {
     });
   }
 
+  // Phase 3：stock_position 模式下不再用 OVERSEAS × 销售占比拆供给
+  if (positionSource === 'stock_position') {
+    return mergeInventoryPosition({
+      dedupeMode,
+      snapshot: native,
+      draftBuckets: { inProduction: 0, inTransit: 0, confirmedOpen: 0 },
+      sources: snapshotSources(native),
+    });
+  }
+
   const overseas = toInventoryPositionSnapshot(params.overseasSnapshot);
   const share = params.share;
   if (
@@ -402,24 +421,24 @@ async function loadLatestInventoryRecordSnapshot(params: {
   skuId: string;
   warehouseCode: string;
 }): Promise<InventoryPositionSnapshot | null> {
-  const [record] = await db
-    .select({
-      qtyAvailable: inventoryRecords.qtyAvailable,
-      qtyInTransit: inventoryRecords.qtyInTransit,
-      qtyInProduction: inventoryRecords.qtyInProduction,
-      qtyReserved: inventoryRecords.qtyReserved,
-    })
-    .from(inventoryRecords)
-    .where(
-      and(
-        eq(inventoryRecords.skuId, params.skuId),
-        eq(inventoryRecords.warehouse, params.warehouseCode),
-      ),
-    )
-    .orderBy(desc(inventoryRecords.recordedDate), desc(inventoryRecords.createdAt))
-    .limit(1);
-
-  if (!record) return null;
+  const { getLatestInventorySnapshot } = await import('./inventory-snapshot.js');
+  const record = await getLatestInventorySnapshot(params.skuId, params.warehouseCode);
+  const empty =
+    record.qtyAvailable === 0 &&
+    record.qtyInTransit === 0 &&
+    record.qtyInProduction === 0 &&
+    record.qtyReserved === 0;
+  if (empty) {
+    // 区分「真的没有行」与「全 0」：stock_position 模式下全 0 仍视为有效快照
+    if (getInventoryPositionSourceMode() === 'stock_position') {
+      return {
+        qtyAvailable: 0,
+        qtyInTransit: 0,
+        qtyInProduction: 0,
+        qtyReserved: 0,
+      };
+    }
+  }
   return {
     qtyAvailable: record.qtyAvailable ?? 0,
     qtyInTransit: record.qtyInTransit ?? 0,
@@ -465,18 +484,22 @@ export async function resolveInventoryPosition(params: {
 }): Promise<InventoryPositionBreakdown> {
   const isProduction = params.warehouseCode === IN_PRODUCTION_WAREHOUSE;
   const positionSource = getInventoryPositionSourceMode();
+  const skipOverseasShare =
+    isProduction ||
+    positionSource === 'warehouse_facts' ||
+    positionSource === 'stock_position';
   const [nativeRecord, overseasRecord, skuRow, factSnapshot] = await Promise.all([
     loadLatestInventoryRecordSnapshot({
       skuId: params.skuId,
       warehouseCode: params.warehouseCode,
     }),
-    isProduction || positionSource === 'warehouse_facts'
+    skipOverseasShare
       ? Promise.resolve(null)
       : loadLatestInventoryRecordSnapshot({
           skuId: params.skuId,
           warehouseCode: UNALLOCATED_TRANSIT_WAREHOUSE,
         }),
-    isProduction || positionSource === 'warehouse_facts'
+    skipOverseasShare
       ? Promise.resolve(null)
       : db
           .select({ encodingMeta: skus.encodingMeta })

@@ -1,15 +1,32 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ListSearchBar } from '@/components/ListSearchBar';
+import {
+  InventoryTabShell,
+  inventoryFilterSelectClass,
+  inventoryKpiLabelClass,
+  inventoryKpiValueClass,
+  inventoryTableFrameClass,
+  inventoryTableHeadClass,
+  inventoryTableHintClass,
+  inventoryTableTdClass,
+  inventoryTableTdMonoClass,
+  inventoryTableThClass,
+} from '@/components/InventoryTabShell';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { api, type UnallocatedSupplyRow } from '@/lib/api';
-import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
+import { useInventoryProjectGroupsParam } from '@/lib/inventory-project-groups-url';
 import { useProductScope } from '@/lib/product-scope';
 import { POOL_DISPLAY_LABEL } from '@/lib/inventory-pool-labels';
+import {
+  resolveUnallocatedTransferDocNo,
+  transferDetailHref,
+  unallocatedDataSourceLabel,
+} from '@/lib/unallocated-transfer-link';
 
 const POOL_LABEL = POOL_DISPLAY_LABEL;
 
@@ -24,6 +41,7 @@ function formatSuggestedDestinations(row: UnallocatedSupplyRow): string {
 
 export function InventoryUnallocatedPage() {
   const { productScope } = useProductScope();
+  const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
   const [searchParams, setSearchParams] = useSearchParams();
   const skuId = searchParams.get('skuId')?.trim() || undefined;
   const [pool, setPool] = useState('all');
@@ -34,10 +52,19 @@ export function InventoryUnallocatedPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [skuId, pool, appliedKeyword, productScope]);
+  }, [skuId, pool, appliedKeyword, productScope, projectGroups]);
 
   const list = useQuery({
-    queryKey: ['inventory-unallocated', skuId, pool, page, pageSize, appliedKeyword, productScope],
+    queryKey: [
+      'inventory-unallocated',
+      skuId,
+      pool,
+      page,
+      pageSize,
+      appliedKeyword,
+      productScope,
+      projectGroups,
+    ],
     queryFn: () =>
       api.getUnallocatedSupply({
         skuId,
@@ -46,6 +73,7 @@ export function InventoryUnallocatedPage() {
         pageSize,
         q: appliedKeyword || undefined,
         productScope,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
       }),
   });
   const total = list.data?.total ?? list.data?.count ?? 0;
@@ -57,9 +85,11 @@ export function InventoryUnallocatedPage() {
   );
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="未定仓供应">
-        {skuId ? (
+    <InventoryTabShell
+      title="待补目的仓"
+      description="在途调拨尚未指定目的仓的批次。请在飞书「调拨明细」补目的仓，等待同步后离开本页。本系统只读排查，不在此确认落仓。国内未发不在本列表。"
+      actions={
+        skuId ? (
           <Button
             variant="outline"
             onClick={() => {
@@ -70,126 +100,139 @@ export function InventoryUnallocatedPage() {
           >
             查看全部
           </Button>
-        ) : null}
-      </PageHeader>
-
-      <p className="text-sm text-text-sub">
-        停在 OVERSEAS 的批次不能计入某仓确定线。目的仓以迅捷同步到飞书的数据为准（周转快照物理仓列、大件备货「目的仓」）。本页只读；有销售占比时下方展示按占比的参考拆分，不代表已落仓。
-      </p>
-
-      <ProductScopeSwitch />
-
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <Card className="shadow-card">
-          <CardContent className="pt-6">
-            <p className="text-sm text-text-sub">未定仓批次</p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-text-main">
+        ) : null
+      }
+      kpis={
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Card>
+            <CardHeader className="pb-2">
+              <p className={inventoryKpiLabelClass}>待补批次</p>
+            </CardHeader>
+            <CardContent className={inventoryKpiValueClass}>
               {list.data?.openCount ?? list.data?.count ?? 0}
-            </p>
-          </CardContent>
-        </Card>
-        <Card className="shadow-card">
-          <CardContent className="pt-6">
-            <p className="text-sm text-text-sub">未定仓件数</p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-text-main">
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <p className={inventoryKpiLabelClass}>待补件数</p>
+            </CardHeader>
+            <CardContent className={inventoryKpiValueClass}>
               {list.data?.openQty ?? 0}
-            </p>
-          </CardContent>
-        </Card>
-        <Card className="shadow-card">
-          <CardContent className="pt-6">
-            <p className="text-sm text-text-sub">涉及 SKU</p>
-            <p className="mt-2 font-mono text-2xl font-semibold text-text-main">{skuCodes.length}</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <select
-          className="h-9 rounded-md border border-border bg-white px-2 text-sm"
-          value={pool}
-          onChange={(event) => {
-            setPool(event.target.value);
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <p className={inventoryKpiLabelClass}>涉及 SKU</p>
+            </CardHeader>
+            <CardContent className={inventoryKpiValueClass}>
+              {skuCodes.length}
+            </CardContent>
+          </Card>
+        </div>
+      }
+      cardTitle={`待补批次（${total}）`}
+      toolbar={
+        <ListSearchBar
+          keyword={keyword}
+          onKeywordChange={setKeyword}
+          onSearch={() => {
+            setAppliedKeyword(keyword.trim());
             setPage(1);
           }}
+          placeholder="SKU / 名称 / 工厂"
         >
-          <option value="all">全部池</option>
-          <option value="local">{POOL_DISPLAY_LABEL.local}</option>
-          <option value="in_transit">{POOL_DISPLAY_LABEL.in_transit}</option>
-          <option value="overseas">{POOL_DISPLAY_LABEL.overseas}</option>
-        </select>
-      </div>
-
-      <Card className="shadow-card">
-        <CardHeader>
-          <CardTitle>未定仓批次（{total}）</CardTitle>
-        </CardHeader>
-        <CardContent className="overflow-x-auto">
-          <ListSearchBar
-            keyword={keyword}
-            onKeywordChange={setKeyword}
-            onSearch={() => {
-              setAppliedKeyword(keyword.trim());
+          <ProjectGroupSearchSelect
+            source="scoped"
+            value={projectGroups}
+            onChange={setProjectGroups}
+            placeholder="搜索项目组…"
+            className="w-56 shrink-0"
+          />
+          <select
+            className={inventoryFilterSelectClass}
+            value={pool}
+            onChange={(event) => {
+              setPool(event.target.value);
               setPage(1);
             }}
-            placeholder="SKU / 名称 / 工厂"
-          />
-          {list.isLoading ? (
-            <p className="text-text-sub">加载中...</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-2 pr-3">SKU</th>
-                  <th className="py-2 pr-3">池</th>
-                  <th className="py-2 pr-3">数量</th>
-                  <th className="py-2 pr-3">可用日</th>
-                  <th className="py-2 pr-3">来源</th>
-                  <th className="py-2 pr-3">参考拆分（只读）</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((row) => (
-                  <tr key={row.id} className="border-b align-top last:border-0">
-                    <td className="py-2 pr-3">
+            aria-label="池"
+          >
+            <option value="all">全部池</option>
+            <option value="local">{POOL_DISPLAY_LABEL.local}</option>
+            <option value="in_transit">{POOL_DISPLAY_LABEL.in_transit}</option>
+            <option value="overseas">{POOL_DISPLAY_LABEL.overseas}</option>
+          </select>
+        </ListSearchBar>
+      }
+    >
+      {list.isLoading ? (
+        <p className="text-sm text-text-sub">加载中...</p>
+      ) : (
+        <div className={inventoryTableFrameClass}>
+          <table className="w-full text-sm">
+            <thead className={inventoryTableHeadClass}>
+              <tr>
+                <th className={inventoryTableThClass}>SKU</th>
+                <th className={inventoryTableThClass}>池</th>
+                <th className={inventoryTableThClass}>数量</th>
+                <th className={inventoryTableThClass}>可用日</th>
+                <th className={inventoryTableThClass}>调拨单号</th>
+                <th className={inventoryTableThClass}>数据来源</th>
+                <th className={inventoryTableThClass}>建议落仓（按销售占比，只读）</th>
+                <th className={inventoryTableThClass}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((row) => {
+                const docNo = resolveUnallocatedTransferDocNo(row);
+                const jumpQ = docNo || row.skuCode;
+                const jumpLabel = docNo ? '查看调拨明细' : '按 SKU 查看调拨';
+                return (
+                  <tr key={row.id} className="border-b border-border/60 align-top">
+                    <td className={inventoryTableTdClass}>
                       <Link
-                        className="text-primary hover:underline"
+                        className="font-mono text-primary hover:underline"
                         to={`/inventory/planning/${row.skuId}?scope=network`}
                       >
                         {row.skuCode}
                       </Link>
-                      <div className="text-xs text-text-hint">{row.skuName}</div>
+                      <div className={inventoryTableHintClass}>{row.skuName}</div>
                     </td>
-                    <td className="py-2 pr-3">{POOL_LABEL[row.pool]}</td>
-                    <td className="py-2 pr-3 font-mono">{row.qty}</td>
-                    <td className="py-2 pr-3 font-mono">{row.availableAt ?? '未知'}</td>
-                    <td className="py-2 pr-3 font-mono text-xs">
-                      {row.source}
-                      {row.sourceId ? ` · ${row.sourceId}` : ''}
+                    <td className={inventoryTableTdClass}>{POOL_LABEL[row.pool]}</td>
+                    <td className={inventoryTableTdMonoClass}>{row.qty}</td>
+                    <td className={inventoryTableTdMonoClass}>{row.availableAt ?? '未知'}</td>
+                    <td className={inventoryTableTdMonoClass}>{docNo ?? '—'}</td>
+                    <td className={inventoryTableTdClass}>
+                      {unallocatedDataSourceLabel(row.pool)}
                     </td>
-                    <td className="py-2 pr-3 text-xs text-text-sub">{formatSuggestedDestinations(row)}</td>
+                    <td className={`${inventoryTableTdClass} text-text-sub`}>
+                      {formatSuggestedDestinations(row)}
+                    </td>
+                    <td className={inventoryTableTdClass}>
+                      <Link
+                        className="text-primary hover:underline"
+                        to={transferDetailHref(jumpQ)}
+                      >
+                        {jumpLabel}
+                      </Link>
+                    </td>
                   </tr>
-                ))}
-                {!items.length && (
-                  <tr>
-                    <td colSpan={6} className="py-6 text-text-sub">
-                      当前没有停在 OVERSEAS 的开放批次。
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-          {!list.isLoading && total > 0 ? (
-            <ListPagination
-              page={page}
-              pageSize={pageSize}
-              total={total}
-              onPageChange={setPage}
-            />
-          ) : null}
-        </CardContent>
-      </Card>
-    </div>
+                );
+              })}
+              {!items.length ? (
+                <tr>
+                  <td colSpan={8} className="p-6 text-sm text-text-sub">
+                    当前没有待补目的仓的开放批次。
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!list.isLoading && total > 0 ? (
+        <ListPagination page={page} pageSize={pageSize} total={total} onPageChange={setPage} />
+      ) : null}
+    </InventoryTabShell>
   );
 }

@@ -1,4 +1,4 @@
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { db, forecastAccuracyMonthly, skus } from '@scm/db';
 import { calcForwardAvgDaily } from './forecast-demand.js';
 import { loadMergedPublishedForecastBySkuIds } from './forecast-published-resolve.js';
@@ -26,6 +26,7 @@ import {
 } from './safety-stock-suggestion.js';
 import { coalesceLeadTimeStdDev, selectDemandStdDev } from './safety-stock-z.js';
 import { DEFAULT_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
+import { alertDecisionPolicy, loadPlanningRuleResolvers } from '../rules/runtime.js';
 import { summarizePrecisionWindow } from './planning-demand-gate.js';
 
 export { DEFAULT_SAFETY_STOCK_DAYS as DEFAULT_CONFIGURED_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
@@ -144,6 +145,7 @@ function buildSuggestionFromCaches(params: {
   leadTime: { totalLeadDays: number; leadTimeStdDev?: number | null };
   forecastErrorStdDev?: number | null;
   inventoryRows: Array<{ recordedDate: string | Date; qtyAvailable: number; createdAt: Date }>;
+  fallbackSafetyStockDays?: number;
 }): SafetyStockSuggestionRow {
   const whSales = filterSalesByWarehouse(params.sales, params.input.warehouseCode);
   const effectiveSalesDays = countEffectiveSalesDays(whSales, params.windowDays);
@@ -184,7 +186,10 @@ function buildSuggestionFromCaches(params: {
   }).stdDev;
 
   const configured = {
-    safetyStockDays: params.input.policy?.safetyStockDays ?? DEFAULT_SAFETY_STOCK_DAYS,
+    safetyStockDays:
+      params.input.policy?.safetyStockDays ??
+      params.fallbackSafetyStockDays ??
+      DEFAULT_SAFETY_STOCK_DAYS,
     safetyStockQty: params.input.policy?.safetyStockQty ?? 0,
     reorderPoint: params.input.policy?.reorderPoint ?? 0,
     safetyStockMethod: params.input.policy?.safetyStockMethod ?? 'coverage_days',
@@ -221,12 +226,13 @@ export async function resolveSuggestionInputsBatch(params: {
   const windowDays = replenishmentSalesLookbackDays();
   const skuIds = [...new Set(params.pairs.map((p) => p.sku.id))];
 
-  const [salesBySkuId, forecastBySkuId, leadTimeCaches, skuShareRows, accuracyRows] = await Promise.all([
+  const [salesBySkuId, forecastBySkuId, leadTimeCaches, skuShareRows, accuracyRows, ruleResolvers] =
+    await Promise.all([
     loadDailySalesBySkuIds(skuIds, windowDays),
     loadMergedPublishedForecastBySkuIds(skuIds),
     loadLeadTimeCaches(skuIds),
     db
-      .select({ id: skus.id, encodingMeta: skus.encodingMeta })
+      .select({ id: skus.id, encodingMeta: skus.encodingMeta, projectGroup: skus.projectGroup })
       .from(skus)
       .where(inArray(skus.id, skuIds)),
     db
@@ -242,6 +248,7 @@ export async function resolveSuggestionInputsBatch(params: {
       })
       .from(forecastAccuracyMonthly)
       .where(inArray(forecastAccuracyMonthly.skuId, skuIds)),
+    loadPlanningRuleResolvers(),
   ]);
   const errorStdDevBySku = new Map<string, number>();
   const accuracyBySku = new Map<string, typeof accuracyRows>();
@@ -258,6 +265,7 @@ export async function resolveSuggestionInputsBatch(params: {
   const shareBySku = new Map(
     skuShareRows.map((row) => [row.id, shareFromEncodingMeta(row.encodingMeta)] as const),
   );
+  const projectGroupBySku = new Map(skuShareRows.map((row) => [row.id, row.projectGroup]));
 
   const noForecastSkuIds = skuIds.filter((id) => {
     const entry = forecastBySkuId.get(id);
@@ -292,6 +300,10 @@ export async function resolveSuggestionInputsBatch(params: {
       inventoryRows: hasForecast
         ? []
         : (availabilityByKey.get(positionKey(input.sku.id, input.warehouseCode)) ?? []),
+      fallbackSafetyStockDays: alertDecisionPolicy(ruleResolvers, {
+        projectGroup: projectGroupBySku.get(input.sku.id),
+        warehouse: input.warehouseCode,
+      }).safetyStockDays,
     });
   });
 }
@@ -317,7 +329,15 @@ export async function resolveSuggestionInputs(params: {
     skuLeadTimeDays: params.sku.leadTimeDays,
   });
 
-  const forecastMerged = await loadMergedPublishedForecastBySkuIds([params.sku.id]);
+  const [forecastMerged, ruleResolvers, skuGroup] = await Promise.all([
+    loadMergedPublishedForecastBySkuIds([params.sku.id]),
+    loadPlanningRuleResolvers(),
+    db
+      .select({ projectGroup: skus.projectGroup })
+      .from(skus)
+      .where(eq(skus.id, params.sku.id))
+      .limit(1),
+  ]);
   const forecastEntry = forecastMerged.get(params.sku.id) ?? null;
   const hasForecast = (forecastEntry?.map.size ?? 0) > 0;
 
@@ -343,5 +363,9 @@ export async function resolveSuggestionInputs(params: {
     share: await loadSkuShare(params.sku.id),
     leadTime,
     inventoryRows,
+    fallbackSafetyStockDays: alertDecisionPolicy(ruleResolvers, {
+      projectGroup: skuGroup[0]?.projectGroup,
+      warehouse: params.warehouseCode,
+    }).safetyStockDays,
   });
 }

@@ -3,7 +3,7 @@
 自建 Docker 部署的跨境电商供应链智能体平台。本地在 Cursor 中开发，生产运行于 **Win11 专用机 + Docker Compose + Cloudflare Tunnel**。
 
 > **部署基线**：日常发布见 [docs/local-server-release-sop.md](docs/local-server-release-sop.md)。  
-> **当前版本**：v1.0.3 — 迭代说明见 [CHANGELOG.md](CHANGELOG.md)。  
+> **当前版本**：v1.3.0 — 迭代说明见 [CHANGELOG.md](CHANGELOG.md)。  
 > **妙搭**：ZIP / CJS 双轨路径**已停用**（无后续对接计划）；历史材料仅作归档，见文末。
 
 ---
@@ -71,8 +71,7 @@ pnpm dev
 | 规划驾驶舱 | `/inventory/planning-dashboard` | 库存健康 / 断货 horizon / 预测覆盖 KPI |
 | 库存概览 | `/inventory/alerts` | 按场景（已断货 / 该发货 / 该下单 / 超备）的行动队列 |
 | 库存查询 | `/inventory/overview` | 页签：库存周转（健康灯）/ 分仓明细 / 全链库存，均为飞书日快照 |
-| 供给池 | `/inventory/pools` | 页签：库存三池批次 / 未定仓供应（只读） |
-| 数据问题 | `/inventory/data-issues` | 同步源数据一致性问题队列 |
+| 库存查询 | `/inventory/overview` | 含当前库存 / 调拨明细 / 批次明细（原供给池）/ 未定仓 等页签 |
 | 规划参数 | `/inventory/safety` | 页签：安全库存（手动 / EOQ）/ 分段交期 |
 | 商品主数据 | `/data/products` | SPU / SKU / 商家 |
 | 销量历史 | `/data/sales` | 销量查询 + CSV 导入 |
@@ -99,9 +98,9 @@ Header：`X-Cron-Secret`（与 `CRON_SECRET` 一致）。时区：`Asia/Shanghai
 | 库存周转拉取 | `30 7 * * *` | `POST /api/tasks/inventory-turnover-pull` |
 | 销量飞书拉取 | `35 8 * * *` | `POST /api/tasks/sales-daily-feishu-pull` |
 | 大件备货拉取 | `5 8 * * *` | `POST /api/tasks/procurement-bulk-stock-pull` |
-| 每日库存流水线 | `50 8 * * *` | `POST /api/tasks/daily-inventory-pipeline` |
+| 每日库存流水线 | `50 8 * * *` | `POST /api/tasks/daily-inventory-pipeline`（含补货，后台执行） |
 | 采购跟单拉取 | `25 8 * * *` | `POST /api/tasks/procurement-follow-up-pull` |
-| 补货预测 | `0 9 * * 1`（每周一） | `POST /api/tasks/replenishment-forecast` |
+| 补货预测 | 已并入每日流水线，不再单独调度 | `POST /api/tasks/replenishment-forecast`（仅手动，与流水线互斥） |
 
 停调度：`docker compose stop cron` 或设 `CRON_ENABLED=false`。  
 手动调试：

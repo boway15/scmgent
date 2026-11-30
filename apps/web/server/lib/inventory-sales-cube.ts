@@ -6,7 +6,9 @@
  * - 否则按周转销售占比把 OVERSEAS 拆到物理仓 → sales_share
  * - 无占比且仍有海外库存 → 单行 OVERSEAS + unallocated
  *
- * 销量按 SKU 7/14/30 日窗口聚合后按占比分摊到仓。
+ * 销量按 SKU 7/14/30 日窗口聚合。重建时按销售区域分摊：
+ * 美国只进美国仓区，欧洲（含墨西哥、巴西）只进德国和平台仓_欧。
+ * 英国、加拿大没有周转列，不摊进美欧仓。无法识别区域的历史销量仍按全部占比分摊。
  */
 import { and, desc, eq, gte, inArray, isNull, lt, lte, notInArray, sql, ilike, or, count, countDistinct } from 'drizzle-orm';
 import {
@@ -45,6 +47,7 @@ import {
   type LeadTimeResolveCaches,
 } from './lead-time-resolver.js';
 import {
+  allocateRegionalSalesWindows,
   allocateSalesWindows,
   buildRiskTags,
   calcCoverDays,
@@ -54,8 +57,14 @@ import {
   isCoverBandKey,
 } from './inventory-sales-metrics.js';
 import { isAccessorySku } from './sku-encoding.js';
-import type { ProductScope } from './planning-accessory-filter.js';
+import { parseProductScope, type ProductScope } from './planning-accessory-filter.js';
 import { REPLENISHMENT_DEFAULTS } from '../rules/replenishment/params.js';
+import { loadPlanningRuleResolvers } from '../rules/runtime.js';
+import {
+  cubeWarehouseCodesForRegion,
+  cubeWarehouseLabel,
+  fulfillmentRegionForCubeWarehouse,
+} from './warehouse-zone.js';
 import {
   DEFAULT_PRODUCTION_LEAD_DAYS,
   DEFAULT_INBOUND_BUFFER_DAYS,
@@ -102,8 +111,23 @@ export type BuildCubeRowsForSkuInput = {
   sales7d: number;
   sales14d: number;
   sales30d: number;
+  /**
+   * 按履约区域拆开的销量。传入后美国销量只进美国仓区，欧洲（含墨西哥、巴西）只进德国和平台仓_欧。
+   * 不传时仍按全部占比分摊，供既有用例使用。
+   */
+  salesByRegion?: Array<{
+    region: string;
+    sales7d: number;
+    sales14d: number;
+    sales30d: number;
+  }>;
   totalLeadDaysByWarehouse: Map<string, number>;
   defaultTotalLeadDays: number;
+  riskThresholdsForWarehouse?: (warehouseCode: string) => {
+    overstockThresholdDays: number;
+    slowMovingDailyMax: number;
+    slowMovingMinCoverageDays: number;
+  };
 };
 
 export type CubeRowForSku = {
@@ -134,12 +158,18 @@ export type CubeRowForSku = {
 export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowForSku[] {
   const rows: CubeRowForSku[] = [];
 
-  const salesWindows = allocateSalesWindows({
-    sales7d: input.sales7d,
-    sales14d: input.sales14d,
-    sales30d: input.sales30d,
-    share: input.share,
-  });
+  const salesWindows = input.salesByRegion
+    ? allocateRegionalSalesWindows({
+        byRegion: input.salesByRegion,
+        share: input.share,
+        regionOfWarehouse: fulfillmentRegionForCubeWarehouse,
+      })
+    : allocateSalesWindows({
+        sales7d: input.sales7d,
+        sales14d: input.sales14d,
+        sales30d: input.sales30d,
+        share: input.share,
+      });
 
   const hasSales = input.sales30d > 0 || input.sales14d > 0 || input.sales7d > 0;
   const pushRow = (
@@ -158,6 +188,11 @@ export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowFor
       sales30d != null ? calcSellThrough30d(sales30d, position.effectiveQty) : null;
     const totalLeadDays =
       input.totalLeadDaysByWarehouse.get(warehouseCode) ?? input.defaultTotalLeadDays;
+    const thresholds = input.riskThresholdsForWarehouse?.(warehouseCode) ?? {
+      overstockThresholdDays: REPLENISHMENT_DEFAULTS.overstockThresholdDays,
+      slowMovingDailyMax: REPLENISHMENT_DEFAULTS.slowMovingDailyMax,
+      slowMovingMinCoverageDays: REPLENISHMENT_DEFAULTS.slowMovingMinCoverageDays,
+    };
     const { tags, primaryRisk } = buildRiskTags({
       shareMethod,
       effectiveQty: position.effectiveQty,
@@ -166,7 +201,7 @@ export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowFor
       lifecycle: input.lifecycle,
       totalLeadDays,
       peerCoverDays: [], // 二次打标签时填入
-      overstockThresholdDays: REPLENISHMENT_DEFAULTS.overstockThresholdDays,
+      ...thresholds,
     });
     rows.push({
       warehouseCode,
@@ -210,21 +245,41 @@ export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowFor
       const method: CubeRowForSku['shareMethod'] = native ? 'native_warehouse' : 'sales_share';
       pushRow(w.warehouse, position, method, w.weight);
     }
-  } else if (input.overseasAvailable > 0 || input.overseasInTransit > 0) {
-    // 无占比 + 仍有海外库存 → 单行 OVERSEAS + unallocated
-    const position = resolveInventoryPositionFromSnapshot({
-      warehouseCode: UNALLOCATED_TRANSIT_WAREHOUSE,
-      qtyAvailable: input.overseasAvailable,
-      qtyInTransit: input.overseasInTransit,
-      dedupeMode: PLANNING_INVENTORY_DEDUPE_MODE,
-    });
-    pushRow(UNALLOCATED_TRANSIT_WAREHOUSE, position, 'unallocated', null);
+  } else {
+    // 无销售占比：优先按事实表已落到的物理仓出数；仅真正的 OVERSEAS 残差才标未分仓
+    const logicWarehouses = new Set([
+      UNALLOCATED_TRANSIT_WAREHOUSE,
+      IN_PRODUCTION_WAREHOUSE,
+      'ALL',
+    ]);
+    for (const [warehouseCode, native] of input.nativeByWarehouse) {
+      if (logicWarehouses.has(warehouseCode)) continue;
+      if ((native.qtyAvailable ?? 0) <= 0 && (native.qtyInTransit ?? 0) <= 0) continue;
+      const position = resolveInventoryPositionFromSnapshot({
+        warehouseCode,
+        qtyAvailable: native.qtyAvailable,
+        qtyInTransit: native.qtyInTransit,
+        qtyInProduction: native.qtyInProduction,
+        dedupeMode: PLANNING_INVENTORY_DEDUPE_MODE,
+      });
+      pushRow(warehouseCode, position, 'native_warehouse', null);
+    }
+    if (input.overseasAvailable > 0 || input.overseasInTransit > 0) {
+      const position = resolveInventoryPositionFromSnapshot({
+        warehouseCode: UNALLOCATED_TRANSIT_WAREHOUSE,
+        qtyAvailable: input.overseasAvailable,
+        qtyInTransit: input.overseasInTransit,
+        dedupeMode: PLANNING_INVENTORY_DEDUPE_MODE,
+      });
+      pushRow(UNALLOCATED_TRANSIT_WAREHOUSE, position, 'unallocated', null);
+    }
   }
 
   // 二次打标签：用同 SKU 各仓 coverDays 重算 imbalance。
   relabelRiskTagsForSku(rows, {
     totalLeadDaysByWarehouse: input.totalLeadDaysByWarehouse,
     defaultTotalLeadDays: input.defaultTotalLeadDays,
+    riskThresholdsForWarehouse: input.riskThresholdsForWarehouse,
   });
   return rows;
 }
@@ -232,12 +287,25 @@ export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowFor
 /** 二次打标签：用同 SKU 各仓 coverDays 重新算 imbalance。 */
 export function relabelRiskTagsForSku(
   rows: CubeRowForSku[],
-  input: { totalLeadDaysByWarehouse: Map<string, number>; defaultTotalLeadDays: number },
+  input: {
+    totalLeadDaysByWarehouse: Map<string, number>;
+    defaultTotalLeadDays: number;
+    riskThresholdsForWarehouse?: (warehouseCode: string) => {
+      overstockThresholdDays: number;
+      slowMovingDailyMax: number;
+      slowMovingMinCoverageDays: number;
+    };
+  },
 ): void {
   const peerCoverDays = rows.map((r) => r.coverDays);
   for (const row of rows) {
     const totalLeadDays =
       input.totalLeadDaysByWarehouse.get(row.warehouseCode) ?? input.defaultTotalLeadDays;
+    const thresholds = input.riskThresholdsForWarehouse?.(row.warehouseCode) ?? {
+      overstockThresholdDays: REPLENISHMENT_DEFAULTS.overstockThresholdDays,
+      slowMovingDailyMax: REPLENISHMENT_DEFAULTS.slowMovingDailyMax,
+      slowMovingMinCoverageDays: REPLENISHMENT_DEFAULTS.slowMovingMinCoverageDays,
+    };
     const { tags, primaryRisk } = buildRiskTags({
       shareMethod: row.shareMethod,
       effectiveQty: row.effectiveQty,
@@ -246,7 +314,7 @@ export function relabelRiskTagsForSku(
       lifecycle: row.lifecycle,
       totalLeadDays,
       peerCoverDays: peerCoverDays.filter((d) => d !== row.coverDays),
-      overstockThresholdDays: REPLENISHMENT_DEFAULTS.overstockThresholdDays,
+      ...thresholds,
     });
     row.riskTags = tags;
     row.primaryRisk = primaryRisk;
@@ -280,6 +348,7 @@ type SkuMetaRow = {
   skuKind: string | null;
   merchantCode: string | null;
   leadTimeDays: number | null;
+  projectGroup: string | null;
 };
 
 type LatestInvRow = {
@@ -303,54 +372,39 @@ async function loadActiveSkuMetas(): Promise<SkuMetaRow[]> {
       skuKind: skus.skuKind,
       merchantCode: skus.merchantCode,
       leadTimeDays: skus.leadTimeDays,
+      projectGroup: skus.projectGroup,
     })
     .from(skus)
     .where(eq(skus.isActive, true));
 }
 
-/** 批量加载 SKU 最新 inventory_records（按 sku_id, warehouse 去重，取最新 recorded_date）。 */
+/** 批量加载 SKU 最新头寸（默认事实表；回滚时读 inventory_records）。 */
 async function loadLatestInventoryRecordsBySkuIds(
   skuIds: string[],
 ): Promise<Map<string, Map<string, LatestInvRow>>> {
   const result = new Map<string, Map<string, LatestInvRow>>();
   if (!skuIds.length) return result;
 
-  for (let offset = 0; offset < skuIds.length; offset += SKU_IN_CHUNK) {
-    const chunk = skuIds.slice(offset, offset + SKU_IN_CHUNK);
-    const queryResult = await db.execute(sql`
-      WITH latest_inv AS (
-        SELECT DISTINCT ON (sku_id, warehouse)
-          sku_id,
-          warehouse,
-          qty_available,
-          qty_in_transit,
-          qty_in_production,
-          COALESCE(qty_reserved, 0) AS qty_reserved
-        FROM inventory_records
-        WHERE sku_id IN (${sql.join(
-          chunk.map((id) => sql`${id}::uuid`),
-          sql`, `,
-        )})
-        ORDER BY sku_id, warehouse, recorded_date DESC, created_at DESC
-      )
-      SELECT
-        sku_id AS "skuId",
-        warehouse AS "warehouseCode",
-        qty_available::int AS "qtyAvailable",
-        qty_in_transit::int AS "qtyInTransit",
-        qty_in_production::int AS "qtyInProduction",
-        qty_reserved::int AS "qtyReserved"
-      FROM latest_inv
-    `);
-
-    for (const row of Array.from(queryResult as unknown as LatestInvRow[])) {
-      let byWh = result.get(row.skuId);
-      if (!byWh) {
-        byWh = new Map();
-        result.set(row.skuId, byWh);
-      }
-      byWh.set(row.warehouseCode, row);
+  const { loadPositionSnapshots } = await import('./inventory-position-source.js');
+  const flat = await loadPositionSnapshots(skuIds);
+  for (const [key, snap] of flat) {
+    const sep = key.indexOf('::');
+    if (sep < 0) continue;
+    const skuId = key.slice(0, sep);
+    const warehouseCode = key.slice(sep + 2);
+    let byWh = result.get(skuId);
+    if (!byWh) {
+      byWh = new Map();
+      result.set(skuId, byWh);
     }
+    byWh.set(warehouseCode, {
+      skuId,
+      warehouseCode,
+      qtyAvailable: snap.qtyAvailable,
+      qtyInTransit: snap.qtyInTransit,
+      qtyInProduction: snap.qtyInProduction,
+      qtyReserved: snap.qtyReserved,
+    });
   }
   return result;
 }
@@ -369,13 +423,34 @@ export function resolveSalesWindowAsOf(
   return addDaysIso(businessDate, -lagDays);
 }
 
-/** 批量加载 SKU 7/14/30 日窗口销量（按 sku_id 聚合，闭区间）。 */
+type SkuSalesWindows = {
+  sales7d: number;
+  sales14d: number;
+  sales30d: number;
+  byRegion: Array<{
+    region: string;
+    sales7d: number;
+    sales14d: number;
+    sales30d: number;
+  }>;
+};
+
+/** 与 resolveCubeSalesRegion 同口径：墨西哥、巴西计入欧洲，无法识别则 UNMAPPED。 */
+const CUBE_SALES_REGION_SQL = sql`CASE
+  WHEN station ILIKE '%墨西哥%' OR station ILIKE '%巴西%'
+    OR station ILIKE '%mexico%' OR station ILIKE '%brazil%' THEN 'EU'
+  WHEN upper(coalesce(sales_region, '')) IN ('MX', 'BR') THEN 'EU'
+  WHEN upper(coalesce(sales_region, '')) IN ('US', 'CA', 'EU', 'UK', 'OTHER') THEN upper(sales_region)
+  ELSE 'UNMAPPED'
+END`;
+
+/** 批量加载 SKU 7/14/30 日窗口销量（按 sku_id × 销售区域聚合，闭区间）。 */
 async function loadSalesWindowsBySkuIds(params: {
   skuIds: string[];
   /** 销量窗口截止日（已含同步延迟，不是原始业务日） */
   salesAsOf: string;
-}): Promise<Map<string, { sales7d: number; sales14d: number; sales30d: number }>> {
-  const result = new Map<string, { sales7d: number; sales14d: number; sales30d: number }>();
+}): Promise<Map<string, SkuSalesWindows>> {
+  const result = new Map<string, SkuSalesWindows>();
   if (!params.skuIds.length) return result;
 
   const end = params.salesAsOf;
@@ -388,6 +463,7 @@ async function loadSalesWindowsBySkuIds(params: {
     const queryResult = await db.execute(sql`
       SELECT
         sku_id AS "skuId",
+        ${CUBE_SALES_REGION_SQL} AS "region",
         COALESCE(SUM(qty_sold) FILTER (WHERE sale_date BETWEEN ${start7} AND ${end}), 0)::int AS "sales7d",
         COALESCE(SUM(qty_sold) FILTER (WHERE sale_date BETWEEN ${start14} AND ${end}), 0)::int AS "sales14d",
         COALESCE(SUM(qty_sold) FILTER (WHERE sale_date BETWEEN ${start30} AND ${end}), 0)::int AS "sales30d"
@@ -397,22 +473,37 @@ async function loadSalesWindowsBySkuIds(params: {
         sql`, `,
       )})
         AND sale_date BETWEEN ${start30} AND ${end}
-      GROUP BY sku_id
+      GROUP BY sku_id, ${CUBE_SALES_REGION_SQL}
     `);
 
     for (const row of Array.from(
       queryResult as unknown as Array<{
         skuId: string;
+        region: string;
         sales7d: number;
         sales14d: number;
         sales30d: number;
       }>,
     )) {
-      result.set(row.skuId, {
-        sales7d: row.sales7d,
-        sales14d: row.sales14d,
-        sales30d: row.sales30d,
+      const sales7d = Number(row.sales7d) || 0;
+      const sales14d = Number(row.sales14d) || 0;
+      const sales30d = Number(row.sales30d) || 0;
+      const entry = result.get(row.skuId) ?? {
+        sales7d: 0,
+        sales14d: 0,
+        sales30d: 0,
+        byRegion: [],
+      };
+      entry.sales7d += sales7d;
+      entry.sales14d += sales14d;
+      entry.sales30d += sales30d;
+      entry.byRegion.push({
+        region: row.region,
+        sales7d,
+        sales14d,
+        sales30d,
       });
+      result.set(row.skuId, entry);
     }
   }
   return result;
@@ -424,11 +515,14 @@ function addDaysIso(date: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** 当日是否有 published 周转快照。 */
+/**
+ * 优先精确日 published 周转快照；当日缺失时回退最近 ≤ 请求日的已发布批次
+ *（库存头寸仍读事实表当日/回退，门禁只避免「完全无周转源」时误建空 Cube）。
+ */
 async function findPublishedTurnoverRun(
   snapshotDate: string,
 ): Promise<{ id: string; snapshotDate: string } | null> {
-  const [row] = await db
+  const [exact] = await db
     .select({ id: inventorySnapshotRuns.id, snapshotDate: inventorySnapshotRuns.snapshotDate })
     .from(inventorySnapshotRuns)
     .where(
@@ -438,7 +532,20 @@ async function findPublishedTurnoverRun(
       ),
     )
     .limit(1);
-  return row ?? null;
+  if (exact) return exact;
+
+  const [fallback] = await db
+    .select({ id: inventorySnapshotRuns.id, snapshotDate: inventorySnapshotRuns.snapshotDate })
+    .from(inventorySnapshotRuns)
+    .where(
+      and(
+        eq(inventorySnapshotRuns.status, 'published'),
+        sql`${inventorySnapshotRuns.snapshotDate} <= ${snapshotDate}`,
+      ),
+    )
+    .orderBy(desc(inventorySnapshotRuns.snapshotDate))
+    .limit(1);
+  return fallback ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +623,10 @@ export async function rebuildInventorySalesCube(opts?: {
       return { runId: run.id, status: 'skipped', message: '源周转未发布' };
     }
 
-    const skuMetas = await loadActiveSkuMetas();
+    const [skuMetas, ruleResolvers] = await Promise.all([
+      loadActiveSkuMetas(),
+      loadPlanningRuleResolvers(),
+    ]);
     const skuIds = skuMetas.map((s) => s.id);
     // 历史销量有同步延迟：窗口截至业务日−2，避免把未入湖的当天/昨天算进近 N 日
     const salesAsOf = resolveSalesWindowAsOf(snapshotDate);
@@ -548,13 +658,14 @@ export async function rebuildInventorySalesCube(opts?: {
       const overseas = nativeByWarehouse.get(UNALLOCATED_TRANSIT_WAREHOUSE);
       const overseasAvailable = overseas?.qtyAvailable ?? 0;
       const overseasInTransit = overseas?.qtyInTransit ?? 0;
-      // 国内未发：IN-PRODUCTION 逻辑仓在产量（已下单供应商未发出）；SKU 级，不计入仓有效供给
+      // 国内未发：IN-PRODUCTION（跟单白名单）；SKU 级，不计入分仓有效供给
       const domestic = nativeByWarehouse.get(IN_PRODUCTION_WAREHOUSE);
       const qtyDomesticUnshipped = Math.max(0, domestic?.qtyInProduction ?? 0);
       const sales = salesBySku.get(sku.id) ?? {
         sales7d: 0,
         sales14d: 0,
         sales30d: 0,
+        byRegion: [],
       };
 
       // 为每个物理仓算 totalLeadDays
@@ -593,8 +704,20 @@ export async function rebuildInventorySalesCube(opts?: {
         sales7d: sales.sales7d,
         sales14d: sales.sales14d,
         sales30d: sales.sales30d,
+        salesByRegion: sales.byRegion,
         totalLeadDaysByWarehouse,
         defaultTotalLeadDays: DEFAULT_TOTAL_LEAD_DAYS,
+        riskThresholdsForWarehouse: (warehouseCode) => {
+          const values = ruleResolvers.replenishment({
+            projectGroup: sku.projectGroup,
+            warehouse: warehouseCode,
+          }).values;
+          return {
+            overstockThresholdDays: values.overstockThresholdDays,
+            slowMovingDailyMax: values.slowMovingDailyMax,
+            slowMovingMinCoverageDays: values.slowMovingMinCoverageDays,
+          };
+        },
       });
 
       for (const row of rows) {
@@ -641,9 +764,14 @@ export async function rebuildInventorySalesCube(opts?: {
     const meta: InventorySalesCubeMeta = {
       warehouses: physicalWarehouseCodes,
       thresholds: {
-        overstockThresholdDays: REPLENISHMENT_DEFAULTS.overstockThresholdDays,
-        slowMovingDailyMax: REPLENISHMENT_DEFAULTS.slowMovingDailyMax,
-        slowMovingMinCoverageDays: REPLENISHMENT_DEFAULTS.slowMovingMinCoverageDays,
+        ...(() => {
+          const values = ruleResolvers.replenishment({}).values;
+          return {
+            overstockThresholdDays: values.overstockThresholdDays,
+            slowMovingDailyMax: values.slowMovingDailyMax,
+            slowMovingMinCoverageDays: values.slowMovingMinCoverageDays,
+          };
+        })(),
         version: '1',
       },
       sourceStats: {
@@ -820,13 +948,15 @@ export type InventorySalesCubeQueryFilters = {
   q?: string;
   /** 物理仓多选；空=全部 */
   warehouseCodes?: string[];
-  /** 品类多选；含 `__none__` 表示空品类 */
-  categories?: string[];
+  /** 项目组多选（skus.project_group） */
+  projectGroups?: string[];
   /** 生命周期多选；含 `__none__` 表示空生命周期 */
   lifecycles?: string[];
   primaryRisk?: string;
   productScope?: string;
   salesCountry?: string;
+  /** 履约区域：US / EU / UK / CA / OTHER。欧洲含德国与平台仓_欧。 */
+  fulfillmentRegion?: string;
   /** 覆盖组距；见 CoverBandKey */
   coverBand?: string;
   /**
@@ -834,6 +964,8 @@ export type InventorySalesCubeQueryFilters = {
    * 默认 false：不展示无库存且无动销行。
    */
   includeIdle?: boolean;
+  /** 逻辑项目组数据范围（展开后的源键过滤） */
+  projectGroupScope?: import('./data-scope.js').ProjectGroupScope;
 };
 
 const MAX_CUBE_FILTER_VALUES = 50;
@@ -899,10 +1031,33 @@ function buildInventorySalesCubeWhere(runId: string, filters: InventorySalesCube
   if (warehouseCodes?.length) {
     conditions.push(inArray(inventorySalesCubeRows.warehouseCode, warehouseCodes));
   }
-  const categories = normalizeCubeMultiFilter(filters.categories, '品类');
-  if (categories?.length) {
-    const catCond = multiOrNoneFilter(categories, inventorySalesCubeRows.category);
-    if (catCond) conditions.push(catCond);
+  const fulfillmentRegion = filters.fulfillmentRegion?.trim().toUpperCase();
+  if (fulfillmentRegion) {
+    if (fulfillmentRegion === 'OTHER') {
+      const assigned = ['US', 'EU', 'UK', 'CA'].flatMap((region) =>
+        cubeWarehouseCodesForRegion(region),
+      );
+      conditions.push(notInArray(inventorySalesCubeRows.warehouseCode, assigned));
+    } else {
+      const codes = cubeWarehouseCodesForRegion(fulfillmentRegion);
+      conditions.push(
+        codes.length
+          ? inArray(inventorySalesCubeRows.warehouseCode, codes)
+          : sql`false`,
+      );
+    }
+  }
+  const projectGroups = normalizeCubeMultiFilter(filters.projectGroups, '项目组');
+  if (projectGroups?.length) {
+    conditions.push(
+      inArray(
+        inventorySalesCubeRows.skuId,
+        db
+          .select({ id: skus.id })
+          .from(skus)
+          .where(inArray(skus.projectGroup, projectGroups)),
+      ),
+    );
   }
   const lifecycles = normalizeCubeMultiFilter(filters.lifecycles, '生命周期');
   if (lifecycles?.length) {
@@ -916,9 +1071,10 @@ function buildInventorySalesCubeWhere(runId: string, filters: InventorySalesCube
       conditions.push(eq(inventorySalesCubeRows.primaryRisk, filters.primaryRisk));
     }
   }
-  if (filters.productScope) {
-    conditions.push(eq(inventorySalesCubeRows.productScope, filters.productScope));
-  }
+  // 默认 goods：前端未传 productScope 时也必须排除配件（与库存池/销量页一致）
+  conditions.push(
+    eq(inventorySalesCubeRows.productScope, parseProductScope(filters.productScope)),
+  );
   if (filters.salesCountry) {
     conditions.push(eq(inventorySalesCubeRows.salesCountry, filters.salesCountry));
   }
@@ -933,6 +1089,27 @@ function buildInventorySalesCubeWhere(runId: string, filters: InventorySalesCube
     conditions.push(
       sql`(${inventorySalesCubeRows.effectiveQty} > 0 OR COALESCE(${inventorySalesCubeRows.sales30d}, 0) > 0)`,
     );
+  }
+  const scope = filters.projectGroupScope;
+  if (scope && scope.mode === 'restricted') {
+    if (scope.categoryKeys.length === 0) {
+      conditions.push(sql`false`);
+    } else {
+      conditions.push(
+        inArray(
+          inventorySalesCubeRows.skuId,
+          db
+            .select({ id: skus.id })
+            .from(skus)
+            .where(
+              sql`replace(trim(coalesce(${skus.category}, '')), '\\', '/') IN (${sql.join(
+                scope.categoryKeys.map((key) => sql`${key}`),
+                sql`, `,
+              )})`,
+            ),
+        ),
+      );
+    }
   }
   return and(...conditions);
 }
@@ -1324,7 +1501,7 @@ export async function getInventorySalesAnalyticsOverview(
         riskRows.map((r) => ({ ...r, key: r.key ?? 'none' })),
         (k) => RISK_BUCKET_LABELS[k] ?? k,
       ),
-      byWarehouse: mapBreakdownRows(warehouseRows, (k) => k),
+      byWarehouse: mapBreakdownRows(warehouseRows, cubeWarehouseLabel),
       byCategory: mapBreakdownRows(
         categoryRows,
         (k) => (k === NONE_BUCKET_KEY ? '未分类' : k),

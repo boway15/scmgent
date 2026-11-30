@@ -1,5 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { db, inventoryDataIssues } from '@scm/db';
+import { db, inventoryDataIssues, skus } from '@scm/db';
+import { skuProjectGroupCondition, type ProjectGroupScope } from './data-scope.js';
 import { chunkRowsForInsert } from './inventory-health-store.js';
 import {
   planDataIssueUpsert,
@@ -110,11 +111,21 @@ export async function applyDataIssueUpsert(
   };
 }
 
-export async function countOpenDataIssues(): Promise<number> {
+export async function countOpenDataIssues(scope?: ProjectGroupScope): Promise<number> {
+  const open = inArray(inventoryDataIssues.status, ['open', 'in_progress']);
+  const scopeCond = scope ? skuProjectGroupCondition(scope) : undefined;
+  if (!scopeCond) {
+    const [row] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(inventoryDataIssues)
+      .where(open);
+    return Number(row?.count ?? 0);
+  }
   const [row] = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(inventoryDataIssues)
-    .where(inArray(inventoryDataIssues.status, ['open', 'in_progress']));
+    .innerJoin(skus, eq(skus.id, inventoryDataIssues.skuId))
+    .where(and(open, scopeCond));
   return Number(row?.count ?? 0);
 }
 
@@ -130,11 +141,17 @@ export async function countOpenDataIssuesByType(): Promise<Record<string, number
   const result: Record<string, number> = {
     missing_available_at: 0,
     unallocated_warehouse: 0,
+    unassigned_stock: 0,
+    unassigned_transit: 0,
     share_sum_mismatch: 0,
     unmapped_warehouse: 0,
     unmapped_station: 0,
     position_source_mismatch: 0,
+    stage_source_mismatch: 0,
     position_share_gap: 0,
+    stale_source: 0,
+    unknown_follow_up_status: 0,
+    unknown_warehouse_zone: 0,
   };
   for (const row of rows) {
     result[row.issueType] = Number(row.count ?? 0);

@@ -147,11 +147,27 @@ function deriveAvgDaily(
   return null;
 }
 
+function ruleTraceLines(metrics: Record<string, unknown> | null | undefined): string[] {
+  const raw = metrics?.ruleTrace;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== 'object' || !('note' in item)) return [];
+    const note = String((item as { note: unknown }).note ?? '').trim();
+    return note ? [`判断依据：${note}`] : [];
+  });
+}
+
+function withRuleTrace(text: string, metrics: Record<string, unknown> | null | undefined): string {
+  const lines = ruleTraceLines(metrics);
+  if (!lines.length) return text;
+  return `${text}\n${lines.join('\n')}`;
+}
+
 export function formatSuggestionExplain(
   metrics: Record<string, unknown> | null | undefined,
   item: ReorderSuggestionExplainItem,
 ): string {
-  if (!metrics) return item.reason?.trim() || deriveTriggerReason(item);
+  if (!metrics) return withRuleTrace(item.reason?.trim() || deriveTriggerReason(item), metrics);
 
   const position = readInventoryPosition(metrics);
   const totalLeadDays = num(metrics.totalLeadDays) ?? num(item.totalLeadDays);
@@ -172,7 +188,7 @@ export function formatSuggestionExplain(
     totalLeadDays != null;
 
   if (!position || !hasLeadSegments) {
-    return item.reason?.trim() || deriveTriggerReason(item);
+    return withRuleTrace(item.reason?.trim() || deriveTriggerReason(item), metrics);
   }
 
   const effectiveQty = position.effectiveQty!;
@@ -248,5 +264,5 @@ export function formatSuggestionExplain(
     lines.push(`计算时点：${calculatedAt.slice(0, 19).replace('T', ' ')}`);
   }
 
-  return lines.join('\n');
+  return withRuleTrace(lines.join('\n'), metrics);
 }

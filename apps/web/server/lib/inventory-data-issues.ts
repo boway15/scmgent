@@ -16,6 +16,12 @@ export const DATA_ISSUE_TYPES = [
   'unmapped_station',
   'position_source_mismatch',
   'position_share_gap',
+  'stale_source',
+  'unknown_follow_up_status',
+  'stage_source_mismatch',
+  'unassigned_transit',
+  'unknown_warehouse_zone',
+  'unassigned_stock',
 ] as const;
 
 export type DataIssueType = (typeof DATA_ISSUE_TYPES)[number];
@@ -84,6 +90,7 @@ export function detectInventoryDataIssues(input: {
   skus: DataIssueSku[];
   warehouseFacts?: DataIssueWarehouseFact[];
   shareGapSkus?: DataIssueShareGapSku[];
+  stockPositionIssues?: DataIssueCandidate[];
 }): DataIssueCandidate[] {
   const issues: DataIssueCandidate[] = [];
 
@@ -103,13 +110,14 @@ export function detectInventoryDataIssues(input: {
 
   for (const row of input.skus) {
     if (row.overseasAvailable > 0 && row.share.method === 'unallocated') {
+      // Phase 3：未定仓供应改为 unassigned_stock（旧 unallocated_warehouse 仅保留历史）
       issues.push({
-        fingerprint: `unallocated_warehouse:${row.skuId}:OVERSEAS`,
+        fingerprint: `unassigned_stock:${row.skuId}:OVERSEAS`,
         skuId: row.skuId,
         warehouseCode: 'OVERSEAS',
-        issueType: 'unallocated_warehouse',
+        issueType: 'unassigned_stock',
         impactModule: 'horizon',
-        example: `飞书无销售占比，海外在库 ${row.overseasAvailable} 停在 OVERSEAS，7/15/30 不可用`,
+        example: `海外未定仓在库 ${row.overseasAvailable} 件，仅计网络视图；分仓确定线不灌入估算量`,
         qty: row.overseasAvailable,
       });
     }
@@ -128,7 +136,25 @@ export function detectInventoryDataIssues(input: {
 
   issues.push(...detectWarehouseFactDataIssues(input.warehouseFacts ?? []));
   issues.push(...detectPositionShareGapIssues(input.shareGapSkus ?? []));
+  issues.push(...(input.stockPositionIssues ?? []));
 
+  return issues;
+}
+
+/** 事实表扫描产出的工单（已解析 skuId） */
+export type StockPositionDataIssueInput = DataIssueCandidate;
+
+export function detectStockPositionDataIssues(
+  issues: Array<{
+    fingerprint: string;
+    skuId: string;
+    warehouseCode: string;
+    issueType: DataIssueType;
+    impactModule: DataIssueImpact;
+    example: string;
+    qty: number;
+  }>,
+): DataIssueCandidate[] {
   return issues;
 }
 
@@ -179,11 +205,12 @@ export function detectWarehouseFactDataIssues(
     if (!query || !chain) continue;
     if (!exceedsPositionMismatchThreshold(query.qty, chain.qty)) continue;
     const skuId = query.skuId;
+    // Phase 3：并入 stage_source_mismatch（旧 position_source_mismatch 仅保留历史）
     issues.push({
-      fingerprint: `position_source_mismatch:${skuId}:${query.warehouseRaw}:${query.bucket}`,
+      fingerprint: `stage_source_mismatch:${skuId}:${query.warehouseRaw}:${query.bucket}`,
       skuId,
       warehouseCode: query.warehouseCode,
-      issueType: 'position_source_mismatch',
+      issueType: 'stage_source_mismatch',
       impactModule: 'planning',
       example: `${BUCKET_LABEL[query.bucket]} 查询 ${query.qty} vs 全链 ${chain.qty}（仓 ${query.warehouseRaw}）`,
       qty: Math.abs(query.qty - chain.qty),

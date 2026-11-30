@@ -4,6 +4,7 @@ import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
 import {
   assertQuerySnapshotPublishable,
   keepInventoryQuerySnapshotItems,
+  normalizeInventoryQueryPayload,
 } from './inventory-query-snapshot.js';
 
 describe('inventory-query-snapshot', () => {
@@ -34,6 +35,21 @@ describe('inventory-query-snapshot', () => {
     );
     assert.doesNotThrow(() =>
       assertQuerySnapshotPublishable({ imported: 10, itemCount: 10, warningCount: 3 }),
+    );
+  });
+
+  it('parses double-encoded jsonb string payloads into field maps', () => {
+    const raw = JSON.stringify({
+      仓库: 'HK-中远美西洛杉矶LA18仓-001-自发货',
+      SKU: 'A1',
+      可用库存: '5',
+    });
+    const payload = normalizeInventoryQueryPayload(raw);
+    assert.equal(payload['仓库'], 'HK-中远美西洛杉矶LA18仓-001-自发货');
+    assert.equal(payload['可用库存'], '5');
+    assert.deepEqual(
+      normalizeInventoryQueryPayload({ SKU: 'B', 可用库存: 3 }),
+      { SKU: 'B', 可用库存: '3' },
     );
   });
 });

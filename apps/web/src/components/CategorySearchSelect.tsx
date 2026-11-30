@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { ChecklistSearchSelect } from '@/components/ChecklistSearchSelect';
-import { placeFixedPopover } from '@/components/costing/place-fixed-popover';
+import { placeFixedPopover } from '@/lib/place-fixed-popover';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 

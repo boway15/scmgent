@@ -32,6 +32,7 @@ describe('resolveAlertListSupply', () => {
       turnoverSales14d: null,
       turnoverSales30d: null,
       warehouseAvgDaily: null,
+      unitForecastAvgDaily: null,
       totalLeadDays: null,
       inTransitUndatedQty: 0,
       inTransitWithin45: 0,
@@ -42,6 +43,7 @@ describe('resolveAlertListSupply', () => {
       forecastProfileClass: null,
       forecastP90Daily: null,
       moq: 0,
+      coverageBasis: null,
     });
   });
 
@@ -96,9 +98,28 @@ describe('resolveAlertListSupply', () => {
     assert.equal(supply.networkInTransitQty, 329);
     assert.equal(supply.networkFutureNeedQty, 1150);
     assert.equal(supply.networkAvgDaily, 23);
+    assert.equal(supply.coverageBasis, 'turnover');
     assert.equal(supply.turnoverSales7d, 42);
     assert.equal(supply.turnoverSales14d, 88);
     assert.equal(supply.turnoverSales30d, 190);
+  });
+
+  it('prefers SKU open-lot pools over Feishu turnover for network totals', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 0, overseas: 194, inTransit: 240 },
+      networkLotPools: { local: 0, overseas: 194, inTransit: 240 },
+      suggestionQty: null,
+      metrics: null,
+      turnover: {
+        供应商订单: '1440',
+        海外仓在库: '691',
+        调拨在途合计: '329',
+      },
+    });
+    assert.equal(supply.networkLocalQty, 0);
+    assert.equal(supply.networkOverseasQty, 194);
+    assert.equal(supply.networkInTransitQty, 240);
   });
 
   it('falls back to published forecast daily when turnover omits avg daily', () => {
@@ -116,6 +137,7 @@ describe('resolveAlertListSupply', () => {
     });
     assert.equal(supply.networkAvgDaily, 2);
     assert.equal(supply.networkForecastDaily, null);
+    assert.equal(supply.coverageBasis, 'forecast');
   });
 
   it('prefers published forecast daily over turnover monthly average', () => {
@@ -133,6 +155,21 @@ describe('resolveAlertListSupply', () => {
     });
     assert.equal(supply.networkAvgDaily, 4);
     assert.deepEqual(supply.networkForecastDaily, { '2026-09': 4, '2026-10': 9 });
+    assert.equal(supply.coverageBasis, 'forecast');
+  });
+
+  it('marks coverage basis as demand plan when the curve comes from an adopted plan', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: false,
+      lotPools: { local: 0, overseas: 0, inTransit: 0 },
+      suggestionQty: null,
+      metrics: null,
+      publishedNetworkAvgDaily: 6,
+      publishedForecastDaily: { '2026-11': 6 },
+      coverageFromDemandPlan: true,
+    });
+    assert.equal(supply.coverageBasis, 'demand_plan');
+    assert.equal(supply.networkAvgDaily, 6);
   });
 
   it('reads double-encoded health metrics', () => {
@@ -175,4 +212,63 @@ describe('resolveAlertListSupply', () => {
     assert.equal(supply.projectedStockoutDate, null);
     assert.equal(supply.networkLocalQty, null);
   });
+
+  it('keeps network totals but blanks unit qty when channel share is unavailable', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 100, overseas: 200, inTransit: 30 },
+      networkLotPools: { local: 100, overseas: 200, inTransit: 30 },
+      suggestionQty: null,
+      metrics: null,
+      unitQtyUnavailable: true,
+      inTransitWindow: { within45: 1, within60: 2, undated: 3 },
+      networkInTransitWindow: { within45: 10, within60: 20, undated: 5 },
+    });
+    assert.equal(supply.localQty, null);
+    assert.equal(supply.overseasQty, null);
+    assert.equal(supply.inTransitQty, null);
+    assert.equal(supply.inTransitUndatedQty, null);
+    assert.equal(supply.networkLocalQty, 100);
+    assert.equal(supply.networkOverseasQty, 200);
+    assert.equal(supply.networkInTransitQty, 30);
+    assert.equal(supply.networkInTransitUndatedQty, 5);
+    assert.equal(supply.unitForecastAvgDaily, null);
+  });
+
+  it('passes through unitForecastAvgDaily from published leaf', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 0, overseas: 10, inTransit: 5 },
+      suggestionQty: null,
+      metrics: null,
+      unitForecastAvgDaily: 3.2,
+    });
+    assert.equal(supply.unitForecastAvgDaily, 3.2);
+  });
+
+  it('fills unit futureNeed from forecast daily × lead when suggestion is missing', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 0, overseas: 10, inTransit: 5 },
+      suggestionQty: null,
+      metrics: null,
+      unitForecastAvgDaily: 4,
+      totalLeadDays: 50,
+    });
+    assert.equal(supply.futureNeedQty, 200);
+  });
 });
+
+describe('alertSupplyKey', () => {
+  it('includes region and platform for region×channel rows', async () => {
+    const { alertSupplyKey } = await import('./alert-list-supply.js');
+    assert.equal(alertSupplyKey('sku1', 'US-WEST'), 'sku1::US-WEST');
+    assert.equal(alertSupplyKey('sku1', null, 'US', 'amazon'), 'sku1::US::AMAZON');
+    assert.equal(alertSupplyKey('sku1', null, 'US', 'AMAZON'), 'sku1::US::AMAZON');
+    assert.notEqual(
+      alertSupplyKey('sku1', null, 'US', 'AMAZON'),
+      alertSupplyKey('sku1', null, 'US', 'WAYFAIR'),
+    );
+  });
+});
+

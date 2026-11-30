@@ -11,6 +11,7 @@ import {
   type InventorySkuMasterFields,
 } from './inventory-sku-master.js';
 import { readTurnoverSnapshot } from './inventory-turnover-snapshot.js';
+import { tryAutoMapCategoryByMiddleSegment } from './project-groups-service.js';
 import { extractProjectGroupFromCategory } from './sku-category.js';
 
 export type SkuImportSource = 'daily_sales' | 'inventory' | 'sku_import';
@@ -177,9 +178,12 @@ export async function ensureSkuFromImport(input: EnsureSkuInput): Promise<Ensure
       throw err;
     }
 
-    return created
-      ? { id: created.id, code: created.code, unit: created.unit, created: true, updated: false }
-      : null;
+    if (created) {
+      const cat = inventoryCols?.category ?? input.category;
+      await tryAutoMapCategoryByMiddleSegment(cat ?? null);
+      return { id: created.id, code: created.code, unit: created.unit, created: true, updated: false };
+    }
+    return null;
   }
 
   if (input.source === 'sku_import') {
@@ -277,6 +281,9 @@ export async function ensureSkuFromImport(input: EnsureSkuInput): Promise<Ensure
     if (!existing.spuId && spuId) patch.spuId = spuId;
 
     await db.update(skus).set(patch).where(eq(skus.id, existing.id));
+    if (nextState.category && nextState.category !== existing.category) {
+      await tryAutoMapCategoryByMiddleSegment(nextState.category);
+    }
 
     return {
       id: existing.id,

@@ -21,7 +21,12 @@ export type ShipReadiness =
   | 'ready'
   | 'scheduled'
   | 'shipped';
-export type SupplyLotSource = 'snapshot' | 'purchase_draft' | 'shipment' | 'manual';
+export type SupplyLotSource =
+  | 'snapshot'
+  | 'purchase_draft'
+  | 'shipment'
+  | 'manual'
+  | 'stock_position';
 
 export type BuiltSupplyLot = {
   skuId: string;
@@ -39,6 +44,8 @@ export type BuiltSupplyLot = {
   etaEstimated?: boolean;
   shipReadiness?: ShipReadiness;
   dateUnknown?: boolean;
+  zoneCode?: string | null;
+  sourceDocNo?: string | null;
 };
 
 export type SupplyLotSnapshotInput = {
@@ -90,8 +97,10 @@ const LOCAL_STATUSES = new Set([
   'exception',
   'in_production',
   'ready_to_ship',
+  'awaiting_inbound',
+  'partial_received',
 ]);
-const TRANSIT_STATUSES = new Set(['in_transit', 'partial_received']);
+const TRANSIT_STATUSES = new Set(['in_transit']);
 const APPROACHING_DAYS = 7;
 
 export function mapDraftToLotPool(status: string): SupplyLotPool | null {
@@ -101,8 +110,8 @@ export function mapDraftToLotPool(status: string): SupplyLotPool | null {
 }
 
 export function mapDraftProductionStatus(status: string): ProductionStatus | null {
-  if (status === 'ready_to_ship') return 'completed';
-  if (status === 'in_production') return 'in_production';
+  if (status === 'ready_to_ship' || status === 'awaiting_inbound') return 'completed';
+  if (status === 'in_production' || status === 'partial_received') return 'in_production';
   if (status === 'draft' || status === 'confirmed' || status === 'exception') {
     return 'in_production';
   }
@@ -207,10 +216,31 @@ export function buildLotsFromInputs(params: {
     });
   }
 
+  const draftTransitBySkuWh = new Map<string, number>();
   for (const draft of params.drafts) {
     if (draft.openQty <= 0) continue;
     if (!TRANSIT_STATUSES.has(draft.status)) continue;
     docTransitQty.set(draft.skuId, (docTransitQty.get(draft.skuId) ?? 0) + draft.openQty);
+    if (draft.warehouseCode) {
+      const key = `${draft.skuId}::${draft.warehouseCode}`;
+      draftTransitBySkuWh.set(key, (draftTransitBySkuWh.get(key) ?? 0) + draft.openQty);
+    }
+  }
+
+  // 同仓跟单在途先抵本仓快照在途；已抵掉的部分不再从 OVERSEAS 残差里重复扣
+  const docTransitCoveredByNative = new Map<string, number>();
+  const nativeTransitDeduction = new Map<string, number>();
+  for (const snap of params.snapshots) {
+    if (snap.warehouseCode === 'OVERSEAS' || snap.qtyInTransit <= 0) continue;
+    const key = `${snap.skuId}::${snap.warehouseCode}`;
+    const available = Math.max(0, snap.qtyInTransit - (shipmentQtyBySkuWh.get(key) ?? 0));
+    const covered = Math.min(available, draftTransitBySkuWh.get(key) ?? 0);
+    if (covered <= 0) continue;
+    nativeTransitDeduction.set(key, covered);
+    docTransitCoveredByNative.set(
+      snap.skuId,
+      (docTransitCoveredByNative.get(snap.skuId) ?? 0) + covered,
+    );
   }
 
   for (const snap of params.snapshots) {
@@ -249,7 +279,9 @@ export function buildLotsFromInputs(params: {
     if (isOverseas) {
       if (overseasTransitDone.has(snap.skuId)) continue;
       overseasTransitDone.add(snap.skuId);
-      const residual = Math.max(0, snap.qtyInTransit - (docTransitQty.get(snap.skuId) ?? 0));
+      const docQty =
+        (docTransitQty.get(snap.skuId) ?? 0) - (docTransitCoveredByNative.get(snap.skuId) ?? 0);
+      const residual = Math.max(0, snap.qtyInTransit - docQty);
       if (residual <= 0) continue;
       const slices = splitResidualTransit({
         residual,
@@ -279,7 +311,10 @@ export function buildLotsFromInputs(params: {
 
     const key = `${snap.skuId}::${snap.warehouseCode}`;
     const coveredByShipments = shipmentQtyBySkuWh.get(key) ?? 0;
-    const residualTransit = Math.max(0, snap.qtyInTransit - coveredByShipments);
+    const residualTransit = Math.max(
+      0,
+      snap.qtyInTransit - coveredByShipments - (nativeTransitDeduction.get(key) ?? 0),
+    );
     if (residualTransit > 0) {
       lots.push({
         skuId: snap.skuId,

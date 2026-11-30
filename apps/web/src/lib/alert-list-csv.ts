@@ -84,5 +84,10 @@ export async function downloadAlertListCsv(items: AlertListItem[], grain: 'sku' 
     downloadXlsx(xlsx, `库存概览-SKU全网-${stamp}.xlsx`, SKU_LIST_HEADER, items.map(skuListRowValues));
     return;
   }
-  downloadXlsx(xlsx, `库存概览-SKU仓库-${stamp}.xlsx`, WAREHOUSE_LIST_HEADER, items.map(warehouseListRowValues));
+  downloadXlsx(
+    xlsx,
+    `库存概览-SKU区域渠道-${stamp}.xlsx`,
+    WAREHOUSE_LIST_HEADER,
+    items.map(warehouseListRowValues),
+  );
 }

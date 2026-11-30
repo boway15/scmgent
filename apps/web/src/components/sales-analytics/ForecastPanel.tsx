@@ -10,11 +10,15 @@ import {
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
+  dashboardSeasonalityClipLabel,
   trendSeasonalForecast,
   trendSeasonalPanelTag,
   trendSeasonalRowBasis,
 } from '@/lib/sales-analytics-forecast';
-import type { SalesAnalyticsGranularity } from '@/lib/sales-analytics-types';
+import type {
+  DashboardInheritedSeasonality,
+  SalesAnalyticsGranularity,
+} from '@/lib/sales-analytics-types';
 import { cn } from '@/lib/utils';
 
 const CHART_PRIMARY = '#FF5000';
@@ -62,6 +66,8 @@ export function ForecastPanel({
   onScopeChange,
   horizon,
   onHorizonChange,
+  inherited,
+  openMonth,
 }: {
   series: number[];
   periods: string[];
@@ -70,6 +76,8 @@ export function ForecastPanel({
   onScopeChange: (s: FcScope) => void;
   horizon: number;
   onHorizonChange: (h: number) => void;
+  inherited?: DashboardInheritedSeasonality | null;
+  openMonth?: { asOf: string; daily: Array<{ date: string; qty: number }> } | null;
 }) {
   const isWeek = gran === 'week';
   const granWord = isWeek ? '周' : '月';
@@ -82,7 +90,9 @@ export function ForecastPanel({
   );
 
   const hasSeries = series.length > 0 && periods.length > 0;
-  const f = hasSeries ? trendSeasonalForecast(series, periods, horizon, isWeek) : null;
+  const f = hasSeries
+    ? trendSeasonalForecast(series, periods, horizon, isWeek, new Date(), inherited, openMonth)
+    : null;
   const fc = f?.fc ?? [];
   const lastActual = f?.last ?? 0;
   const trainingEndLabel = f?.trainingEndLabel ?? periods[periods.length - 1] ?? '';
@@ -126,7 +136,18 @@ export function ForecastPanel({
     !f ? '' : f.b > 0 ? '整体呈上升趋势' : f.b < 0 ? '整体呈下降趋势' : '整体基本平稳';
   const reason =
     f && hasSeries
-      ? f.path === 'avg'
+      ? f.seasonalitySource === 'inherited'
+        ? [
+            `基于 ${periods[0]} ~ ${trainingEndLabel || periods[periods.length - 1]} 共 ${series.length} 个${granWord}。`,
+            f.path === 'trend'
+              ? `水平取本序列斜率 ${(f.b >= 0 ? '+' : '') + f.b.toFixed(1)} 件/${granWord}（R²=${f.r2.toFixed(2)}，${trendWord}），锚定 ${fmtQty(f.anchor)} 件。`
+              : `水平取本序列近 ${f.avgWindow ?? 6} 期均值 ${fmtQty(f.anchor)} 件（R²=${f.r2.toFixed(2)}）。`,
+            f.seasonalityWeight < 0.999
+              ? `季节形状借用全量因子，并按本序列历史向 1 收缩（权重 ${f.seasonalityWeight.toFixed(2)}）。`
+              : '季节形状借用全量因子；本序列自身季节不够明显。',
+            `未来 ${fc.length} ${granWord}合计约 ${fmtQty(fcSum)} 件。`,
+          ].join('')
+        : f.path === 'avg'
         ? [
             `基于 ${periods[0]} ~ ${periods[periods.length - 1]} 共 ${series.length} 个${granWord}，趋势弱或历史不足 24 月，采用近 ${f.avgWindow ?? 6} 期均值 ${fmtQty(f.anchor)} 件平稳外推。`,
             `R²=${f.r2.toFixed(2)}；未来 ${fc.length} ${granWord}合计约 ${fmtQty(fcSum)} 件。`,
@@ -137,7 +158,7 @@ export function ForecastPanel({
               `未来 ${fc.length} ${granWord}合计约 ${fmtQty(fcSum)} 件。`,
             ].join('')
           : [
-              `基于 ${periods[0]} ~ ${trainingEndLabel || periods[periods.length - 1]} 共 ${series.length} 个${granWord}（已去前导零${isWeek ? '' : '、不含当月实际，训练截至上月末'}），采用「趋势外推${isWeek ? '' : ' × 限幅季节(0.85–1.15)'}」。`,
+              `基于 ${periods[0]} ~ ${trainingEndLabel || periods[periods.length - 1]} 共 ${series.length} 个${granWord}（已去前导零${isWeek ? '' : '、不含当月实际，训练截至上月末'}），采用「趋势外推${isWeek ? '' : ` × 限幅季节(${dashboardSeasonalityClipLabel()})`}」。`,
               `① 趋势：按斜率 ${(f.b >= 0 ? '+' : '') + f.b.toFixed(1)} 件/期外推（R²=${f.r2.toFixed(2)}，${trendWord}），近 ${isWeek ? 8 : 6} ${granWord}锚定 ${fmtQty(f.anchor)} 件作参考；`,
               `② 水平：取线性外推与锚定衰减的较优值，避免远期贴回去年同期量级；`,
               isWeek
@@ -176,7 +197,7 @@ export function ForecastPanel({
             ))}
           </select>
           <span className="rounded-md bg-muted px-2 py-1 text-xs text-text-sub">
-            {trendSeasonalPanelTag(isWeek)}
+            {trendSeasonalPanelTag(isWeek, f?.path, f?.seasonalitySource)}
           </span>
         </div>
         <p className="text-sm text-amber-800">

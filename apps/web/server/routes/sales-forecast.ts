@@ -169,6 +169,8 @@ function numericPatchValue(value: unknown): string | undefined {
 }
 
 import { parseListPagination } from '../lib/list-pagination.js';
+import { listEffectiveForecastOptions, listEffectiveForecasts } from '../lib/effective-forecast-list.js';
+import { parseProductScope } from '../lib/planning-accessory-filter.js';
 
 function parseOptionalIntegerQuery(
   value: string | undefined,
@@ -280,16 +282,16 @@ function readPlatformsQuery(c: Context): string[] {
   ];
 }
 
-function readCategoryQuery(c: Context): { categories: string[] } | { error: string } {
+function readProjectGroupQuery(c: Context): { projectGroups: string[] } | { error: string } {
   const fromMulti = [
-    ...new Set((c.req.queries('categories') ?? []).map((item) => item.trim()).filter(Boolean)),
+    ...new Set((c.req.queries('projectGroups') ?? []).map((item) => item.trim()).filter(Boolean)),
   ];
-  const single = c.req.query('category')?.trim();
-  const categories = fromMulti.length ? fromMulti : single ? [single] : [];
-  if (categories.length > MAX_SCOPE_FILTERS) {
-    return { error: `品类最多选择 ${MAX_SCOPE_FILTERS} 个` };
+  const single = c.req.query('projectGroup')?.trim();
+  const projectGroups = fromMulti.length ? fromMulti : single ? [single] : [];
+  if (projectGroups.length > MAX_SCOPE_FILTERS) {
+    return { error: `项目组最多选择 ${MAX_SCOPE_FILTERS} 个` };
   }
-  return { categories };
+  return { projectGroups };
 }
 
 function mapReviewItemRow(row: {
@@ -1312,10 +1314,12 @@ salesForecastRoutes.get('/sales-forecasts/horizon', requireMenu('data.forecast')
   const includeCurrentMonthActual = ['1', 'true'].includes(
     c.req.query('includeCurrentMonthActual')?.trim().toLowerCase() ?? '',
   );
+  const paginateBy =
+    c.req.query('paginateBy')?.trim().toLowerCase() === 'detail' ? 'detail' : 'identity';
   const skuCode = c.req.query('skuCode')?.trim() || undefined;
   const skuId = c.req.query('skuId')?.trim() || undefined;
-  const categoryQuery = readCategoryQuery(c);
-  if ('error' in categoryQuery) return c.json({ message: categoryQuery.error }, 400);
+  const projectGroupQuery = readProjectGroupQuery(c);
+  if ('error' in projectGroupQuery) return c.json({ message: projectGroupQuery.error }, 400);
   const profileSegment = c.req.query('profileSegment')?.trim() || undefined;
   const pendingCalibration = c.req.query('pendingCalibration')?.trim() === 'true';
   const monthCountRaw = Number(c.req.query('monthCount')?.trim());
@@ -1351,9 +1355,10 @@ salesForecastRoutes.get('/sales-forecasts/horizon', requireMenu('data.forecast')
     salesRegions,
     splitByRegion,
     includeCurrentMonthActual,
+    paginateBy,
     skuId,
     skuCode,
-    categories: categoryQuery.categories,
+    projectGroups: projectGroupQuery.projectGroups,
     profileSegment,
     pendingCalibration: pendingCalibration || undefined,
     page,
@@ -1503,8 +1508,8 @@ salesForecastRoutes.get('/sales-forecasts/horizon/export', requireMenu('data.for
   const historyMonthCountRaw = Number(c.req.query('historyMonthCount')?.trim());
   const historyMonthCount = Number.isFinite(historyMonthCountRaw) ? historyMonthCountRaw : undefined;
   const pendingCalibration = c.req.query('pendingCalibration')?.trim() === 'true';
-  const categoryQuery = readCategoryQuery(c);
-  if ('error' in categoryQuery) return c.json({ message: categoryQuery.error }, 400);
+  const projectGroupQuery = readProjectGroupQuery(c);
+  if ('error' in projectGroupQuery) return c.json({ message: projectGroupQuery.error }, 400);
 
   const stamp = new Date().toISOString().slice(0, 10);
   const safeName = version.versionNo.replace(/[^\w\u4e00-\u9fff-]+/g, '_').slice(0, 48);
@@ -1528,7 +1533,7 @@ salesForecastRoutes.get('/sales-forecasts/horizon/export', requireMenu('data.for
       salesRegions: readSalesRegionsQuery(c),
       splitByRegion: ['1', 'true'].includes(c.req.query('splitByRegion')?.trim().toLowerCase() ?? ''),
       skuCode: c.req.query('skuCode')?.trim() || undefined,
-      categories: categoryQuery.categories,
+      projectGroups: projectGroupQuery.projectGroups,
       profileSegment: c.req.query('profileSegment')?.trim() || undefined,
       pendingCalibration: pendingCalibration || undefined,
       monthCount,
@@ -2276,6 +2281,70 @@ salesForecastRoutes.get('/sales-forecasts/accuracy/export', requireMenu('data.fo
       scopeEmpty,
     },
   });
+});
+
+salesForecastRoutes.get('/sales-forecasts/effective/options', requireMenu('data.forecast'), async (c) => {
+  const userScope = await resolveRequestProjectGroupScope(c);
+  const scoped = resolveScopedProjectGroups({
+    scope: userScope,
+    projectGroup: c.req.query('projectGroup'),
+    projectGroups: c.req.queries('projectGroups'),
+  });
+  if (scoped.empty) return c.json({ regions: [], platforms: [] });
+  const options = await listEffectiveForecastOptions({
+    productScope: parseProductScope(c.req.query('productScope')),
+    scopeCondition: scoped.condition,
+  });
+  return c.json(options);
+});
+
+salesForecastRoutes.get('/sales-forecasts/effective/export', requireMenu('data.forecast'), async (c) => {
+  const userScope = await resolveRequestProjectGroupScope(c);
+  const projectGroups = c.req.queries('projectGroups');
+  const grain = c.req.query('grain') === 'leaf' ? 'leaf' : 'network';
+  const stamp = new Date().toISOString().slice(0, 10);
+  const label = grain === 'leaf' ? '区域平台' : '全网';
+  return enqueueDownloadJob(c, {
+    jobType: 'effective_forecast',
+    title: `生效预测-${label}`,
+    fileName: `effective-forecast-${grain}-${stamp}.csv`,
+    params: {
+      grain,
+      q: c.req.query('q')?.trim() || undefined,
+      versionNo: c.req.query('versionNo')?.trim() || undefined,
+      region: grain === 'leaf' ? c.req.query('region')?.trim() || undefined : undefined,
+      platform: grain === 'leaf' ? c.req.query('platform')?.trim() || undefined : undefined,
+      projectGroups,
+      productScope: parseProductScope(c.req.query('productScope')),
+      projectGroupScope: userScope,
+    },
+  });
+});
+
+salesForecastRoutes.get('/sales-forecasts/effective', requireMenu('data.forecast'), async (c) => {
+  const userScope = await resolveRequestProjectGroupScope(c);
+  const scoped = resolveScopedProjectGroups({
+    scope: userScope,
+    projectGroup: c.req.query('projectGroup'),
+    projectGroups: c.req.queries('projectGroups'),
+  });
+  const { page, pageSize } = parseListPagination(
+    c.req.query('page')?.trim(),
+    c.req.query('pageSize')?.trim(),
+  );
+  const grain = c.req.query('grain') === 'leaf' ? 'leaf' : 'network';
+  const result = await listEffectiveForecasts({
+    grain,
+    q: c.req.query('q')?.trim(),
+    versionNo: c.req.query('versionNo')?.trim(),
+    region: c.req.query('region')?.trim(),
+    platform: c.req.query('platform')?.trim(),
+    productScope: parseProductScope(c.req.query('productScope')),
+    scopeCondition: scoped.empty ? sql`false` : scoped.condition,
+    page,
+    pageSize,
+  });
+  return c.json(result);
 });
 
 salesForecastRoutes.get('/sales-forecasts', requireMenu('data.forecast'), async (c) => {

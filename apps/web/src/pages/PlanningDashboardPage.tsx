@@ -47,7 +47,7 @@ export function buildPlanningDashboardCards(
     {
       label: '疑似停售',
       value: String(dashboard.skuGrayLifecycleCount ?? 0),
-      href: '/data/products?tab=sku',
+      href: '/data/products?tab=sku&planningExcluded=1',
       highlight: (dashboard.skuGrayLifecycleCount ?? 0) > 0,
       hint: 'ERP 停售/下架或生命周期含停售/滞销标签，暂停自动补货',
     },
@@ -75,11 +75,11 @@ export function buildPlanningDashboardCards(
 }
 
 const WORKBENCH_LINKS = [
-  { label: '数据问题', description: '同步源脏数据提醒，可导出后在迅捷修正', href: '/inventory/data-issues' },
-  { label: '供给池', description: '未发 / 在途 / 在库批次与未定仓供应', href: '/inventory/pools' },
-  { label: '规划参数', description: '安全库存与分段交期', href: '/inventory/safety' },
+  { label: '库存明细', description: '权威三类合计与批次下钻（海外 / 在途 / 国内未发）', href: '/inventory/overview?tab=detail' },
+  { label: '调拨明细', description: '在途权威源；已上架可查但不计入', href: '/inventory/overview?tab=transfer-detail' },
+  { label: '规划参数', description: '安全库存与工厂交期', href: '/inventory/safety' },
   { label: '补货建议', description: '只读建议清单，导出供迅捷下单参考', href: '/pmc/suggestions' },
-  { label: '采购跟单', description: '飞书采购跟单镜像，在途 / 未发供给来源', href: '/procurement/follow-up' },
+  { label: '采购跟单', description: '国内未发权威源（待入库/部分入库/生产中）', href: '/procurement/follow-up' },
   { label: 'SKU 库存规划', description: '搜索 SKU 进入单仓规划详情', href: '/inventory/planning' },
 ] as const;
 

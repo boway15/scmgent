@@ -24,6 +24,7 @@ import {
 } from './sales-analytics-dims.js';
 import { extractProjectGroupFromCategory } from './sku-category.js';
 import type { ProjectGroupScope } from './data-scope.js';
+import { dashboardInheritedSeasonality } from '../../src/lib/sales-analytics-forecast.js';
 
 export type CubeQtyBucket = 'both' | 'month' | 'week';
 
@@ -226,6 +227,7 @@ export function cubeHasProjectGroupDim(cube: SalesAnalyticsCubePayload): boolean
 
 /**
  * 按用户项目组范围裁剪立方。受限且旧快照无 g 时返回 error。
+ * g 与 projectGroupKeys 同为品类路径中间段；groups 是逻辑编号，不能用来比对。
  * 未分组（g 为空）对受限用户不可见。
  */
 export function filterCubeByProjectGroupScope(
@@ -238,7 +240,7 @@ export function filterCubeByProjectGroupScope(
     return { ok: false, error: 'CUBE_SCOPE_STALE' };
   }
 
-  const allowed = new Set(scope.groups);
+  const allowed = new Set(scope.projectGroupKeys);
   const data = cube.data.filter((row) => {
     const g = row.g?.trim();
     return Boolean(g && allowed.has(g));
@@ -262,6 +264,25 @@ export function filterCubeByProjectGroupScope(
   };
 
   return { ok: true, cube: { ...cube, meta, data } };
+}
+
+/**
+ * 在项目组裁剪之前计算全量季节因子，并挂到 meta 上。
+ * 因子是比值，随后的权限过滤会保留它，但不会把其他项目组的销量带给受限用户。
+ */
+export function attachDashboardSeasonality(
+  cube: SalesAnalyticsCubePayload,
+  now: Date = new Date(),
+): SalesAnalyticsCubePayload {
+  if (cube.months.length === 0 || cube.data.length === 0) return cube;
+  const n = cube.months.length;
+  const series = new Array<number>(n).fill(0);
+  for (const row of cube.data) {
+    for (let i = 0; i < n; i++) series[i] += row.v[i] ?? 0;
+  }
+  const seasonality = dashboardInheritedSeasonality(series, cube.months, now);
+  if (!seasonality) return cube;
+  return { ...cube, meta: { ...cube.meta, seasonality } };
 }
 
 function orderSites(sites: string[]): string[] {

@@ -28,6 +28,10 @@ import {
   type PriceReason,
 } from './alert-action.js';
 import type { SkuNetworkClassified } from './alert-sku-network-classify.js';
+import { dedupeClassifiedAlertsByDecisionUnit } from './alert-decision-unit.js';
+import { effectiveShipDaysWithOpenTransit } from './alert-unit-supply-coverage.js';
+import { alertActionOverrides, alertDecisionPolicy, loadPlanningRuleResolvers, type AlertDecisionPolicy } from '../rules/runtime.js';
+import { filterRowsByProjectGroupScope, type ProjectGroupScope } from './data-scope.js';
 
 export type ClassifiedAlert = {
   id: string;
@@ -48,6 +52,8 @@ export type ClassifiedAlert = {
   daysToStockout: number | null;
   coverageDays: number | null;
   bandDays: number | null;
+  /** 确定在库已断，但因还有开放海外/在途未标「已断货」 */
+  onHandAlreadyOut: boolean;
 };
 
 export type InventoryRiskCounts = Record<AlertActionView, number>;
@@ -103,6 +109,8 @@ type RawRow = {
   demandShare: string | null;
   coverage: string | null;
   localQty: number | string | null;
+  overseasQty: number | string | null;
+  inTransitQty: number | string | null;
   profileClass: string | null;
   hasOpen: boolean | null;
   shippable: boolean | null;
@@ -124,6 +132,7 @@ export function classifyAlertRows(
   rows: RawRow[],
   today: string,
   shippingLead?: Map<string, number | null>,
+  policyFor?: (row: RawRow) => AlertDecisionPolicy,
 ): ClassifiedAlert[] {
   return rows.map((row) => {
     const avgDaily = finite(row.avgDaily);
@@ -133,16 +142,25 @@ export function classifyAlertRows(
     const shippable = asBool(row.shippable);
     const unallocatedLocalQty = finite(row.unallocatedLocalQty) ?? 0;
     const hasUnallocatedLocal = unallocatedLocalQty > 0 && (demandShare ?? 0) > 0;
-    const shipDays = daysUntilDate(today, row.stockout);
+    const confirmedShipDays = daysUntilDate(today, row.stockout);
     const localQty = finite(row.localQty) ?? 0;
+    const overseasQty = finite(row.overseasQty) ?? 0;
+    const inTransitQty = finite(row.inTransitQty) ?? 0;
     const totalLeadDays = finite(row.totalLeadDays);
+    const { shipDays, onHandAlreadyOut } = effectiveShipDaysWithOpenTransit({
+      confirmedShipDays,
+      overseasQty,
+      inTransitQty,
+      avgDaily,
+    });
     const fullDays = fullCoverageDays({
       shipDays,
-      confirmedCoverageDays: confirmedCoverage,
+      confirmedCoverageDays: onHandAlreadyOut ? shipDays : confirmedCoverage,
       localQty,
       avgDaily,
     });
     const warehouseCode = row.warehouseCode ?? '';
+    const decision = policyFor?.(row);
     const resolved = resolveAlertAction({
       shipDays,
       fullDays,
@@ -150,6 +168,7 @@ export function classifyAlertRows(
       hasShippableLots: shippable,
       noise: isAlertNoise({ avgDaily, demandShare, hasOpenLots }),
       totalLeadDays,
+      ...(decision ? alertActionOverrides(decision) : {}),
     });
     const level = resolveAlertLevel({
       action: resolved.action,
@@ -157,6 +176,7 @@ export function classifyAlertRows(
       profileClass: row.profileClass,
       fullDays,
       totalLeadDays,
+      urgentSlackDays: decision?.shipSlackUrgentDays,
     });
     const usesShipDays = resolved.action === 'price' || resolved.action === 'ship_urgent' || resolved.action === 'ship';
     return {
@@ -174,10 +194,12 @@ export function classifyAlertRows(
       ownerLabel: alertOwnerLabel(resolved.action, level),
       hasShippableLots: shippable,
       hasUnallocatedLocal,
-      onHandCoverageDays: shipDays ?? confirmedCoverage,
-      daysToStockout: shipDays,
+      // 海外可售仍展示「确定在库」覆盖，便于对照「在库已断」副文案
+      onHandCoverageDays: confirmedShipDays ?? confirmedCoverage,
+      daysToStockout: confirmedShipDays,
       coverageDays: fullDays,
       bandDays: usesShipDays ? shipDays : fullDays,
+      onHandAlreadyOut,
     };
   });
 }
@@ -262,8 +284,56 @@ async function loadClassifiedAlerts(productScope: ProductScope): Promise<Classif
 
 async function queryClassifiedAlerts(productScope: ProductScope): Promise<ClassifiedAlert[]> {
   const today = getShanghaiBusinessDate();
+  // 区域×渠道预警 warehouse_code 为 null：先按开放预警 SKU 取各仓最新健康快照，再按履约区汇总。
+  // 避免对每条 alert 在 百万级 history 上做 DISTINCT ON LATERAL（冷启动可达分钟级）。
   const queryResult = await db.execute(sql`
-    WITH lots AS (
+    WITH open_alert_skus AS (
+      SELECT DISTINCT a.sku_id
+      FROM stock_alerts a
+      JOIN skus s ON s.id = a.sku_id
+      WHERE a.is_resolved = false
+      ${productScopeOnSkuAlias(productScope, 's')}
+    ),
+    latest_health AS (
+      SELECT
+        h.sku_id,
+        h.warehouse_code,
+        m.fulfillment_region,
+        h.avg_daily,
+        h.coverage_days,
+        h.total_lead_days,
+        CASE
+          WHEN jsonb_typeof(h.metrics) = 'string' THEN (h.metrics #>> '{}')::jsonb
+          WHEN jsonb_typeof(h.metrics) = 'object' THEN h.metrics
+          ELSE NULL
+        END AS j
+      FROM inventory_health_snapshots h
+      INNER JOIN open_alert_skus o ON o.sku_id = h.sku_id
+      LEFT JOIN warehouse_fulfillment_region_maps m
+        ON m.warehouse_code = h.warehouse_code
+    ),
+    region_health AS (
+      SELECT
+        sku_id,
+        fulfillment_region,
+        coalesce(sum(avg_daily), 0) AS avg_daily,
+        min(coverage_days) AS coverage_days,
+        max(total_lead_days) AS total_lead_days,
+        (array_agg(j ORDER BY nullif(j->>'timelineStockoutDate', '') ASC NULLS LAST))[1] AS j
+      FROM latest_health
+      GROUP BY sku_id, fulfillment_region
+    ),
+    sku_health AS (
+      SELECT
+        sku_id,
+        coalesce(sum(avg_daily), 0) AS avg_daily,
+        min(coverage_days) AS coverage_days,
+        max(total_lead_days) AS total_lead_days,
+        (array_agg(j ORDER BY nullif(j->>'timelineStockoutDate', '') ASC NULLS LAST))[1] AS j
+      FROM latest_health
+      GROUP BY sku_id
+    ),
+    lots AS (
       SELECT
         sku_id,
         warehouse_code,
@@ -277,10 +347,23 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
             OR (ship_ready_at IS NOT NULL AND ship_ready_at <= ${today}::date)
           )
         ) AS shippable,
-        coalesce(sum(CASE WHEN pool = 'local' THEN qty ELSE 0 END), 0)::int AS local_qty
+        coalesce(sum(CASE WHEN pool = 'local' THEN qty ELSE 0 END), 0)::int AS local_qty,
+        coalesce(sum(CASE WHEN pool = 'overseas' THEN qty ELSE 0 END), 0)::int AS overseas_qty,
+        coalesce(sum(CASE WHEN pool = 'in_transit' THEN qty ELSE 0 END), 0)::int AS in_transit_qty
       FROM inventory_supply_lots
       WHERE status = 'open'
       GROUP BY sku_id, warehouse_code
+    ),
+    lots_by_sku AS (
+      SELECT
+        sku_id,
+        true AS has_open,
+        bool_or(shippable) AS shippable,
+        coalesce(sum(local_qty), 0)::int AS local_qty,
+        coalesce(sum(overseas_qty), 0)::int AS overseas_qty,
+        coalesce(sum(in_transit_qty), 0)::int AS in_transit_qty
+      FROM lots
+      GROUP BY sku_id
     ),
     unallocated AS (
       SELECT sku_id, coalesce(sum(qty), 0)::int AS unallocated_local
@@ -309,15 +392,20 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       a.warehouse_code AS "warehouseCode",
       a.fulfillment_region AS "fulfillmentRegion",
       a.platform AS platform,
-      h.avg_daily AS "avgDaily",
-      h.j->>'timelineStockoutDate' AS stockout,
-      h.j->>'demandShare' AS "demandShare",
-      h.total_lead_days AS "totalLeadDays",
-      COALESCE(h.j->>'confirmedCoverageDays', h.coverage_days::text) AS coverage,
-      l.local_qty AS "localQty",
+      COALESCE(h_wh.avg_daily, h_rc.avg_daily, h_sku.avg_daily) AS "avgDaily",
+      COALESCE(h_wh.j, h_rc.j, h_sku.j)->>'timelineStockoutDate' AS stockout,
+      COALESCE(h_wh.j, h_rc.j, h_sku.j)->>'demandShare' AS "demandShare",
+      COALESCE(h_wh.total_lead_days, h_rc.total_lead_days, h_sku.total_lead_days) AS "totalLeadDays",
+      COALESCE(
+        COALESCE(h_wh.j, h_rc.j, h_sku.j)->>'confirmedCoverageDays',
+        COALESCE(h_wh.coverage_days, h_rc.coverage_days, h_sku.coverage_days)::text
+      ) AS coverage,
+      COALESCE(l_wh.local_qty, l_sku.local_qty) AS "localQty",
+      COALESCE(l_wh.overseas_qty, l_sku.overseas_qty) AS "overseasQty",
+      COALESCE(l_wh.in_transit_qty, l_sku.in_transit_qty) AS "inTransitQty",
       fc.profile_class AS "profileClass",
-      l.has_open AS "hasOpen",
-      l.shippable AS shippable,
+      COALESCE(l_wh.has_open, l_sku.has_open) AS "hasOpen",
+      COALESCE(l_wh.shippable, l_sku.shippable) AS shippable,
       u.unallocated_local AS "unallocatedLocalQty"
     FROM stock_alerts a
     JOIN skus s ON s.id = a.sku_id
@@ -332,21 +420,48 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
           ELSE NULL
         END AS j
       FROM inventory_health_snapshots
-      WHERE sku_id = a.sku_id AND warehouse_code = a.warehouse_code
+      WHERE sku_id = a.sku_id
+        AND warehouse_code = a.warehouse_code
       ORDER BY computed_at DESC
       LIMIT 1
-    ) h ON true
-    LEFT JOIN lots l ON l.sku_id = a.sku_id AND l.warehouse_code = a.warehouse_code
+    ) h_wh ON a.warehouse_code IS NOT NULL
+    LEFT JOIN region_health h_rc
+      ON a.warehouse_code IS NULL
+      AND a.fulfillment_region IS NOT NULL
+      AND h_rc.sku_id = a.sku_id
+      AND h_rc.fulfillment_region = a.fulfillment_region
+    LEFT JOIN sku_health h_sku
+      ON a.warehouse_code IS NULL
+      AND a.fulfillment_region IS NULL
+      AND h_sku.sku_id = a.sku_id
+    LEFT JOIN lots l_wh
+      ON a.warehouse_code IS NOT NULL
+      AND l_wh.sku_id = a.sku_id
+      AND l_wh.warehouse_code = a.warehouse_code
+    LEFT JOIN lots_by_sku l_sku
+      ON a.warehouse_code IS NULL
+      AND l_sku.sku_id = a.sku_id
     LEFT JOIN unallocated u ON u.sku_id = a.sku_id
     LEFT JOIN published_profile fc ON fc.sku_id = a.sku_id
     WHERE a.is_resolved = false
     ${productScopeOnSkuAlias(productScope, 's')}
   `);
 
-  const shippingLead = await loadWarehouseShippingLeadMap();
-  return classifyAlertRows(Array.from(queryResult as unknown as RawRow[]), today, shippingLead);
+  const [shippingLead, resolvers] = await Promise.all([
+    loadWarehouseShippingLeadMap(),
+    loadPlanningRuleResolvers(),
+  ]);
+  return classifyAlertRows(
+    Array.from(queryResult as unknown as RawRow[]),
+    today,
+    shippingLead,
+    (row) =>
+      alertDecisionPolicy(resolvers, {
+        projectGroup: row.projectGroup,
+        warehouse: row.warehouseCode,
+      }),
+  );
 }
-
 /** 与规划驾驶舱可规划 SKU 同口径：近 30 天周转或近 90 天有销，且非疑似停售。 */
 const ELIGIBLE_TURNOVER_LOOKBACK_DAYS = 30;
 const ELIGIBLE_SALES_LOOKBACK_DAYS = 90;
@@ -384,6 +499,7 @@ function seedClassifiedAlert(seed: EligibleSkuSeed): ClassifiedAlert {
     daysToStockout: null,
     coverageDays: null,
     bandDays: null,
+    onHandAlreadyOut: false,
   };
 }
 
@@ -485,6 +601,21 @@ export async function getInventoryRiskCounts(productScope: ProductScope): Promis
   return countSkuNetworkRisk(await loadSkuNetworkClassified(productScope));
 }
 
+/** 库存风险计数。mode=all 走全量缓存；restricted 在全网分档结果上按类目权限过滤。 */
+export async function getInventoryRiskCountsForScope(
+  productScope: ProductScope,
+  scope: ProjectGroupScope,
+): Promise<InventoryRiskCounts> {
+  if (scope.mode === 'all') return getInventoryRiskCounts(productScope);
+  const { countSkuNetworkRisk } = await import('./alert-sku-network-classify.js');
+  if (scope.categoryKeys.length === 0) return countSkuNetworkRisk([]);
+  const listed = await filterRowsByProjectGroupScope(
+    await listSkuNetworkAlerts({ productScope, action: 'all' }),
+    scope,
+  );
+  return countSkuNetworkRisk(listed);
+}
+
 const LEVEL_RANK: Record<string, number> = { l3: 0, l2: 1, l1: 2 };
 
 export async function listClassifiedAlerts(input: {
@@ -524,7 +655,8 @@ export async function listClassifiedAlerts(input: {
           row.skuCode.toLowerCase().includes(needle) || row.skuName.toLowerCase().includes(needle),
       )
     : rows;
-  return matched.sort((a, b) => {
+  // 同一 SKU×区域×渠道（或遗留仓）下多条 alert_type/horizon 只留一条决策行
+  return dedupeClassifiedAlertsByDecisionUnit(matched).sort((a, b) => {
     const levelDelta = (LEVEL_RANK[a.level ?? ''] ?? 3) - (LEVEL_RANK[b.level ?? ''] ?? 3);
     if (levelDelta !== 0) return levelDelta;
     return (a.bandDays ?? 9999) - (b.bandDays ?? 9999);

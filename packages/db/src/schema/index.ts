@@ -1,4 +1,5 @@
 export * from './auth';
+export * from './project-groups';
 export * from './warehouses';
 export * from './products';
 export * from './inventory';
@@ -8,10 +9,8 @@ export * from './sales-forecast';
 export * from './demand-plan';
 export * from './sales-analytics';
 export * from './inventory-sales-analytics';
-export * from './product-costing';
 export * from './procurement';
 export * from './procurement-lists';
-export * from './product-costing';
 export * from './pmc';
 export * from './ai';
 export * from './logistics';

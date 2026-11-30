@@ -9,7 +9,8 @@ import {
   warehouses,
 } from '@scm/db';
 import type { ProjectGroupScope } from './data-scope.js';
-import { skuProjectGroupCondition } from './data-scope.js';
+import { resolveLogicalProjectGroupCategoryFilter, resolveScopedProjectGroups, skuProjectGroupCondition } from './data-scope.js';
+import { buildEffectiveForecastExportCsv } from './effective-forecast-list.js';
 import { buildCsv } from './csv-export.js';
 import {
   buildForecastHorizonExportCsv,
@@ -34,7 +35,7 @@ import {
 } from './demand-plan-enrich.js';
 import { loadPublishedForecastSkuMetaBySkuIds } from './forecast-published-resolve.js';
 import { productScopeSql, type ProductScope } from './planning-accessory-filter.js';
-import { categoriesMatchFilterCondition, resolveCategoryFilters } from './sku-category.js';
+import { resolveProjectGroupFilters } from './sku-category.js';
 import { parseForecastSkuQuery } from './forecast-sku-query.js';
 import { buildInventoryQueryExportRows } from './inventory-query-service.js';
 import { buildProcurementOpsExportRows } from './procurement-ops-service.js';
@@ -42,7 +43,10 @@ import { buildInventoryOverviewExportItems } from './inventory-overview-service.
 import { getViewColumnIds, resolveOverviewColumnIds } from './inventory-overview-views.js';
 import { getOverviewCellValue } from './inventory-overview-cell-value.js';
 import { INVENTORY_OVERVIEW_COLUMN_BY_ID } from './inventory-turnover-snapshot.js';
-import { buildSupplyLotSummaryExportCsv } from './inventory-supply-lot-summary.js';
+import {
+  buildSupplyLotSummaryExportCsv,
+  parseSupplyLotSummaryGroupBy,
+} from './inventory-supply-lot-summary.js';
 import { buildSupplyLotsExportCsv } from './inventory-supply-lot-sync.js';
 import {
   buildInventoryDataIssueExportCsv,
@@ -52,7 +56,16 @@ import { getLatestInProductionQty } from './inventory-snapshot.js';
 import { resolveInventoryPosition } from './inventory-position.js';
 import { normalizeReplenishLight } from './replenish-light.js';
 import type { DownloadJobRow } from './download-jobs.js';
-import { listInventorySalesCubeRows } from './inventory-sales-cube.js';
+import {
+  listInventorySalesCubeRows,
+  type InventorySalesCubeQueryFilters,
+} from './inventory-sales-cube.js';
+import { cubeWarehouseLabel } from './warehouse-zone.js';
+import {
+  buildProductMasterSkuExportCsv,
+  listProductMasterSkuExportRows,
+  type ProductMasterSkuExportFilters,
+} from './product-master-sku-export.js';
 
 export type DownloadExportResult = {
   content: string | Buffer;
@@ -68,12 +81,31 @@ type Exporter = (
 
 const CSV_TYPE = 'text/csv; charset=utf-8';
 
+function asStringList(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((g): g is string => typeof g === 'string' && !!g.trim()).map((g) => g.trim())
+    : [];
+}
+
 function asScope(raw: unknown): ProjectGroupScope {
+  return asFullProjectGroupScope(raw);
+}
+
+/** 还原下载任务里序列化的项目组范围（含 categoryKeys） */
+function asFullProjectGroupScope(raw: unknown): ProjectGroupScope {
   if (raw && typeof raw === 'object' && (raw as { mode?: string }).mode === 'restricted') {
-    const groups = Array.isArray((raw as { groups?: unknown }).groups)
-      ? ((raw as { groups: unknown[] }).groups.filter((g) => typeof g === 'string') as string[])
-      : [];
-    return { mode: 'restricted', groups };
+    const obj = raw as Record<string, unknown>;
+    const groups = asStringList(obj.groups);
+    const categoryKeys = asStringList(obj.categoryKeys);
+    const projectGroupKeys = asStringList(obj.projectGroupKeys);
+    const sourceKeys = asStringList(obj.sourceKeys);
+    return {
+      mode: 'restricted',
+      groups,
+      categoryKeys,
+      projectGroupKeys: projectGroupKeys.length ? projectGroupKeys : groups,
+      sourceKeys: sourceKeys.length ? sourceKeys : categoryKeys,
+    };
   }
   return { mode: 'all' };
 }
@@ -92,7 +124,7 @@ async function listDemandPlanWeeklySkuRefs(input: {
   versionId: string;
   skuCode?: string;
   skuScopeCond?: SQL;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: ProductScope;
 }): Promise<DemandPlanSkuRef[]> {
   const filters: SQL[] = [
@@ -103,14 +135,9 @@ async function listDemandPlanWeeklySkuRefs(input: {
   const skuQuery = parseForecastSkuQuery(input.skuCode);
   if (skuQuery.kind === 'fuzzy') filters.push(ilike(skus.code, `%${skuQuery.token}%`));
   else if (skuQuery.kind === 'exact') filters.push(inArray(sql`upper(${skus.code})`, skuQuery.codes));
-  const categoryFilters = resolveCategoryFilters({ categories: input.categories });
-  if (categoryFilters.length) {
-    const categoryCond = categoriesMatchFilterCondition(
-      sql<string | null>`null`,
-      skus.category,
-      categoryFilters,
-    );
-    if (categoryCond) filters.push(categoryCond);
+  const projectGroupFilters = resolveProjectGroupFilters({ projectGroups: input.projectGroups });
+  if (projectGroupFilters.length) {
+    filters.push(inArray(skus.projectGroup, projectGroupFilters));
   }
   return db
     .select({
@@ -160,7 +187,64 @@ async function loadDemandPlanStoredRowMetaForSkus(versionId: string, skuIds: str
   return demandPlanStoredRowMetaBySku(rows);
 }
 
+/** 存销分析导出与列表共用同一套筛选，含账号项目组数据范围。 */
+export function buildInventorySalesAnalyticsExportFilters(
+  params: Record<string, unknown>,
+): InventorySalesCubeQueryFilters {
+  const asList = (v: unknown): string[] | undefined => {
+    if (Array.isArray(v)) {
+      const next = v.map((item) => String(item).trim()).filter(Boolean);
+      return next.length ? next : undefined;
+    }
+    const single = str(v);
+    if (!single) return undefined;
+    const next = single
+      .split(/[,，;；]/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return next.length ? next : undefined;
+  };
+  return {
+    q: str(params.q),
+    warehouseCodes: asList(params.warehouseCodes) ?? asList(params.warehouseCode),
+    projectGroups: asList(params.projectGroups) ?? asList(params.projectGroup),
+    lifecycles: asList(params.lifecycles) ?? asList(params.lifecycle),
+    primaryRisk: str(params.primaryRisk),
+    productScope: str(params.productScope),
+    salesCountry: str(params.salesCountry),
+    fulfillmentRegion: str(params.fulfillmentRegion),
+    coverBand: str(params.coverBand),
+    includeIdle: params.includeIdle === true || params.includeIdle === '1' || params.includeIdle === 'true',
+    projectGroupScope: asScope(params.projectGroupScope),
+  };
+}
+
 const exporters: Record<string, Exporter> = {
+  async effective_forecast(params) {
+    const grain = str(params.grain) === 'leaf' ? 'leaf' : 'network';
+    const scope = asFullProjectGroupScope(params.projectGroupScope);
+    const scoped = resolveScopedProjectGroups({
+      scope,
+      projectGroups: strList(params.projectGroups),
+    });
+    const built = await buildEffectiveForecastExportCsv({
+      grain,
+      q: str(params.q),
+      versionNo: str(params.versionNo),
+      region: str(params.region),
+      platform: str(params.platform),
+      productScope: str(params.productScope) === 'accessory' ? 'accessory' : 'goods',
+      scopeCondition: scoped.empty ? sql`false` : scoped.condition,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      content: built.csv,
+      contentType: CSV_TYPE,
+      fileName: `effective-forecast-${grain}-${stamp}.csv`,
+      rowCount: built.rowCount,
+    };
+  },
+
   async sales_forecast_horizon(params) {
     const mode = (str(params.mode) as ForecastHorizonExportMode) || 'wide';
     const versionId = str(params.versionId);
@@ -179,7 +263,7 @@ const exporters: Record<string, Exporter> = {
           salesRegions: strList(params.salesRegions),
           splitByRegion: params.splitByRegion === true,
           skuCode: str(params.skuCode),
-          categories: strList(params.categories),
+          projectGroups: strList(params.projectGroups),
           profileSegment: str(params.profileSegment),
           pendingCalibration: params.pendingCalibration === true || undefined,
           monthCount: typeof params.monthCount === 'number' ? params.monthCount : undefined,
@@ -263,7 +347,7 @@ const exporters: Record<string, Exporter> = {
       channelView: str(params.channelView),
       platforms: strList(params.platforms),
       profileSegment: str(params.profileSegment),
-      categories: strList(params.categories),
+      projectGroups: strList(params.projectGroups),
       productScope: (str(params.productScope) as ProductScope) || 'goods',
       skuScopeCond,
       periods,
@@ -302,7 +386,7 @@ const exporters: Record<string, Exporter> = {
       versionId,
       skuCode: str(params.skuCode),
       skuScopeCond,
-      categories: strList(params.categories),
+      projectGroups: strList(params.projectGroups),
       productScope: (str(params.productScope) as ProductScope) || 'goods',
     });
     const skuIdsAll = allSkus.map((row) => row.skuId);
@@ -351,16 +435,24 @@ const exporters: Record<string, Exporter> = {
 
   async inventory_query(params) {
     const projectGroupScope = asScope(params.projectGroupScope);
-    const exported = await buildInventoryQueryExportRows({
-      q: str(params.q),
-      category: str(params.category),
-      salesCountry: str(params.salesCountry),
-      lifecycle: str(params.lifecycle),
-      snapshotDate: str(params.snapshotDate),
-      productScope: (str(params.productScope) as 'goods' | 'accessory') || 'goods',
-      columns: strList(params.columns),
-      projectGroupScope,
+    const logicalCodes = strList(params.projectGroups);
+    const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+      scope: projectGroupScope,
+      logicalCodes,
     });
+    const exported = empty
+      ? { headers: [] as string[], rows: [] as string[][], selectedSnapshotDate: null, syncedAt: null }
+      : await buildInventoryQueryExportRows({
+          q: str(params.q),
+          category: str(params.category),
+          salesCountry: str(params.salesCountry),
+          lifecycle: str(params.lifecycle),
+          snapshotDate: str(params.snapshotDate),
+          productScope: (str(params.productScope) as 'goods' | 'accessory') || 'goods',
+          columns: strList(params.columns),
+          projectGroupScope,
+          categoryKeys: categoryKeys.length ? categoryKeys : undefined,
+        });
     const csv = buildCsv(exported.headers, exported.rows);
     const date = exported.selectedSnapshotDate ?? new Date().toISOString().slice(0, 10);
     const scope = (str(params.productScope) as string) || 'goods';
@@ -374,15 +466,24 @@ const exporters: Record<string, Exporter> = {
 
   async inventory_procurement_ops(params) {
     const projectGroupScope = asScope(params.projectGroupScope);
-    const exported = await buildProcurementOpsExportRows({
-      q: str(params.q),
-      category: str(params.category),
-      salesCountry: str(params.salesCountry),
-      lifecycle: str(params.lifecycle),
-      snapshotDate: str(params.snapshotDate),
-      productScope: (str(params.productScope) as 'goods' | 'accessory') || 'goods',
-      projectGroupScope,
+    const logicalCodes = strList(params.projectGroups);
+    const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+      scope: projectGroupScope,
+      logicalCodes,
     });
+    const exported = empty
+      ? { headers: [] as string[], rows: [] as string[][], selectedSnapshotDate: null, syncedAt: null }
+      : await buildProcurementOpsExportRows({
+          q: str(params.q),
+          category: str(params.category),
+          salesCountry: str(params.salesCountry),
+          lifecycle: str(params.lifecycle),
+          snapshotDate: str(params.snapshotDate),
+          productScope: (str(params.productScope) as 'goods' | 'accessory') || 'goods',
+          columns: strList(params.columns),
+          projectGroupScope,
+          categoryKeys: categoryKeys.length ? categoryKeys : undefined,
+        });
     const csv = buildCsv(exported.headers, exported.rows);
     const date = exported.selectedSnapshotDate ?? new Date().toISOString().slice(0, 10);
     const scope = (str(params.productScope) as string) || 'goods';
@@ -398,18 +499,27 @@ const exporters: Record<string, Exporter> = {
     const projectGroupScope = asScope(params.projectGroupScope);
     const full = params.full === true;
     const filters = (params.filters as Record<string, unknown>) ?? {};
+    const logicalCodes = strList(filters.projectGroups);
+    const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
+      scope: projectGroupScope,
+      logicalCodes,
+    });
     const columnIds = full
       ? getViewColumnIds('feishu_full')
       : resolveOverviewColumnIds({
           view: str(filters.view),
           columns: strList(filters.columns),
         }) ?? getViewColumnIds('replenish');
-    const items = await buildInventoryOverviewExportItems(
-      { ...(filters as object), projectGroupScope } as Parameters<
-        typeof buildInventoryOverviewExportItems
-      >[0],
-      { fullColumns: full },
-    );
+    const items = empty
+      ? []
+      : await buildInventoryOverviewExportItems(
+          {
+            ...(filters as object),
+            categoryKeys: categoryKeys.length ? categoryKeys : undefined,
+            projectGroupScope,
+          } as Parameters<typeof buildInventoryOverviewExportItems>[0],
+          { fullColumns: full },
+        );
     const headers = columnIds.map((id) => INVENTORY_OVERVIEW_COLUMN_BY_ID.get(id)?.label ?? id);
     const rows = items.map((item) => columnIds.map((colId) => getOverviewCellValue(item, colId)));
     const csv = buildCsv(headers, rows);
@@ -514,10 +624,21 @@ const exporters: Record<string, Exporter> = {
   },
 
   async inventory_pools_summary(params) {
+    if (params.empty === true) {
+      const headers = ['SKU', 'SKU名称'] as const;
+      return {
+        content: buildCsv([...headers], []),
+        contentType: CSV_TYPE,
+        fileName: `inventory-pools-summary-${new Date().toISOString().slice(0, 10)}-goods.csv`,
+        rowCount: 0,
+      };
+    }
     const filters = (params.filters as Record<string, unknown>) ?? {};
-    const csv = await buildSupplyLotSummaryExportCsv(filters as Parameters<
-      typeof buildSupplyLotSummaryExportCsv
-    >[0]);
+    const groupBy = parseSupplyLotSummaryGroupBy(str(params.groupBy));
+    const csv = await buildSupplyLotSummaryExportCsv(
+      filters as Parameters<typeof buildSupplyLotSummaryExportCsv>[0],
+      groupBy,
+    );
     const scope = str(filters.productScope) || 'goods';
     return {
       content: csv,
@@ -527,6 +648,15 @@ const exporters: Record<string, Exporter> = {
   },
 
   async inventory_pools(params) {
+    if (params.empty === true) {
+      const headers = ['SKU', 'SKU名称'] as const;
+      return {
+        content: buildCsv([...headers], []),
+        contentType: CSV_TYPE,
+        fileName: `inventory-pools-batches-all-${new Date().toISOString().slice(0, 10)}-goods.csv`,
+        rowCount: 0,
+      };
+    }
     const filters = (params.filters as Record<string, unknown>) ?? {};
     const csv = await buildSupplyLotsExportCsv(
       filters as Parameters<typeof buildSupplyLotsExportCsv>[0],
@@ -558,33 +688,25 @@ const exporters: Record<string, Exporter> = {
     };
   },
 
+  async product_master_sku(params) {
+    const filters = ((params.filters as ProductMasterSkuExportFilters) ?? {}) as ProductMasterSkuExportFilters;
+    const rows = await listProductMasterSkuExportRows({
+      filters,
+      projectGroupScope: asFullProjectGroupScope(params.projectGroupScope),
+    });
+    const { csv, bodyRows } = buildProductMasterSkuExportCsv(rows);
+    return {
+      content: csv,
+      contentType: CSV_TYPE,
+      fileName: `product-master-sku-${new Date().toISOString().slice(0, 10)}.csv`,
+      rowCount: bodyRows.length,
+    };
+  },
+
   async inventory_sales_analytics(params) {
     // 分页拉取全部行（pageSize 5000），避免 total > 首页条数时静默截断。
     const EXPORT_PAGE_SIZE = 5000;
-    const asList = (v: unknown): string[] | undefined => {
-      if (Array.isArray(v)) {
-        const next = v.map((item) => String(item).trim()).filter(Boolean);
-        return next.length ? next : undefined;
-      }
-      const single = str(v);
-      if (!single) return undefined;
-      const next = single
-        .split(/[,，;；]/)
-        .map((part) => part.trim())
-        .filter(Boolean);
-      return next.length ? next : undefined;
-    };
-    const baseFilters = {
-      q: str(params.q),
-      warehouseCodes: asList(params.warehouseCodes) ?? asList(params.warehouseCode),
-      categories: asList(params.categories) ?? asList(params.category),
-      lifecycles: asList(params.lifecycles) ?? asList(params.lifecycle),
-      primaryRisk: str(params.primaryRisk),
-      productScope: str(params.productScope),
-      salesCountry: str(params.salesCountry),
-      coverBand: str(params.coverBand),
-      includeIdle: params.includeIdle === true || params.includeIdle === '1' || params.includeIdle === 'true',
-    };
+    const baseFilters = buildInventorySalesAnalyticsExportFilters(params);
     const allItems: Awaited<ReturnType<typeof listInventorySalesCubeRows>>['items'][number][] = [];
     let page = 1;
     let total = 0;
@@ -618,7 +740,7 @@ const exporters: Record<string, Exporter> = {
       n == null || Number.isNaN(n) ? '—' : `${(n * 100).toFixed(1)}%`;
     const headers = [
       'SKU',
-      '仓',
+      '仓区',
       '有效供给',
       '国内未发',
       '7d',
@@ -633,7 +755,7 @@ const exporters: Record<string, Exporter> = {
       headers,
       allItems.map((r) => [
         r.skuCode,
-        r.warehouseCode,
+        cubeWarehouseLabel(r.warehouseCode),
         fmtInt(r.effectiveQty),
         fmtInt(r.qtyDomesticUnshipped ?? 0),
         fmtInt(r.sales7d),

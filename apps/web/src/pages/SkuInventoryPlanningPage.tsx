@@ -3,8 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { PageHeader } from '@/components/PageHeader';
 import { InventoryHealthBadge } from '@/components/InventoryHealthBadge';
+import { SupplyPoolSections } from '@/components/inventory-pool-lot-tables';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { api, type ShipmentStatus, type SkuPlanningView } from '@/lib/api';
+import { api, type SkuPlanningView } from '@/lib/api';
 import {
   formatDemandGateFlags,
   formatHealthStatusLabel,
@@ -13,6 +14,7 @@ import {
   PLANNING_TERM_LEGEND,
 } from '@/lib/inventory-planning-glossary';
 import { POOL_DISPLAY_LABEL } from '@/lib/inventory-pool-labels';
+import { groupLotsByPool } from '@/lib/inventory-pools-sku-drawer';
 
 type PlanningView = SkuPlanningView & {
   stockoutAdjusted?: boolean;
@@ -44,21 +46,6 @@ const LEAD_TIME_ROWS = [
   ['inboundDays', '入仓'],
 ] as const;
 
-const POOL_LABEL = POOL_DISPLAY_LABEL;
-
-const SHIPMENT_STATUS_LABEL: Record<ShipmentStatus, string> = {
-  booked: '已订舱',
-  loaded: '已装柜',
-  departed: '已离港',
-  arrived_port: '已到港',
-  customs: '清关中',
-  received_wh: '仓库签收',
-  available: '已可售',
-  cancelled: '已取消',
-};
-
-const CLOSED_PURCHASE_STATUSES = new Set(['received', 'cancelled']);
-
 const FIELD_TIPS = PLANNING_FIELD_TIPS;
 
 function FieldTip({ label, tip }: { label: string; tip: string }) {
@@ -69,27 +56,30 @@ function FieldTip({ label, tip }: { label: string; tip: string }) {
   );
 }
 
-function MetricCard({
+function DecisionMetric({
   label,
   value,
-  hint,
   tip,
+  emphasize,
 }: {
   label: string;
   value: string | number;
-  hint?: string;
   tip: string;
+  emphasize?: boolean;
 }) {
   return (
-    <Card>
-      <CardContent className="pt-6">
-        <p className="text-sm text-text-sub">
-          <FieldTip label={label} tip={tip} />
-        </p>
-        <p className="mt-2 font-mono text-2xl font-semibold text-text-main">{value}</p>
-        {hint && <p className="mt-1 text-xs text-text-hint">{hint}</p>}
-      </CardContent>
-    </Card>
+    <div className="min-w-[5.5rem]">
+      <p className="text-xs text-text-sub">
+        <FieldTip label={label} tip={tip} />
+      </p>
+      <p
+        className={`mt-0.5 font-mono text-sm font-semibold ${
+          emphasize ? 'text-primary' : 'text-text-main'
+        }`}
+      >
+        {value}
+      </p>
+    </div>
   );
 }
 
@@ -107,37 +97,45 @@ function timelinePoWarning(timeline: NonNullable<SkuPlanningView['timeline']>): 
   return null;
 }
 
-function ScopeToggle({
-  scope,
-  onChange,
+function decisionConclusion(item: PlanningView): string {
+  if (item.needsManualConfirm) return '需人工确认';
+  if (item.suggestedQty > 0) return '建议补货';
+  return '暂不补货';
+}
+
+function formatAvg(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return value.toFixed(2);
+}
+
+function DemandMiniChart({
+  recent,
+  planning,
 }: {
-  scope: 'network' | 'warehouse';
-  onChange: (next: 'network' | 'warehouse') => void;
+  recent: Array<{ date: string; qty: number }>;
+  planning: Array<{ date: string; qty: number }>;
 }) {
+  const recentSlice = recent.slice(-14);
+  const planSlice = planning.slice(0, Math.min(7, planning.length));
+  const maxQty = Math.max(1, ...recentSlice.map((r) => r.qty), ...planSlice.map((p) => p.qty));
   return (
-    <div className="inline-flex rounded-md border border-border bg-white p-0.5 text-sm">
-      <button
-        type="button"
-        className={`rounded px-3 py-1.5 ${
-          scope === 'network'
-            ? 'bg-primary text-white'
-            : 'text-text-sub hover:bg-muted hover:text-text-main'
-        }`}
-        onClick={() => onChange('network')}
-      >
-        网络供应
-      </button>
-      <button
-        type="button"
-        className={`rounded px-3 py-1.5 ${
-          scope === 'warehouse'
-            ? 'bg-primary text-white'
-            : 'text-text-sub hover:bg-muted hover:text-text-main'
-        }`}
-        onClick={() => onChange('warehouse')}
-      >
-        分仓规划
-      </button>
+    <div className="flex h-14 items-end gap-0.5 rounded-md border border-dashed border-orange-200 bg-gradient-to-b from-orange-50 to-white px-1.5 py-1">
+      {recentSlice.map((row) => (
+        <div
+          key={`s-${row.date}`}
+          title={`${row.date} 实销 ${row.qty}`}
+          className="flex-1 rounded-sm bg-orange-300/80"
+          style={{ height: `${Math.max(8, (row.qty / maxQty) * 100)}%` }}
+        />
+      ))}
+      {planSlice.map((row) => (
+        <div
+          key={`p-${row.date}`}
+          title={`${row.date} 规划 ${row.qty}`}
+          className="flex-1 rounded-sm bg-primary/50"
+          style={{ height: `${Math.max(8, (row.qty / maxQty) * 100)}%` }}
+        />
+      ))}
     </div>
   );
 }
@@ -147,7 +145,6 @@ function TimelineTable({ item }: { item: PlanningView }) {
   if (!item.timeline?.points?.length) {
     return (
       <>
-        <div className="relative h-2 rounded-full bg-gradient-to-r from-primary via-amber-300 to-emerald-400" />
         <div className="grid gap-3 text-sm md:grid-cols-4">
           <div>
             <p className="text-text-sub">当前有效供给</p>
@@ -199,103 +196,79 @@ function TimelineTable({ item }: { item: PlanningView }) {
             <th className="py-2 pr-2">
               <FieldTip label="管道" tip={FIELD_TIPS.plannedInbound} />
             </th>
+            <th className="py-2 pr-2">本节点供给事件</th>
           </tr>
         </thead>
         <tbody>
-          {item.timeline.points.map((point) => (
-            <tr
-              key={point.horizonDays}
-              className={
-                point.confirmedEnding <= 0 ? 'bg-red-50' : 'border-b border-border/50'
-              }
-            >
-              <td className="py-2 pr-2 font-mono">
-                {point.horizonDays === 0 ? '今天' : `${point.horizonDays}天`}
-              </td>
-              <td className="py-2 pr-2 font-mono">{point.asOf}</td>
-              <td
-                className={`py-2 pr-2 font-mono font-semibold ${
-                  point.confirmedEnding <= 0 ? 'text-red-600' : 'text-text-main'
-                }`}
+          {item.timeline.points.map((point) => {
+            const nodeEvents = (point.supplyEvents ?? []).filter(
+              (event) => event.availableAt === point.asOf,
+            );
+            return (
+              <tr
+                key={point.horizonDays}
+                className={
+                  point.confirmedEnding <= 0 ? 'bg-red-50' : 'border-b border-border/50'
+                }
               >
-                {Math.round(point.confirmedEnding)}
-              </td>
-              <td className="py-2 pr-2 font-mono">
-                {Math.round(point.expectedEnding)}
-              </td>
-              <td className="py-2 pr-2 font-mono">
-                {Math.round(point.cumulativeDemand)}
-              </td>
-              <td className="py-2 pr-2 font-mono text-xs text-text-sub">
-                {point.plannedInbound > 0 ? `管道 +${point.plannedInbound}` : '—'}
-              </td>
-            </tr>
-          ))}
+                <td className="py-2 pr-2 font-mono">
+                  {point.horizonDays === 0 ? '今天' : `${point.horizonDays}天`}
+                </td>
+                <td className="py-2 pr-2 font-mono">{point.asOf}</td>
+                <td
+                  className={`py-2 pr-2 font-mono font-semibold ${
+                    point.confirmedEnding <= 0 ? 'text-red-600' : 'text-text-main'
+                  }`}
+                >
+                  {Math.round(point.confirmedEnding)}
+                </td>
+                <td className="py-2 pr-2 font-mono">{Math.round(point.expectedEnding)}</td>
+                <td className="py-2 pr-2 font-mono">{Math.round(point.cumulativeDemand)}</td>
+                <td className="py-2 pr-2 font-mono text-xs text-text-sub">
+                  {point.plannedInbound > 0 ? `管道 +${point.plannedInbound}` : '—'}
+                </td>
+                <td className="py-2 pr-2 text-xs">
+                  {nodeEvents.length === 0 ? (
+                    <span className="text-text-hint">—</span>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      {nodeEvents.map((event) => (
+                        <span
+                          key={`${event.pool}-${event.qty}-${event.availableAt}-${event.supplyClass}`}
+                          className="rounded bg-orange-50 px-1.5 py-0.5 text-orange-900"
+                        >
+                          {(POOL_DISPLAY_LABEL[event.pool as keyof typeof POOL_DISPLAY_LABEL] ??
+                            event.pool) + ` +${event.qty} · ${event.availableAt}`}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
-      <div className="grid gap-3 text-sm md:grid-cols-4">
-        <div>
-          <p className="text-text-sub">当前有效供给（快照）</p>
-          <p className="font-mono text-text-main">{item.position.effectiveQty}</p>
-        </div>
-        <div>
-          <p className="text-text-sub">预计断货日</p>
-          <p className="font-mono text-text-main">
-            {item.timeline.stockoutDateExpected ?? item.stockoutDateEstimate ?? '暂无'}
-          </p>
-        </div>
-        <div>
-          <p className="text-text-sub">最近预计可售日</p>
-          <p className="font-mono text-text-main">
-            {item.etaAvailableNearest ?? '暂无跟单补给'}
-          </p>
-        </div>
-        <div>
-          <p className="text-text-sub">再订货点</p>
-          <p className="font-mono text-text-main">{item.reorderPoint ?? '暂无'}</p>
-        </div>
+      <div className="mt-3 grid gap-2 text-xs text-text-hint sm:grid-cols-2">
+        <p>
+          破安全库存日：
+          <span className="font-mono text-text-main">
+            {item.timeline.safetyBreachDateConfirmed ?? '暂无'}
+          </span>
+        </p>
+        <p>
+          交期地平线预计余额：
+          <span className="font-mono text-text-main">{leadHorizonExpectedEnding(item)}</span>
+          <span className="ml-1">（交期 {item.leadTime.totalLeadDays} 天）</span>
+        </p>
       </div>
-      <p className="text-xs leading-relaxed text-text-hint">
+      <p className="mt-2 text-xs leading-relaxed text-text-hint">
         {item.scope === 'network'
-          ? '数据源：三池开放批次里已到可用日的「确定档」。未完工的在产逻辑仓只在开放批次展示，不进确定线。交期只用生产天数。'
-          : '数据源：该仓三池批次。确定线=海外可售+真实预计到仓日的在途；预计线=已达出货交期的未发；计划线（在产/估期）不填近窗、不挡建议量。'}
+          ? '数据源：三池开放批次里已到可用日的「确定档」。未完工的在产逻辑仓只在开放批次展示，不进确定线。'
+          : '数据源：该仓三池批次。确定线=海外库存+真实预计上架日的在途；预计线=已达出货交期的国内未发；计划线仅展示管道。'}
       </p>
     </>
   );
-}
-
-function DecisionMetric({
-  label,
-  value,
-  tip,
-}: {
-  label: string;
-  value: string | number;
-  tip: string;
-}) {
-  return (
-    <div className="min-w-[5.5rem]">
-      <p className="text-xs text-text-sub">
-        <FieldTip label={label} tip={tip} />
-      </p>
-      <p className="mt-0.5 font-mono text-sm font-semibold text-text-main">{value}</p>
-    </div>
-  );
-}
-
-/** Align with server resolvePlanningScope: no warehouse → network. */
-function resolveClientPlanningScope(
-  scopeParam: string | undefined,
-  warehouseParam: string | undefined,
-): 'network' | 'warehouse' {
-  if (
-    scopeParam === 'warehouse' &&
-    warehouseParam &&
-    warehouseParam !== 'ALL'
-  ) {
-    return 'warehouse';
-  }
-  return 'network';
 }
 
 function SectionLink({ to, label }: { to: string; label: string }) {
@@ -306,165 +279,55 @@ function SectionLink({ to, label }: { to: string; label: string }) {
   );
 }
 
-/** Network-wide supply-chain lists (always, including warehouse scope). */
 function SupplyChainReadonlySections({
   skuCode,
   skuId,
-  warehouseLabel,
 }: {
   skuCode: string;
   skuId: string;
-  warehouseLabel: (code: string) => string;
 }) {
   const pools = useQuery({
     queryKey: ['sku-cockpit-pools', skuId],
-    queryFn: () => api.getSupplyLots({ skuId, page: 1, pageSize: 20 }),
-    enabled: Boolean(skuId),
-  });
-  const purchases = useQuery({
-    queryKey: ['sku-cockpit-purchases', skuCode],
-    queryFn: () => api.getPurchaseTracking({ q: skuCode, page: 1, pageSize: 20 }),
-    enabled: Boolean(skuCode),
-  });
-  const shipments = useQuery({
-    queryKey: ['sku-cockpit-shipments', skuId],
-    queryFn: () => api.getShipments({ skuId, page: 1, pageSize: 20 }),
+    queryFn: () => api.getSupplyLots({ skuId, page: 1, pageSize: 100 }),
     enabled: Boolean(skuId),
   });
 
   const poolRows = pools.data?.items ?? [];
-  const purchaseRows = (purchases.data?.items ?? []).filter(
-    (row) => row.skuCode === skuCode && !CLOSED_PURCHASE_STATUSES.has(row.status),
-  );
-  const shipmentRows = shipments.data?.items ?? [];
-
+  const groupedLots = useMemo(() => groupLotsByPool(poolRows), [poolRows]);
   const q = encodeURIComponent(skuCode);
+  const timelineHref = `/inventory/planning/${skuId}?scope=network`;
 
   return (
-    <div className="space-y-4">
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle className="text-base">开放批次</CardTitle>
-          <SectionLink to={`/inventory/pools?q=${q}`} label="查看全部" />
-        </CardHeader>
-        <CardContent>
-          <p className="mb-3 text-xs leading-relaxed text-text-hint">
-            数据源：三池开放批次（跟单、发运、飞书库存周转残差）。可用日是预计海外可售日：在库用周转快照日，在途用发运/跟单预计可售日或飞书「最早在途上架时间」，未发用飞书「采购单最早上架时间」。生产未完成的日期不进入上方时间轴。
-          </p>
-          {pools.isLoading ? (
-            <p className="text-sm text-text-sub">加载开放批次…</p>
-          ) : pools.isError ? (
-            <p className="text-sm text-red-600">开放批次加载失败</p>
-          ) : poolRows.length === 0 ? (
-            <p className="text-sm text-text-sub">暂无开放批次</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-1.5 pr-2">池</th>
-                  <th className="py-1.5 pr-2">仓</th>
-                  <th className="py-1.5 pr-2">数量</th>
-                  <th className="py-1.5 pr-2">
-                    <FieldTip label="可用日" tip={FIELD_TIPS.availableAt} />
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {poolRows.map((row) => (
-                  <tr key={row.id} className="border-b border-border/50">
-                    <td className="py-1.5 pr-2">{POOL_LABEL[row.pool] ?? row.pool}</td>
-                    <td className="py-1.5 pr-2 font-mono text-xs">
-                      {warehouseLabel(row.warehouseCode)}
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono">{row.qty}</td>
-                    <td className="py-1.5 pr-2 font-mono">
-                      {row.dateUnknown || !row.availableAt ? '—' : row.availableAt}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle className="text-base">未结跟单</CardTitle>
-          <SectionLink to={`/pmc/tracking?q=${q}`} label="查看全部" />
-        </CardHeader>
-        <CardContent>
-          {purchases.isLoading ? (
-            <p className="text-sm text-text-sub">加载采购跟单…</p>
-          ) : purchases.isError ? (
-            <p className="text-sm text-red-600">采购跟单加载失败</p>
-          ) : purchaseRows.length === 0 ? (
-            <p className="text-sm text-text-sub">暂无未结跟单</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-1.5 pr-2">单号</th>
-                  <th className="py-1.5 pr-2">数量</th>
-                  <th className="py-1.5 pr-2">预计可售日</th>
-                  </tr>
-              </thead>
-              <tbody>
-                {purchaseRows.map((row) => (
-                  <tr key={row.id} className="border-b border-border/50">
-                    <td className="py-1.5 pr-2 font-mono">{row.draftNo}</td>
-                    <td className="py-1.5 pr-2 font-mono">
-                      {row.remainingQty}/{row.qty}
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono">
-                      {row.etaAvailable ?? row.confirmedDeliveryDate ?? row.expectedDate ?? '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="shadow-card">
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
-          <CardTitle className="text-base">发运</CardTitle>
-          <SectionLink to={`/pmc/shipments?q=${q}`} label="查看全部" />
-        </CardHeader>
-        <CardContent>
-          {shipments.isLoading ? (
-            <p className="text-sm text-text-sub">加载发运…</p>
-          ) : shipments.isError ? (
-            <p className="text-sm text-red-600">发运加载失败</p>
-          ) : shipmentRows.length === 0 ? (
-            <p className="text-sm text-text-sub">暂无发运</p>
-          ) : (
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-1.5 pr-2">单号</th>
-                  <th className="py-1.5 pr-2">状态</th>
-                  <th className="py-1.5 pr-2">预计可售日</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shipmentRows.map((row) => (
-                  <tr key={row.id} className="border-b border-border/50">
-                    <td className="py-1.5 pr-2 font-mono">{row.shipmentNo}</td>
-                    <td className="py-1.5 pr-2">
-                      {SHIPMENT_STATUS_LABEL[row.status] ?? row.status}
-                    </td>
-                    <td className="py-1.5 pr-2 font-mono">{row.etaAvailable ?? '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+    <Card className="shadow-card">
+      <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <CardTitle className="text-base">供给批次明细（三池）</CardTitle>
+        <SectionLink to={`/inventory/overview?tab=detail&q=${q}`} label="查看全部" />
+      </CardHeader>
+      <CardContent>
+        <p className="mb-3 text-xs leading-relaxed text-text-hint">
+          本页只读系统内三池开放批次（已由现有同步写入）：海外←库存查询；在途←调拨明细（不含已上架）；国内未发←采购跟单（待入库/部分入库/生产中）。不直连飞书、不另拉 PMC 发运。
+        </p>
+        {pools.isLoading ? (
+          <p className="text-sm text-text-sub">加载开放批次…</p>
+        ) : pools.isError ? (
+          <p className="text-sm text-red-600">开放批次加载失败</p>
+        ) : (
+          <SupplyPoolSections grouped={groupedLots} timelineHref={timelineHref} />
+        )}
+      </CardContent>
+    </Card>
   );
+}
+
+/** Align with server resolvePlanningScope: no warehouse → network. */
+function resolveClientPlanningScope(
+  scopeParam: string | undefined,
+  warehouseParam: string | undefined,
+): 'network' | 'warehouse' {
+  if (scopeParam === 'warehouse' && warehouseParam && warehouseParam !== 'ALL') {
+    return 'warehouse';
+  }
+  return 'network';
 }
 
 export function SkuInventoryPlanningPage() {
@@ -485,29 +348,12 @@ export function SkuInventoryPlanningPage() {
       api.getSkuPlanning(skuId, {
         scope,
         warehouseCode:
-          scope === 'warehouse'
-            ? warehouseCode ?? warehouses.data?.[0]?.code
-            : undefined,
+          scope === 'warehouse' ? warehouseCode ?? warehouses.data?.[0]?.code : undefined,
       }),
-    enabled: Boolean(skuId) && (scope === 'network' || Boolean(warehouseCode || warehouses.data?.[0]?.code)),
+    enabled:
+      Boolean(skuId) &&
+      (scope === 'network' || Boolean(warehouseCode || warehouses.data?.[0]?.code)),
   });
-
-  const setScope = (next: 'network' | 'warehouse') => {
-    const nextParams = new URLSearchParams(searchParams);
-    if (next === 'network') {
-      nextParams.set('scope', 'network');
-      nextParams.delete('warehouse');
-    } else {
-      nextParams.set('scope', 'warehouse');
-      if (!nextParams.get('warehouse')) {
-        const fallback =
-          warehouses.data?.find((w) => w.code !== 'OVERSEAS' && w.code !== 'IN-PRODUCTION')
-            ?.code ?? warehouses.data?.[0]?.code;
-        if (fallback) nextParams.set('warehouse', fallback);
-      }
-    }
-    setSearchParams(nextParams);
-  };
 
   const warehouseNameByCode = useMemo(
     () => new Map((warehouses.data ?? []).map((w) => [w.code, w.name])),
@@ -541,6 +387,9 @@ export function SkuInventoryPlanningPage() {
     item.timeline?.stockoutDateExpected ??
     item.stockoutDateEstimate ??
     '暂无';
+  const reorderLabel = item.timeline?.reorderDate ?? item.suggestedDate ?? '暂无';
+  const conclusion = decisionConclusion(item);
+  const evidence = item.demandEvidence;
 
   return (
     <div className="space-y-6">
@@ -576,15 +425,25 @@ export function SkuInventoryPlanningPage() {
         </dl>
       </details>
 
-      {/* 决策条：Scope → 健康灯 → 关键指标 → 需求口径 */}
+      {/* ① 决策条 */}
       <Card className="shadow-card">
         <CardContent className="space-y-4 pt-6">
           <div className="flex flex-wrap items-center gap-3">
-            <ScopeToggle scope={isNetwork ? 'network' : 'warehouse'} onChange={setScope} />
-            {!isNetwork ? (
+            {isNetwork ? (
+              <span className="text-sm text-text-sub">网络规划（全网络需求）</span>
+            ) : (
               <>
+                <span className="rounded-md border border-border bg-muted/40 px-2 py-1 text-sm text-text-main">
+                  分仓时间轴 · {labelWarehouse(item.warehouseCode)}
+                </span>
+                <Link
+                  to={`/inventory/planning/${item.skuId}?scope=network`}
+                  className="text-sm text-primary hover:underline"
+                >
+                  返回网络规划
+                </Link>
                 <label className="text-sm text-text-sub" htmlFor="planning-warehouse">
-                  目标仓
+                  切换仓
                 </label>
                 <select
                   id="planning-warehouse"
@@ -611,8 +470,6 @@ export function SkuInventoryPlanningPage() {
                     ))}
                 </select>
               </>
-            ) : (
-              <span className="text-sm text-text-sub">全网络需求（汇总仓码 ALL）</span>
             )}
             <InventoryHealthBadge health={item.healthStatus} />
             {item.coverageHealthStatus && item.coverageHealthStatus !== item.healthStatus ? (
@@ -632,51 +489,38 @@ export function SkuInventoryPlanningPage() {
           </div>
 
           <div className="flex flex-wrap items-end gap-6 border-t border-border/60 pt-4">
-            <DecisionMetric label="有效供给" value={item.position.effectiveQty} tip={FIELD_TIPS.effectiveQty} />
-            <DecisionMetric label="覆盖天数" value={coverageLabel} tip={FIELD_TIPS.coverageDays} />
-            <DecisionMetric label="建议补货量" value={item.suggestedQty} tip={FIELD_TIPS.suggestedQty} />
+            <DecisionMetric
+              label="结论"
+              value={conclusion}
+              tip="展示层结论：需人工确认优先；否则建议量>0 为建议补货，否则暂不补货。健康灯单独展示。"
+              emphasize={conclusion === '建议补货' || conclusion === '需人工确认'}
+            />
+            <DecisionMetric
+              label="建议补货量"
+              value={item.suggestedQty}
+              tip={FIELD_TIPS.suggestedQty}
+              emphasize
+            />
+            <DecisionMetric label="最晚下单日" value={reorderLabel} tip={FIELD_TIPS.reorderDate} />
             <DecisionMetric label="断货日" value={stockoutLabel} tip={FIELD_TIPS.stockoutDate} />
-            <DecisionMetric label="日均需求" value={item.avgDaily.toFixed(2)} tip={FIELD_TIPS.avgDaily} />
+            <DecisionMetric label="覆盖天数" value={coverageLabel} tip={FIELD_TIPS.coverageDays} />
           </div>
           <p className="text-xs leading-relaxed text-text-hint">
-            有效供给来自飞书「库存周转」日快照；断货日、覆盖天数、建议量来自时间轴（三池里已入档的批次，不含未完工在产）。日均需求来自需求计划或已发布预测。带虚线的名称可悬停看算法。
+            有效供给 {item.position.effectiveQty}
+            {' · '}日均需求 {item.avgDaily.toFixed(2)}
+            {' · '}安全库存 {item.safetyStockDays} 天
+            {item.suggestedDate ? ` · 建议下单 ${item.suggestedDate}` : ''}
+            {item.suggestedQtyGross != null && item.suggestedQtyGross !== item.suggestedQty
+              ? ` · 毛缺口 ${item.suggestedQtyGross}`
+              : ''}
+            {item.confirmedCoverageDays != null
+              ? ` · 确定线 ${
+                  Number.isFinite(item.confirmedCoverageDays)
+                    ? `${Number(item.confirmedCoverageDays).toFixed(1)} 天`
+                    : '∞'
+                }`
+              : ''}
           </p>
-
-          <div className="flex flex-wrap items-center gap-3 text-sm text-text-sub">
-            <span>
-              需求口径：{item.demandSource === 'forecast' ? '已发布销售预测' : '历史销量回退'}
-              {item.planningDemandSource ? (
-                <span className="ml-2">
-                  时间轴需求：
-                  {item.planningDemandSource === 'demand_plan' ? '需求计划' : '销售预测'}
-                </span>
-              ) : null}
-              {showStockoutAdjustedNote && (
-                <span className="ml-2 text-text-hint">· 日需求已按有库存天数修正</span>
-              )}
-            </span>
-            {item.championStockoutDateConfirmed ? (
-              <span>对照用销售预测缺货日：{item.championStockoutDateConfirmed}</span>
-            ) : null}
-            {item.confirmedCoverageDays != null ? (
-              <span className="text-xs text-text-hint">
-                确定线{' '}
-                {Number.isFinite(item.confirmedCoverageDays)
-                  ? `${Number(item.confirmedCoverageDays).toFixed(1)} 天`
-                  : '∞'}
-                · 安全库存 {item.safetyStockDays} 天
-                {item.suggestedQtyGross != null && item.suggestedQtyGross !== item.suggestedQty
-                  ? ` · 毛缺口 ${item.suggestedQtyGross}`
-                  : ''}
-                {item.suggestedDate ? ` · 建议下单 ${item.suggestedDate}` : ''}
-              </span>
-            ) : (
-              <span className="text-xs text-text-hint">
-                安全库存 {item.safetyStockDays} 天
-                {item.suggestedDate ? ` · 建议下单 ${item.suggestedDate}` : ''}
-              </span>
-            )}
-          </div>
         </CardContent>
       </Card>
 
@@ -688,61 +532,144 @@ export function SkuInventoryPlanningPage() {
       {(item.unallocatedNetworkQty ?? 0) > 0 ? (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           出货前未定仓 {item.unallocatedNetworkQty} 件（在产 + 海外合计），发运单确定目的仓后计入各仓确定线。
-          <Link className="ml-2 underline" to={`/inventory/pools?tab=unallocated&skuId=${encodeURIComponent(item.skuId)}`}>
+          <Link
+            className="ml-2 underline"
+            to={`/inventory/overview?tab=unallocated&skuId=${encodeURIComponent(item.skuId)}`}
+          >
             去待分配
           </Link>
         </p>
       ) : null}
-      {!isNetwork && item.allocation?.method === 'sales_share' ? (
-        <p className="text-sm text-text-hint">
-          按近半年销售占比拆自海外合计；快照日 {item.allocation.snapshotDate ?? '未知'}。
-          {item.allocation.shareSumWarning
-            ? '占比合计未接近 100%，已按相对权重拆分。'
-            : null}
-        </p>
-      ) : null}
-      {!isNetwork && (item.allocation?.undatedTransitQty ?? 0) > 0 ? (
-        <p className="text-sm text-text-hint">
-          {item.allocation?.undatedTransitQty} 件在途无可用日，未计入时间轴。
-        </p>
-      ) : null}
 
-      {isNetwork && item.supplyPools ? (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            label="未发"
-            value={item.supplyPools.localQty}
-            hint="数据源：三池未发批次，含在产逻辑仓，不计入有效供给"
-            tip={FIELD_TIPS.localQty}
-          />
-          <MetricCard
-            label="在途"
-            value={item.supplyPools.inTransitQty}
-            hint="数据源：三池在途批次（各仓 + 未定仓）"
-            tip={FIELD_TIPS.inTransitQty}
-          />
-          <MetricCard
-            label="在库"
-            value={item.supplyPools.overseasQty}
-            hint="数据源：三池在库批次"
-            tip={FIELD_TIPS.overseasQty}
-          />
-          <MetricCard
-            label="无可用日"
-            value={item.supplyPools.dateUnknownQty}
-            hint="数据源：开放批次中没有可用日的数量，不进时间轴"
-            tip={FIELD_TIPS.dateUnknownQty}
-          />
-        </div>
-      ) : null}
+      {/* ② 双栏证据舱 */}
+      <div className="grid gap-4 xl:grid-cols-2">
+        <Card className="shadow-card">
+          <CardHeader>
+            <CardTitle className="text-base">需求证据</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap gap-4 text-sm">
+              <div>
+                <p className="text-xs text-text-sub">近 7 / 14 / 30 天日均</p>
+                <p className="font-mono font-semibold text-text-main">
+                  {formatAvg(evidence?.recentAvgDaily7)} / {formatAvg(evidence?.recentAvgDaily14)}{' '}
+                  / {formatAvg(evidence?.recentAvgDaily30)}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-text-sub">
+                  <FieldTip label="规划日均" tip={FIELD_TIPS.avgDaily} />
+                </p>
+                <p className="font-mono font-semibold text-primary">{item.avgDaily.toFixed(2)}</p>
+              </div>
+            </div>
+            {evidence?.recentDailySeries?.length ? (
+              <DemandMiniChart
+                recent={evidence.recentDailySeries}
+                planning={evidence.planningDemandSeries ?? []}
+              />
+            ) : (
+              <p className="text-xs text-text-hint">暂无近窗销量序列</p>
+            )}
+            <p className="text-xs text-text-hint">
+              需求口径：{item.demandSource === 'forecast' ? '已发布销售预测' : '历史销量回退'}
+              {item.planningDemandSource
+                ? ` · 时间轴需求：${
+                    item.planningDemandSource === 'demand_plan' ? '需求计划' : '销售预测'
+                  }`
+                : ''}
+              {showStockoutAdjustedNote ? ' · 日需求已按有库存天数修正' : ''}
+              {evidence?.recentWmape != null
+                ? ` · 近窗 WMAPE ${(evidence.recentWmape * 100).toFixed(1)}%`
+                : ''}
+            </p>
+            {item.demandUnconstrainedDaily != null ? (
+              <p className="text-xs text-text-hint">
+                还原近窗日均 {item.demandUnconstrainedDaily.toFixed(2)}
+                {item.demandStockoutDays != null
+                  ? ` · 疑似缺货约 ${item.demandStockoutDays} 天`
+                  : ''}
+                {item.demandCapped ? ' · 已打 1.5 倍封顶' : ''}
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
 
-      {item.demandUnconstrainedDaily != null ? (
-        <p className="text-sm text-text-hint">
-          还原近窗日均 {item.demandUnconstrainedDaily.toFixed(2)}
-          {item.demandStockoutDays != null ? ` · 疑似缺货约 ${item.demandStockoutDays} 天` : ''}
-          {item.demandCapped ? ' · 已打 1.5 倍封顶' : ''}
-        </p>
-      ) : null}
+        <Card className="shadow-card">
+          <CardHeader>
+            <CardTitle className="text-base">供给摘要</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {isNetwork && item.supplyPools ? (
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">
+                    <FieldTip label="海外库存" tip={FIELD_TIPS.overseasQty} />
+                  </p>
+                  <p className="font-mono font-semibold">{item.supplyPools.overseasQty}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">
+                    <FieldTip label="在途" tip={FIELD_TIPS.inTransitQty} />
+                  </p>
+                  <p className="font-mono font-semibold">{item.supplyPools.inTransitQty}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">
+                    <FieldTip label="国内未发" tip={FIELD_TIPS.localQty} />
+                  </p>
+                  <p className="font-mono font-semibold">{item.supplyPools.localQty}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">
+                    <FieldTip label="无可用日" tip={FIELD_TIPS.dateUnknownQty} />
+                  </p>
+                  <p className="font-mono font-semibold">{item.supplyPools.dateUnknownQty}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 text-sm">
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">可售</p>
+                  <p className="font-mono font-semibold">{item.position.qtyAvailable}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">在途</p>
+                  <p className="font-mono font-semibold">{item.position.qtyInTransit}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">生产中</p>
+                  <p className="font-mono font-semibold">{item.position.qtyInProduction}</p>
+                </div>
+                <div className="rounded-md bg-bg-layout p-2">
+                  <p className="text-xs text-text-sub">
+                    <FieldTip label="有效供给" tip={FIELD_TIPS.effectiveQty} />
+                  </p>
+                  <p className="font-mono font-semibold text-primary">
+                    {item.position.effectiveQty}
+                  </p>
+                </div>
+              </div>
+            )}
+            <div className="flex items-center justify-between border-t border-border/60 pt-3 text-sm">
+              <span className="text-text-sub">
+                {isNetwork
+                  ? '提前期合计（出货前生产段）'
+                  : item.leadTime.profileId
+                    ? '提前期合计（交期模板）'
+                    : '提前期合计（分层默认）'}
+              </span>
+              <strong className="font-mono text-primary">{item.leadTime.totalLeadDays} 天</strong>
+            </div>
+            <p className="text-xs text-text-hint">
+              <FieldTip label="有效供给" tip={FIELD_TIPS.effectiveQty} />{' '}
+              {item.position.effectiveQty}
+              {isNetwork ? ' · 网络口径含国内未发' : ' · 分仓不含国内未发'}
+              ；六段明细见下方折叠区。
+            </p>
+          </CardContent>
+        </Card>
+      </div>
 
       {item.latePoActions && item.latePoActions.length > 0 ? (
         <Card className="shadow-card">
@@ -760,159 +687,7 @@ export function SkuInventoryPlanningPage() {
         </Card>
       ) : null}
 
-      {item.timeline?.points?.length ? (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <MetricCard
-            label="确定缺货日"
-            value={item.timeline.stockoutDateConfirmed ?? '暂无'}
-            hint="数据源：时间轴确定线（海外可售 + 真实预计到仓日的在途）"
-            tip={FIELD_TIPS.stockoutDate}
-          />
-          <MetricCard
-            label="破安全库存日"
-            value={item.timeline.safetyBreachDateConfirmed ?? '暂无'}
-            hint="数据源：时间轴确定余额首次低于安全库存"
-            tip={FIELD_TIPS.safetyBreach}
-          />
-          <MetricCard
-            label="最晚下单日"
-            value={item.timeline.reorderDate ?? '暂无'}
-            hint="数据源：预计缺货日 − 总交期"
-            tip={FIELD_TIPS.reorderDate}
-          />
-          <MetricCard
-            label="交期地平线预计余额"
-            value={leadHorizonExpectedEnding(item)}
-            hint={`数据源：时间轴交期节点预计余额 · 交期 ${item.leadTime.totalLeadDays} 天`}
-            tip={FIELD_TIPS.leadHorizonBalance}
-          />
-        </div>
-      ) : null}
-
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card className="shadow-card">
-          <CardHeader>
-            <CardTitle>{isNetwork ? '网络库存位置（汇总）' : '库存位置拆分'}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p className="mb-3 text-xs leading-relaxed text-text-hint">
-              {isNetwork
-                ? '数据源：飞书「库存周转」日快照。可售来自各物理仓；生产中、在途改用三池批次合计。底部有效供给只加各物理仓头寸，不含在产逻辑仓。'
-                : '数据源：飞书「库存周转」该仓最新快照。本仓没有可售/在途时，按销售占比拆海外未定仓合计。不叠加采购跟单。'}
-            </p>
-            <div className="space-y-3 text-sm">
-              {POSITION_ROWS.map(([key, label, operator]) => (
-                <div key={key} className="flex items-center justify-between border-b border-border/60 pb-2">
-                  <span className="text-text-sub">{operator} {label}</span>
-                  <span className="font-mono text-text-main">{item.position[key]}</span>
-                </div>
-              ))}
-              <div className="flex items-center justify-between pt-1 font-semibold">
-                <span>
-                  <FieldTip label="有效供给" tip={FIELD_TIPS.effectiveQty} />
-                </span>
-                <span className="font-mono text-primary">{item.position.effectiveQty}</span>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="shadow-card">
-          <CardHeader>
-            <CardTitle>
-              {isNetwork ? '供应链提前期（出货前生产段）' : '供应链提前期'}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 gap-3 text-sm md:grid-cols-3">
-              {LEAD_TIME_ROWS.map(([key, label]) => (
-                <div key={key} className="rounded-md bg-bg-layout p-3">
-                  <p className="text-text-sub">{label}</p>
-                  <p className="mt-1 font-mono text-lg text-text-main">{item.leadTime[key]} 天</p>
-                </div>
-              ))}
-            </div>
-            <div className="mt-4 flex items-center justify-between border-t border-border pt-4">
-              <span className="text-sm text-text-sub">
-                {isNetwork
-                  ? '数据源：供应商/SKU 生产交期，网络视图只计生产天数'
-                  : item.leadTime.profileId
-                    ? '数据源：已匹配交期模板（生产/国内/订舱/海运/清关/入仓六段相加）'
-                    : '数据源：分层默认交期'}
-              </span>
-              <strong className="font-mono text-primary">合计 {item.leadTime.totalLeadDays} 天</strong>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {isNetwork && item.warehouses && item.warehouses.length > 0 ? (
-        <Card className="shadow-card">
-          <CardHeader>
-            <CardTitle>分仓一览（下钻）</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b text-left text-text-sub">
-                  <th className="py-2 pr-2">仓码</th>
-                  <th className="py-2 pr-2">
-                    <FieldTip label="健康灯" tip={FIELD_TIPS.warehouseHealth} />
-                  </th>
-                  <th className="py-2 pr-2">
-                    <FieldTip label="有效供给" tip={FIELD_TIPS.warehouseEffective} />
-                  </th>
-                  <th className="py-2 pr-2">
-                    <FieldTip label="最近到货" tip={FIELD_TIPS.nearestArrival} />
-                  </th>
-                  <th className="py-2 pr-2">
-                    <FieldTip label="缺货日" tip={FIELD_TIPS.warehouseStockout} />
-                  </th>
-                  <th className="py-2 pr-2">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {item.warehouses.map((row) => (
-                  <tr key={row.warehouseCode} className="border-b border-border/50">
-                    <td className="py-2 pr-2 font-mono text-xs">{labelWarehouse(row.warehouseCode)}</td>
-                    <td className="py-2 pr-2">
-                      <InventoryHealthBadge health={row.healthStatus} />
-                    </td>
-                    <td className="py-2 pr-2 font-mono">{row.effectiveQty}</td>
-                    <td className="py-2 pr-2 font-mono">
-                      {row.nearestAvailableAt ?? '—'}
-                    </td>
-                    <td className="py-2 pr-2 font-mono">
-                      {row.stockoutDateConfirmed ?? '—'}
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Link
-                        className="text-primary hover:underline"
-                        to={`/inventory/planning/${item.skuId}?scope=warehouse&warehouse=${encodeURIComponent(row.warehouseCode)}`}
-                      >
-                        分仓时间轴
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <p className="mt-3 text-xs leading-relaxed text-text-hint">
-              有效供给来自飞书「库存周转」日快照（本仓有量用本仓，否则按销售占比拆海外未定仓合计），不含在产逻辑仓 IN-PRODUCTION。
-              最近到货来自三池开放批次里该物理仓的下一笔可用日。
-              缺货日本表未按仓计算，固定为「—」；网络确定缺货日见上方四格，单仓缺货日请点「分仓时间轴」。
-              健康灯来自每日流水线快照，不是本页重算。
-            </p>
-          </CardContent>
-        </Card>
-      ) : null}
-
-      <SupplyChainReadonlySections
-        skuCode={item.skuCode}
-        skuId={item.skuId}
-        warehouseLabel={labelWarehouse}
-      />
-
+      {/* ③ 时间轴 */}
       <Card className="shadow-card">
         <CardHeader>
           <CardTitle>
@@ -923,6 +698,104 @@ export function SkuInventoryPlanningPage() {
           <TimelineTable item={item} />
         </CardContent>
       </Card>
+
+      {/* ④ 批次溯源 */}
+      <SupplyChainReadonlySections skuCode={item.skuCode} skuId={item.skuId} />
+
+      {/* ⑤ 次要区 */}
+      <details className="rounded-lg border border-border bg-card px-4 py-3 shadow-card">
+        <summary className="cursor-pointer text-sm font-medium text-text-main">
+          位置明细 · 提前期六段 · 分仓一览
+        </summary>
+        <div className="mt-4 space-y-4">
+          <div className="grid gap-4 xl:grid-cols-2">
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-text-main">
+                {isNetwork ? '网络库存位置（汇总）' : '库存位置拆分'}
+              </h3>
+              <div className="space-y-2 text-sm">
+                {POSITION_ROWS.map(([key, label, operator]) => (
+                  <div
+                    key={key}
+                    className="flex items-center justify-between border-b border-border/60 pb-2"
+                  >
+                    <span className="text-text-sub">
+                      {operator} {label}
+                    </span>
+                    <span className="font-mono text-text-main">{item.position[key]}</span>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between pt-1 font-semibold">
+                  <span>
+                    <FieldTip label="有效供给" tip={FIELD_TIPS.effectiveQty} />
+                  </span>
+                  <span className="font-mono text-primary">{item.position.effectiveQty}</span>
+                </div>
+              </div>
+            </div>
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-text-main">供应链提前期六段</h3>
+              <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-3">
+                {LEAD_TIME_ROWS.map(([key, label]) => (
+                  <div key={key} className="rounded-md bg-bg-layout p-3">
+                    <p className="text-text-sub">{label}</p>
+                    <p className="mt-1 font-mono text-lg text-text-main">
+                      {item.leadTime[key]} 天
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {isNetwork && item.warehouses && item.warehouses.length > 0 ? (
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-text-main">分仓一览（下钻）</h3>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-text-sub">
+                    <th className="py-2 pr-2">仓码</th>
+                    <th className="py-2 pr-2">
+                      <FieldTip label="健康灯" tip={FIELD_TIPS.warehouseHealth} />
+                    </th>
+                    <th className="py-2 pr-2">
+                      <FieldTip label="有效供给" tip={FIELD_TIPS.warehouseEffective} />
+                    </th>
+                    <th className="py-2 pr-2">
+                      <FieldTip label="最近到货" tip={FIELD_TIPS.nearestArrival} />
+                    </th>
+                    <th className="py-2 pr-2">缺货日</th>
+                    <th className="py-2 pr-2">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {item.warehouses.map((row) => (
+                    <tr key={row.warehouseCode} className="border-b border-border/50">
+                      <td className="py-2 pr-2 font-mono text-xs">
+                        {labelWarehouse(row.warehouseCode)}
+                      </td>
+                      <td className="py-2 pr-2">
+                        <InventoryHealthBadge health={row.healthStatus} />
+                      </td>
+                      <td className="py-2 pr-2 font-mono">{row.effectiveQty}</td>
+                      <td className="py-2 pr-2 font-mono">{row.nearestAvailableAt ?? '—'}</td>
+                      <td className="py-2 pr-2 text-xs text-text-hint">见分仓时间轴</td>
+                      <td className="py-2 pr-2">
+                        <Link
+                          className="text-primary hover:underline"
+                          to={`/inventory/planning/${item.skuId}?scope=warehouse&warehouse=${encodeURIComponent(row.warehouseCode)}`}
+                        >
+                          分仓时间轴
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+        </div>
+      </details>
     </div>
   );
 }

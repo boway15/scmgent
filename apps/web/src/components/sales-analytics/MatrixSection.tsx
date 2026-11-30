@@ -17,6 +17,7 @@ import {
   MATRIX_DIMS,
   MATRIX_MODE_OPTIONS,
   downloadMatrixCsv,
+  historyColumnsBesideForecast,
   type MatrixMode,
   type MatrixRow,
 } from '@/lib/sales-analytics-matrix';
@@ -72,6 +73,13 @@ export function MatrixSection({
   const dims = MATRIX_DIMS[mode];
   const dimName = dims.map((d) => DIM_NAME[d]).join(' × ');
   const isPinned = Boolean(pinnedKey);
+  const histIndexes = historyColumnsBesideForecast(histPeriods, fcLabels);
+  const histSum = histIndexes.map((index) =>
+    rows.reduce((sum, row) => sum + (row.hist[index] ?? 0), 0),
+  );
+  const fcSum = fcLabels.map((_, index) =>
+    rows.reduce((sum, row) => sum + (row.fc[index]?.val ?? 0), 0),
+  );
 
   const chartRows = histPeriods.map((period, offset) => {
     const i = rangeStart + offset;
@@ -86,7 +94,7 @@ export function MatrixSection({
   const exportCsv = () => {
     const headers = [
       dimName,
-      ...histPeriods,
+      ...histIndexes.map((index) => histPeriods[index] ?? ''),
       ...fcLabels,
       '预测模型',
       '区间累计',
@@ -97,8 +105,8 @@ export function MatrixSection({
     ];
     const body = rows.map((r) => [
       r.key,
-      ...r.hist.map((x) => String(Math.round(x))),
-      ...r.fc.map((x) => String(x.val)),
+      ...histIndexes.map((index) => String(Math.round(r.hist[index] ?? 0))),
+      ...fcLabels.map((_, index) => String(Math.round(r.fc[index]?.val ?? 0))),
       r.modelLabel,
       String(Math.round(r.cum)),
       r.mom == null ? '' : r.mom.toFixed(1),
@@ -132,9 +140,9 @@ export function MatrixSection({
             </Button>
           </div>
           <p className="text-sm text-text-sub">
-            粒度：{dimName} · 共 {rows.length} 行（点击行可锁定下方走势图）。预测列与底部预估同口径（月：趋势×季节；周：线性趋势），为
+            粒度：{dimName} · 共 {rows.length} 行（点击行可锁定下方走势图）。预测列月份与底部「当前筛选预测」相同，各行按占比分摊，合计一致；为
             <span className="font-medium text-amber-700">看板粗估，非系统发布预测</span>
-            ；悬停「预测模型」可查看拟合 R² / 可信度。
+            。未结束月份只保留预测列。悬停「预测模型」可查看拟合 R² / 可信度。
           </p>
         </CardHeader>
         <CardContent>
@@ -148,9 +156,9 @@ export function MatrixSection({
                     <th className="sticky left-0 z-20 bg-muted px-2 py-2 text-left font-medium text-text-sub">
                       {dimName}
                     </th>
-                    {histPeriods.map((p) => (
-                      <th key={p} className="px-2 py-2 text-right font-medium text-text-sub">
-                        {p}
+                    {histIndexes.map((index) => (
+                      <th key={histPeriods[index]} className="px-2 py-2 text-right font-medium text-text-sub">
+                        {histPeriods[index]}
                       </th>
                     ))}
                     {fcLabels.map((p) => (
@@ -171,6 +179,28 @@ export function MatrixSection({
                   </tr>
                 </thead>
                 <tbody>
+                  <tr className="border-t border-border bg-muted/40 font-semibold">
+                    <td className="sticky left-0 z-10 bg-muted px-2 py-1.5 text-left">合计</td>
+                    {histSum.map((value, index) => (
+                      <td key={`sum-h-${histIndexes[index]}`} className="px-2 py-1.5 text-right tabular-nums">
+                        {value ? fmtQty(value) : ''}
+                      </td>
+                    ))}
+                    {fcSum.map((value, index) => (
+                      <td
+                        key={`sum-f-${fcLabels[index]}`}
+                        className="bg-amber-50/80 px-2 py-1.5 text-right tabular-nums text-amber-900"
+                      >
+                        {fmtQty(value)}
+                      </td>
+                    ))}
+                    <td className="px-2 py-1.5 text-left text-text-sub">与底部预估一致</td>
+                    <td className="px-2 py-1.5" />
+                    <td className="px-2 py-1.5" />
+                    <td className="px-2 py-1.5" />
+                    <td className="px-2 py-1.5" />
+                    <td className="px-2 py-1.5" />
+                  </tr>
                   {rows.map((r) => (
                     <tr
                       key={r.key}
@@ -184,18 +214,18 @@ export function MatrixSection({
                       <td className="sticky left-0 z-10 bg-card px-2 py-1.5 text-left font-medium">
                         {r.key}
                       </td>
-                      {r.hist.map((x, i) => (
-                        <td key={`${r.key}-h-${i}`} className="px-2 py-1.5 text-right tabular-nums">
-                          {x ? fmtQty(x) : ''}
+                      {histIndexes.map((index) => (
+                        <td key={`${r.key}-h-${index}`} className="px-2 py-1.5 text-right tabular-nums">
+                          {r.hist[index] ? fmtQty(r.hist[index] ?? 0) : ''}
                         </td>
                       ))}
-                      {r.fc.map((x) => (
+                      {fcLabels.map((period, index) => (
                         <td
-                          key={`${r.key}-f-${x.ym}`}
+                          key={`${r.key}-f-${period}`}
                           className="bg-amber-50/80 px-2 py-1.5 text-right tabular-nums text-amber-900"
                           title={r.reason}
                         >
-                          {fmtQty(x.val)}
+                          {fmtQty(r.fc[index]?.val ?? 0)}
                         </td>
                       ))}
                       <td className="px-2 py-1.5 text-left" title={r.reason}>

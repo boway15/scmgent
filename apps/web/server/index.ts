@@ -17,9 +17,13 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/users.js';
+import { projectGroupRoutes } from './routes/project-groups.js';
 import { menuRoutes } from './routes/menus.js';
+import { meRoutes } from './routes/me.js';
 import { skuRoutes } from './routes/skus.js';
 import { inventoryRoutes } from './routes/inventory.js';
+import { inventoryCurrentStockRoutes } from './routes/inventory-current-stock.js';
+import { inventoryTransferDetailRoutes } from './routes/inventory-transfer-detail.js';
 import { inventoryPlanningRoutes } from './routes/inventory-planning.js';
 import { inventoryPoolsRoutes } from './routes/inventory-pools.js';
 import { planningDashboardRoutes } from './routes/planning-dashboard.js';
@@ -27,6 +31,7 @@ import { safetyStockRoutes } from './routes/safety-stock.js';
 import { ruleRoutes } from './routes/rules.js';
 import { alertRoutes } from './routes/alerts.js';
 import { reorderRoutes } from './routes/reorder.js';
+import { transferSuggestionRoutes } from './routes/transfer-suggestions.js';
 import { roleRoutes } from './routes/roles.js';
 import { importRoutes } from './routes/import.js';
 import { aiRoutes } from './routes/ai.js';
@@ -34,7 +39,6 @@ import { authMiddleware } from './middleware/auth.js';
 import { requireWrite, requireBusinessRead } from './lib/rbac.js';
 import { procurementRoutes } from './routes/procurement.js';
 import { procurementListRoutes } from './routes/procurement-lists.js';
-import { productCostingRoutes } from './routes/product-costing.js';
 import { pmcRoutes } from './routes/pmc.js';
 import { logisticsRoutes } from './routes/logistics.js';
 import { bitableSyncRoutes } from './routes/bitable-sync.js';
@@ -57,7 +61,6 @@ import { inventoryHealthRoutes } from './routes/inventory-health.js';
 import { salesForecastRoutes } from './routes/sales-forecast.js';
 import { demandPlanRoutes } from './routes/demand-plans.js';
 import { inventoryExceptionRoutes } from './routes/inventory-exceptions.js';
-import { inventoryDataIssueRoutes } from './routes/inventory-data-issues.js';
 import { inventoryUnallocatedRoutes } from './routes/inventory-unallocated.js';
 import { leadTimeProfileRoutes } from './routes/lead-time-profiles.js';
 import { shipmentRoutes } from './routes/shipments.js';
@@ -143,9 +146,13 @@ app.use('/api/*', async (c, next) => {
 
 app.route('/api', authRoutes);
 app.route('/api', userRoutes);
+app.route('/api', projectGroupRoutes);
 app.route('/api', menuRoutes);
+app.route('/api', meRoutes);
 app.route('/api', skuRoutes);
 app.route('/api', inventoryRoutes);
+app.route('/api', inventoryCurrentStockRoutes);
+app.route('/api', inventoryTransferDetailRoutes);
 app.route('/api', inventoryPlanningRoutes);
 app.route('/api', inventoryPoolsRoutes);
 app.route('/api', planningDashboardRoutes);
@@ -153,9 +160,9 @@ app.route('/api', safetyStockRoutes);
 app.route('/api', ruleRoutes);
 app.route('/api', alertRoutes);
 app.route('/api', reorderRoutes);
+app.route('/api', transferSuggestionRoutes);
 app.route('/api', procurementRoutes);
 app.route('/api', procurementListRoutes);
-app.route('/api', productCostingRoutes);
 app.route('/api', pmcRoutes);
 app.route('/api', logisticsRoutes);
 app.route('/api', bitableSyncRoutes);
@@ -176,7 +183,6 @@ app.route('/api', inventoryHealthRoutes);
 app.route('/api', salesForecastRoutes);
 app.route('/api', demandPlanRoutes);
 app.route('/api', inventoryExceptionRoutes);
-app.route('/api', inventoryDataIssueRoutes);
 app.route('/api', inventoryUnallocatedRoutes);
 app.route('/api', leadTimeProfileRoutes);
 app.route('/api', shipmentRoutes);
@@ -224,18 +230,43 @@ if (isDirectRun) {
   const port = Number(process.env.PORT ?? 3001);
   const host = (process.env.HOST ?? '0.0.0.0').trim() || '0.0.0.0';
   const clientBasePath = (process.env.CLIENT_BASE_PATH || '').trim().replace(/\/$/, '');
-  serve({ fetch: app.fetch, port, hostname: host }, () => {
-    const suffix = `${clientBasePath ? ` (base ${clientBasePath})` : ''}${serveStaticFiles ? ' (API + static)' : ''}`;
-    console.log(`Server running on http://${host}:${port}${suffix}`);
-    for (const ip of listLanIPv4()) {
-      console.log(`  LAN: http://${ip}:${port}${suffix}`);
-    }
-    setTimeout(() => {
-      import('./lib/alert-action-index.js')
-        .then(({ warmPlanningDashboardCaches }) => warmPlanningDashboardCaches(['goods']))
-        .catch((err) => {
-          console.warn('[startup] warmPlanningDashboardCaches skipped:', err);
-        });
-    }, 1500);
-  });
+  let shuttingDown = false;
+
+  const onStop = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.warn(`[shutdown] ${signal}, interrupting active task runs`);
+    const forceExit = setTimeout(() => process.exit(0), 8_000);
+    forceExit.unref();
+    void import('./lib/task-runs.js')
+      .then(({ interruptActiveTaskRuns }) => interruptActiveTaskRuns())
+      .catch((err) => {
+        console.error('[shutdown] interrupt task runs failed:', err);
+      })
+      .finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', () => onStop('SIGTERM'));
+  process.on('SIGINT', () => onStop('SIGINT'));
+
+  void import('./lib/task-runs.js')
+    .then(({ failOrphanedRunningTaskRuns }) => failOrphanedRunningTaskRuns())
+    .catch((err) => {
+      console.error('[startup] fail orphaned task runs failed:', err);
+    })
+    .finally(() => {
+      serve({ fetch: app.fetch, port, hostname: host }, () => {
+        const suffix = `${clientBasePath ? ` (base ${clientBasePath})` : ''}${serveStaticFiles ? ' (API + static)' : ''}`;
+        console.log(`Server running on http://${host}:${port}${suffix}`);
+        for (const ip of listLanIPv4()) {
+          console.log(`  LAN: http://${ip}:${port}${suffix}`);
+        }
+        setTimeout(() => {
+          import('./lib/alert-action-index.js')
+            .then(({ warmPlanningDashboardCaches }) => warmPlanningDashboardCaches(['goods']))
+            .catch((err) => {
+              console.warn('[startup] warmPlanningDashboardCaches skipped:', err);
+            });
+        }, 1500);
+      });
+    });
 }

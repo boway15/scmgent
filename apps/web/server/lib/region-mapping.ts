@@ -9,12 +9,15 @@ import {
   type RuntimeRegion,
 } from './region-codes.js';
 import { normalizeSalesRegionLabel } from './region-label.js';
+import { warehouseZoneByCode } from './warehouse-zone.js';
 
 export { isMappableRegion, type MappableRegion, type RuntimeRegion };
 
 export type RegionMappingTables = {
   stations: Map<string, MappableRegion>;
   warehouses: Map<string, MappableRegion>;
+  /** 仓库全称 → 仓区码。缺这一层时按未归区处理。 */
+  warehouseZones?: Map<string, string>;
 };
 
 export function normalizeStationKey(raw: string): string {
@@ -50,6 +53,17 @@ export function resolveFulfillmentRegion(
   return tables.warehouses.get(warehouseCode.trim()) ?? 'UNMAPPED';
 }
 
+/** 仓库全称 → 仓区码。映射表没有仓区时返回 null，不从仓名猜。 */
+export function resolveWarehouseZone(
+  warehouseCode: string | null | undefined,
+  tables: RegionMappingTables,
+): string | null {
+  const code = warehouseCode?.trim();
+  if (!code) return null;
+  const zone = tables.warehouseZones?.get(code);
+  return zone && warehouseZoneByCode(zone) ? zone : null;
+}
+
 /**
  * 销量入库用区域：优先行上区域（飞书汉字/码归一），否则站点映射；仍未知则 null（展示为空，不写 UNMAPPED）。
  */
@@ -69,6 +83,7 @@ type MappingRow = {
   salesRegion?: string | null;
   warehouseCode?: string | null;
   fulfillmentRegion?: string | null;
+  zoneCode?: string | null;
 };
 
 type MappingDb = {
@@ -115,19 +130,43 @@ export async function loadRegionMappingTables(db: unknown): Promise<RegionMappin
     .select({
       warehouseCode: warehouseFulfillmentRegionMaps.warehouseCode,
       fulfillmentRegion: warehouseFulfillmentRegionMaps.fulfillmentRegion,
+      zoneCode: warehouseFulfillmentRegionMaps.zoneCode,
     })
     .from(warehouseFulfillmentRegionMaps);
 
   const stations = new Map<string, MappableRegion>();
   for (const row of stationRows) rememberRegion(stations, row.station, row.salesRegion);
   const warehouses = new Map<string, MappableRegion>();
+  const warehouseZones = new Map<string, string>();
   for (const row of warehouseRows) {
     rememberRegion(warehouses, row.warehouseCode, row.fulfillmentRegion);
+    const warehouseCode = row.warehouseCode?.trim();
+    const zone = warehouseZoneByCode(row.zoneCode);
+    if (warehouseCode && zone) warehouseZones.set(warehouseCode, zone.code);
   }
 
-  const tables = { stations, warehouses };
+  const tables = { stations, warehouses, warehouseZones };
   if (loadGeneration === regionMappingGeneration) {
     regionMappingCache = tables;
   }
   return tables;
+}
+
+const REGION_FILTER_ORDER = ['US', 'CA', 'EU', 'UK', 'MX', 'BR', 'OTHER', 'UNMAPPED'] as const;
+
+/**
+ * 库存概览履约区筛选项：来自仓→履约区映射（当前库存结构），再补 UNMAPPED。
+ * 不含仅出现在销量侧、仓映射未覆盖的区域。
+ */
+export function fulfillmentRegionFilterOptionsFromMaps(
+  tables: Pick<RegionMappingTables, 'warehouses'>,
+): string[] {
+  const present = new Set<string>([...tables.warehouses.values()]);
+  present.add('UNMAPPED');
+  return REGION_FILTER_ORDER.filter((code) => present.has(code));
+}
+
+export async function listInventoryFulfillmentRegionFilters(db: unknown): Promise<string[]> {
+  const tables = await loadRegionMappingTables(db);
+  return fulfillmentRegionFilterOptionsFromMaps(tables);
 }

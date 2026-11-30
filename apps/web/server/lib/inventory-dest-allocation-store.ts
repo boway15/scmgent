@@ -17,6 +17,8 @@ import {
 import { parseSharesFromSnapshot } from './inventory-share-allocation.js';
 import { readTurnoverSnapshot } from './inventory-turnover-snapshot.js';
 import type { BuiltSupplyLot } from './inventory-supply-lots.js';
+import type { ProjectGroupScope } from './data-scope.js';
+import { skuCategoryKeysInCondition, skuProjectGroupCondition } from './data-scope.js';
 import { productScopeSql, type ProductScope } from './planning-accessory-filter.js';
 
 function asIsoDate(value: string | Date | null | undefined): string | null {
@@ -77,12 +79,19 @@ function buildUnallocatedConditions(params?: {
   pool?: 'overseas' | 'in_transit' | 'local';
   q?: string;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }) {
   const conditions = [
     eq(inventorySupplyLots.status, 'open'),
     eq(inventorySupplyLots.warehouseCode, UNALLOCATED_WAREHOUSE),
     productScopeSql(params?.productScope ?? 'goods'),
   ];
+  const scopeCond = skuProjectGroupCondition(params?.projectGroupScope ?? { mode: 'all' });
+  if (scopeCond) conditions.push(scopeCond);
+  if (params?.categoryKeys?.length) {
+    conditions.push(skuCategoryKeysInCondition(params.categoryKeys));
+  }
   if (params?.pool) conditions.push(eq(inventorySupplyLots.pool, params.pool));
   if (params?.skuId) conditions.push(eq(inventorySupplyLots.skuId, params.skuId));
   const q = params?.q?.trim();
@@ -106,6 +115,8 @@ export async function listUnallocatedSupply(params?: {
   offset?: number;
   q?: string;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }) {
   const limit = params?.limit ?? 500;
   const offset = params?.offset ?? 0;
@@ -127,6 +138,7 @@ export async function listUnallocatedSupply(params?: {
       availableAt: inventorySupplyLots.availableAt,
       source: inventorySupplyLots.source,
       sourceId: inventorySupplyLots.sourceId,
+      sourceDocNo: inventorySupplyLots.sourceDocNo,
       status: inventorySupplyLots.status,
       etaEstimated: inventorySupplyLots.etaEstimated,
       dateUnknown: inventorySupplyLots.dateUnknown,
@@ -264,6 +276,8 @@ export async function countOpenUnallocatedLots(params?: {
   pool?: 'overseas' | 'in_transit' | 'local';
   q?: string;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }): Promise<number> {
   const where = buildUnallocatedConditions(params);
   const [row] = await db
@@ -279,6 +293,8 @@ export async function sumOpenUnallocatedQtyFiltered(params?: {
   pool?: 'overseas' | 'in_transit' | 'local';
   q?: string;
   productScope?: ProductScope;
+  projectGroupScope?: ProjectGroupScope;
+  categoryKeys?: string[];
 }): Promise<number> {
   const where = buildUnallocatedConditions(params);
   const [row] = await db

@@ -18,6 +18,17 @@ export type SalesAnalyticsCubePayload = {
     projectGroups?: string[];
     scopePending?: boolean;
     note?: string;
+    /**
+     * 裁剪项目组之前，由全量月度序列算出的季节因子（比值）。
+     * 只在读取接口上附加，不要求快照里已经存过。
+     */
+    seasonality?: {
+      sIdx: Record<number, number>;
+      peakM: number;
+      troughM: number;
+      strength: number;
+      monthsUsed: number;
+    };
   };
   months: string[];
   weeks: string[];

@@ -4,7 +4,6 @@ import { runStockAlert } from '../tasks/stockAlert.js';
 import { runReplenishmentForecast } from '../tasks/replenishmentForecast.js';
 import { runPurchaseFollowUp } from '../tasks/purchaseFollowUp.js';
 import { runInventoryExceptionScan } from '../tasks/inventoryExceptionScan.js';
-import { runInventoryDataIssueScan } from '../tasks/inventoryDataIssueScan.js';
 import { runDailyInventoryPipeline } from '../tasks/dailyInventoryPipeline.js';
 import { runForecastAccuracy } from '../tasks/forecastAccuracy.js';
 import { runNewsIngestTask } from '../tasks/newsIngest.js';
@@ -15,6 +14,11 @@ import {
 } from '../tasks/procurementFeishuPull.js';
 import { procurementPullTaskName } from '../lib/procurement-feishu-task-names.js';
 import { resolveRequestUser } from '../lib/rbac.js';
+import {
+  FORECAST_BUSY_MESSAGE,
+  releaseForecastSlot,
+  tryAcquireForecastSlot,
+} from '../lib/task-run-lifecycle.js';
 import {
   countRunningTaskRuns,
   failStaleRunningTaskRuns,
@@ -29,6 +33,12 @@ import { PROCUREMENT_OPS_PULL_TASK } from '../lib/procurement-ops-pull-task.js';
 import { runInventoryTurnoverPull } from '../tasks/inventoryTurnoverPull.js';
 import { INVENTORY_QUERY_PULL_TASK } from '../lib/inventory-query-pull-task.js';
 import { INVENTORY_TURNOVER_PULL_TASK } from '../lib/inventory-turnover-pull-task.js';
+import {
+  TRANSFER_DETAIL_PULL_TASK,
+  runTransferDetailPullTask,
+} from '../lib/transfer-detail-pull-task.js';
+import { buildStockPosition } from '../lib/stock-position-build.js';
+import { runStockPositionCompare } from '../lib/stock-position-compare.js';
 import { runCommercialStatusReconcile } from '../tasks/commercialStatusReconcile.js';
 import { runSalesDailyFeishuPull } from '../tasks/salesDailyFeishuPull.js';
 import { SALES_DAILY_FEISHU_PULL_TASK } from '../lib/feishu-sales-daily-pull-task.js';
@@ -124,20 +134,13 @@ taskRoutes.post('/tasks/stock-alert', requireCronSecret, async (c) => {
 });
 
 taskRoutes.post('/tasks/replenishment-forecast', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('replenishment_forecast', triggeredBy);
-  try {
+  return startBackgroundForecastTask(c, 'replenishment_forecast', async () => {
     const result = await runReplenishmentForecast();
-    await finishTaskRun(run.id, {
+    return {
       success: true,
       resultSummary: `suggestions=${result.suggestionCount}; snapshots=${result.snapshotCount}; engine=${result.engine}`,
-    });
-    return c.json({ ...result, taskRunId: run.id });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'replenishment forecast failed';
-    await finishTaskRun(run.id, { success: false, errorMessage: message });
-    return c.json({ message, taskRunId: run.id }, 500);
-  }
+    };
+  });
 });
 
 taskRoutes.post('/tasks/purchase-follow-up', requireCronSecret, async (c) => {
@@ -174,40 +177,61 @@ taskRoutes.post('/tasks/inventory-exception-scan', requireCronSecret, async (c) 
   }
 });
 
-taskRoutes.post('/tasks/inventory-data-issue-scan', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('inventory_data_issue_scan', triggeredBy);
-  try {
-    const result = await runInventoryDataIssueScan();
-    await finishTaskRun(run.id, {
-      success: true,
-      resultSummary: `detected=${result.detected}; inserted=${result.inserted}; autoResolved=${result.autoResolved}; unmappedStations=${result.stationIssues}; unmappedWarehouses=${result.warehouseIssues}`,
-    });
-    return c.json({ ...result, taskRunId: run.id });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'data issue scan failed';
-    await finishTaskRun(run.id, { success: false, errorMessage: message });
-    return c.json({ message, taskRunId: run.id }, 500);
-  }
-});
-
 taskRoutes.post('/tasks/daily-inventory-pipeline', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('daily_inventory_pipeline', triggeredBy);
-  try {
+  return startBackgroundForecastTask(c, 'daily_inventory_pipeline', async () => {
     const result = await runDailyInventoryPipeline();
-    await finishTaskRun(run.id, {
+    return {
       success: result.success,
       resultSummary: result.steps.map((s) => `${s.name}:${s.success ? 'ok' : 'fail'}`).join('; '),
       errorMessage: result.success ? undefined : 'one or more steps failed',
-    });
-    return c.json({ ...result, taskRunId: run.id });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'daily pipeline failed';
-    await finishTaskRun(run.id, { success: false, errorMessage: message });
-    return c.json({ message, taskRunId: run.id }, 500);
-  }
+    };
+  });
 });
+
+async function startBackgroundForecastTask(
+  c: Context,
+  taskName: 'daily_inventory_pipeline' | 'replenishment_forecast',
+  work: () => Promise<{ success: boolean; resultSummary?: string; errorMessage?: string }>,
+) {
+  if (!tryAcquireForecastSlot(taskName)) {
+    return c.json({ message: FORECAST_BUSY_MESSAGE, skipped: true }, 409);
+  }
+
+  try {
+    const [pipelineRunning, forecastRunning] = await Promise.all([
+      countRunningTaskRuns('daily_inventory_pipeline'),
+      countRunningTaskRuns('replenishment_forecast'),
+    ]);
+    if (pipelineRunning > 0 || forecastRunning > 0) {
+      releaseForecastSlot();
+      return c.json({ message: FORECAST_BUSY_MESSAGE, skipped: true }, 409);
+    }
+
+    const run = await startTaskRun(taskName, resolveTriggeredBy(c));
+    if (!run) {
+      releaseForecastSlot();
+      throw new Error('failed to start task run');
+    }
+    setImmediate(() => {
+      void (async () => {
+        try {
+          const result = await work();
+          await finishTaskRun(run.id, result);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : `${taskName} failed`;
+          console.error(`[${taskName}] failed:`, err);
+          await finishTaskRun(run.id, { success: false, errorMessage: message });
+        } finally {
+          releaseForecastSlot();
+        }
+      })();
+    });
+    return c.json({ accepted: true, taskRunId: run.id, status: 'running' }, 202);
+  } catch (err) {
+    releaseForecastSlot();
+    throw err;
+  }
+}
 
 taskRoutes.post('/tasks/supply-lot-sync', requireCronSecret, async (c) => {
   const triggeredBy = resolveTriggeredBy(c);
@@ -315,6 +339,47 @@ taskRoutes.post('/tasks/inventory-query-pull', requireCronSecret, async (c) => {
   const run = await startTaskRun(INVENTORY_QUERY_PULL_TASK, triggeredBy);
   const result = await runInventoryQueryPull(run.id);
   return respondPullTaskResult(c, result, run.id);
+});
+
+taskRoutes.post('/tasks/transfer-detail-pull', requireCronSecret, async (c) => {
+  const triggeredBy = resolveTriggeredBy(c);
+  const run = await startTaskRun(TRANSFER_DETAIL_PULL_TASK, triggeredBy);
+  const result = await runTransferDetailPullTask(run.id);
+  return respondPullTaskResult(c, result, run.id);
+});
+
+taskRoutes.post('/tasks/stock-position-build', requireCronSecret, async (c) => {
+  const triggeredBy = resolveTriggeredBy(c);
+  const run = await startTaskRun('stock_position_build', triggeredBy);
+  try {
+    const result = await buildStockPosition();
+    await finishTaskRun(run.id, {
+      success: true,
+      resultSummary: JSON.stringify(result),
+    });
+    return c.json({ ...result, taskRunId: run.id });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'stock position build failed';
+    await finishTaskRun(run.id, { success: false, errorMessage: message });
+    return c.json({ message, taskRunId: run.id }, 500);
+  }
+});
+
+taskRoutes.post('/tasks/stock-position-compare', requireCronSecret, async (c) => {
+  const triggeredBy = resolveTriggeredBy(c);
+  const run = await startTaskRun('stock_position_compare', triggeredBy);
+  try {
+    const result = await runStockPositionCompare();
+    await finishTaskRun(run.id, {
+      success: true,
+      resultSummary: JSON.stringify(result),
+    });
+    return c.json({ ...result, taskRunId: run.id });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'stock position compare failed';
+    await finishTaskRun(run.id, { success: false, errorMessage: message });
+    return c.json({ message, taskRunId: run.id }, 500);
+  }
 });
 
 taskRoutes.post('/tasks/procurement-ops-pull', requireCronSecret, async (c) => {

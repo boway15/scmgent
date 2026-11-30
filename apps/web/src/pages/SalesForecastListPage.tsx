@@ -9,6 +9,7 @@ import { DemandSourceCard } from '@/components/DemandSourceCard';
 import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ListSearchBar } from '@/components/ListSearchBar';
+import { EffectiveForecastList } from '@/components/EffectiveForecastList';
 import { ForecastStrategySection } from '@/components/ForecastStrategySection';
 import { ForecastVersionStatusBadge } from '@/components/ForecastVersionStatusBadge';
 import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
@@ -32,7 +33,7 @@ import {
   saveSalesForecastVersionColumnWidths,
 } from '@/lib/sales-forecast-version-column-widths';
 
-type ListTab = 'versions' | 'strategy';
+type ListTab = 'versions' | 'effective' | 'strategy';
 type StatusFilter = 'all' | 'draft' | 'published' | 'archived';
 
 const FORECAST_VERSION_COLUMNS: StickyColumnDef[] = [
@@ -58,8 +59,11 @@ function splitGenerationSkuCodes(raw: string): string[] {
 
 const LIST_TAB_LABEL: Record<ListTab, string> = {
   versions: '版本列表',
+  effective: '生效列表',
   strategy: '预测策略',
 };
+
+const LIST_TABS: ListTab[] = ['versions', 'effective', 'strategy'];
 
 export function SalesForecastListPage() {
   const columnWidths = useResizableColumnWidths({
@@ -74,7 +78,9 @@ export function SalesForecastListPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const listTab: ListTab = searchParams.get('tab') === 'strategy' ? 'strategy' : 'versions';
+  const tabParam = searchParams.get('tab');
+  const listTab: ListTab =
+    tabParam === 'strategy' ? 'strategy' : tabParam === 'effective' ? 'effective' : 'versions';
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [versionKeyword, setVersionKeyword] = useState('');
   const [appliedVersionKeyword, setAppliedVersionKeyword] = useState('');
@@ -150,7 +156,7 @@ export function SalesForecastListPage() {
   }, [statusFilter, appliedVersionKeyword]);
 
   useEffect(() => {
-    if (!legacyTab || legacyTab === 'strategy' || legacyTab === 'versions') return;
+    if (!legacyTab || legacyTab === 'strategy' || legacyTab === 'versions' || legacyTab === 'effective') return;
     if (legacyTab === 'publish') {
       if (!legacyDraftFetched) return;
       const draft = legacyDraftPage?.items?.[0];
@@ -303,10 +309,10 @@ export function SalesForecastListPage() {
   });
 
   const setListTab = (tab: ListTab) => {
-    if (tab === 'strategy') {
-      setSearchParams({ tab: 'strategy' });
-    } else {
+    if (tab === 'versions') {
       setSearchParams({});
+    } else {
+      setSearchParams({ tab });
     }
   };
 
@@ -362,7 +368,7 @@ export function SalesForecastListPage() {
       <DemandSourceCard defaultCollapsed />
 
       <div className="flex flex-wrap gap-2">
-        {(['versions', 'strategy'] as ListTab[]).map((tab) => (
+        {LIST_TABS.map((tab) => (
           <Button
             key={tab}
             variant={listTab === tab ? 'default' : 'outline'}
@@ -590,6 +596,8 @@ export function SalesForecastListPage() {
           </Card>
         </>
       )}
+
+      {listTab === 'effective' && <EffectiveForecastList />}
 
       {listTab === 'strategy' && <ForecastStrategySection active />}
     </div>

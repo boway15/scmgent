@@ -15,6 +15,7 @@ import {
   type SkuHealthRow,
 } from './inventory-health-service.js';
 import {
+  effectiveQtyWithProductionFallback,
   resolveInventoryPosition,
   type InventoryPositionBreakdown,
 } from './inventory-position.js';
@@ -37,7 +38,7 @@ import {
   resolvePlanningAllocation,
   type PlanningAllocation,
 } from './inventory-share-allocation.js';
-import { getLatestInventorySnapshot } from './inventory-snapshot.js';
+import { getLatestInProductionQty, getLatestInventorySnapshot } from './inventory-snapshot.js';
 import {
   loadOpenLotsForNetworkTimeline,
   loadOpenLotsForTimeline,
@@ -75,6 +76,10 @@ import {
 import { DEMAND_PLAN_WAREHOUSE_ALL } from './demand-plan-config.js';
 import { poolNetworkSafetyStockQty } from './network-replenishment.js';
 import { loadPlanningDemandForSkuWarehouse } from './demand-plan-load.js';
+import {
+  buildDemandEvidence,
+  type PlanningDemandEvidence,
+} from './planning-demand-evidence.js';
 
 export type NetworkSupplyPools = {
   localQty: number;
@@ -132,6 +137,7 @@ export type SkuPlanningView = {
   suggestedQtyGross?: number | null;
   latePoActions?: LatePoAction[];
   isAccessory?: boolean;
+  demandEvidence?: PlanningDemandEvidence;
 };
 
 const NETWORK_VIEW_EXCLUDED_WAREHOUSES = new Set([
@@ -173,7 +179,12 @@ export function aggregateNetworkSupplyPools(
 export function summarizeNetworkWarehouses(params: {
   physicalWarehouses: ReadonlyArray<string>;
   effectiveByWarehouse: ReadonlyMap<string, number>;
-  lotEtas: ReadonlyArray<{ warehouseCode: string; availableAt: string | null; dateUnknown: boolean }>;
+  lotEtas: ReadonlyArray<{
+    warehouseCode: string;
+    zoneCode?: string | null;
+    availableAt: string | null;
+    dateUnknown: boolean;
+  }>;
   today?: string;
 }): NetworkWarehouseSummary[] {
   const today = params.today ?? isoDate(new Date());
@@ -181,8 +192,13 @@ export function summarizeNetworkWarehouses(params: {
   for (const lot of params.lotEtas) {
     if (lot.dateUnknown || !lot.availableAt || lot.availableAt < today) continue;
     if (NETWORK_VIEW_EXCLUDED_WAREHOUSES.has(lot.warehouseCode)) continue;
-    const prev = nearestByWh.get(lot.warehouseCode);
-    if (!prev || lot.availableAt < prev) nearestByWh.set(lot.warehouseCode, lot.availableAt);
+    const keys = new Set<string>([lot.warehouseCode]);
+    if (lot.zoneCode?.trim()) keys.add(lot.zoneCode.trim());
+    for (const key of keys) {
+      if (NETWORK_VIEW_EXCLUDED_WAREHOUSES.has(key)) continue;
+      const prev = nearestByWh.get(key);
+      if (!prev || lot.availableAt < prev) nearestByWh.set(key, lot.availableAt);
+    }
   }
   return params.physicalWarehouses.map((warehouseCode) => ({
     warehouseCode,
@@ -287,6 +303,7 @@ export function buildSkuPlanningView(input: {
   demandGate?: ReturnType<typeof evaluateDemandGate>;
   latePoActions?: LatePoAction[];
   isAccessory?: boolean;
+  demandEvidence?: PlanningDemandEvidence;
   ruleParams?: {
     overstockThresholdDays: number;
     slowMovingDailyMax: number;
@@ -406,6 +423,7 @@ export function buildSkuPlanningView(input: {
       ? { latePoActions: input.latePoActions }
       : {}),
     ...(input.isAccessory ? { isAccessory: true } : {}),
+    ...(input.demandEvidence ? { demandEvidence: input.demandEvidence } : {}),
   };
 }
 
@@ -438,8 +456,16 @@ export async function getSkuNetworkPlanningView(params: {
   );
   const ruleParams = resolveRuleParams({ projectGroup: sku.projectGroup }).values;
 
-  const [policies, forecastBySkuId, physicalWh, openLots, openLotRows, unallocatedNetworkQty, lead] =
-    await Promise.all([
+  const [
+    policies,
+    forecastBySkuId,
+    physicalWh,
+    openLots,
+    openLotRows,
+    unallocatedNetworkQty,
+    lead,
+    salesBySkuId,
+  ] = await Promise.all([
       db.select().from(safetyStockConfig).where(eq(safetyStockConfig.skuId, sku.id)),
       loadMergedPublishedForecastBySkuIds([sku.id]),
       db
@@ -455,6 +481,7 @@ export async function getSkuNetworkPlanningView(params: {
       db
         .select({
           warehouseCode: inventorySupplyLots.warehouseCode,
+          zoneCode: inventorySupplyLots.zoneCode,
           availableAt: inventorySupplyLots.availableAt,
           dateUnknown: inventorySupplyLots.dateUnknown,
           qty: inventorySupplyLots.qty,
@@ -469,6 +496,7 @@ export async function getSkuNetworkPlanningView(params: {
         merchantCode: sku.merchantCode,
         skuLeadTimeDays: sku.leadTimeDays,
       }),
+      loadDailySalesBySkuIds([sku.id]),
     ]);
 
   const physicalCodes = physicalWh
@@ -511,7 +539,11 @@ export async function getSkuNetworkPlanningView(params: {
   const shareParsed = parseSharesFromSnapshot(readTurnoverSnapshot(sku.encodingMeta));
   const leadWarehouses = physicalCodes.filter((code) => {
     const weight = shareParsed.weights.find((row) => row.warehouse === code)?.weight ?? 0;
-    const hasLot = openLotRows.some((lot) => lot.warehouseCode === code && Number(lot.qty) > 0);
+    const hasLot = openLotRows.some(
+      (lot) =>
+        Number(lot.qty) > 0 &&
+        (lot.warehouseCode === code || lot.zoneCode === code),
+    );
     return weight > 0 || hasLot;
   });
   const fullLeads = await Promise.all(
@@ -542,7 +574,7 @@ export async function getSkuNetworkPlanningView(params: {
         };
 
   const supplyPools = aggregateNetworkSupplyPools(openLots);
-  const [positions, healthByWarehouse] = await Promise.all([
+  const [positions, healthByWarehouse, inProductionQty] = await Promise.all([
     Promise.all(
       physicalCodes.map(async (warehouseCode) => {
         const position = await resolveInventoryPosition({
@@ -553,11 +585,15 @@ export async function getSkuNetworkPlanningView(params: {
       }),
     ),
     loadLatestHealthByWarehouseForSku(sku.id),
+    getLatestInProductionQty(sku.id),
   ]);
   const effectiveByWarehouse = new Map(
     positions.map((row) => [row.warehouseCode, row.position.effectiveQty]),
   );
-  const totalEffective = positions.reduce((sum, row) => sum + row.position.effectiveQty, 0);
+  const totalEffective = effectiveQtyWithProductionFallback(
+    positions.map((row) => row.position),
+    inProductionQty,
+  );
   const warehousesSummary = attachHealthStatusToWarehouses(
     summarizeNetworkWarehouses({
       physicalWarehouses: physicalCodes,
@@ -651,6 +687,16 @@ export async function getSkuNetworkPlanningView(params: {
         })
       : 'green';
 
+  const evidenceToday = timeline?.today ?? isoDate(new Date());
+  const demandEvidence = buildDemandEvidence({
+    today: evidenceToday,
+    salesRows: (salesBySkuId.get(sku.id) ?? []).map((row) => ({
+      saleDate: row.saleDate,
+      qtySold: row.qtySold,
+    })),
+    planningAvgDaily: avgDaily,
+  });
+
   return buildSkuPlanningView({
     health: {
       skuId: sku.id,
@@ -685,6 +731,7 @@ export async function getSkuNetworkPlanningView(params: {
     championSuggestedQty,
     isAccessory: isAccessorySku({ code: sku.code, skuKind: sku.skuKind }),
     ruleParams,
+    demandEvidence,
   });
 }
 
@@ -935,6 +982,17 @@ export async function getSkuPlanningView(params: {
     });
   }
 
+  const evidenceToday = timeline?.today ?? isoDate(new Date());
+  const demandEvidence = buildDemandEvidence({
+    today: evidenceToday,
+    salesRows: (salesBySkuId.get(sku.id) ?? []).map((row) => ({
+      saleDate: row.saleDate,
+      qtySold: row.qtySold,
+    })),
+    planningAvgDaily: health.avgDaily,
+    recentWmape: accuracySummary.wmape,
+  });
+
   return buildSkuPlanningView({
     health,
     etaAvailableNearest,
@@ -953,5 +1011,6 @@ export async function getSkuPlanningView(params: {
     latePoActions,
     isAccessory: isAccessorySku({ code: sku.code, skuKind: sku.skuKind }),
     ruleParams,
+    demandEvidence,
   });
 }

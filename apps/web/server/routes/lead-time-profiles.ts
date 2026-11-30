@@ -1,6 +1,6 @@
 import { and, desc, eq, or, ilike, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { db, leadTimeProfiles } from '@scm/db';
+import { db, leadTimeProfiles, merchants } from '@scm/db';
 import { requireMenu } from '../lib/rbac.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 
@@ -45,6 +45,16 @@ function optionalText(value: unknown): string | null {
   return typeof value === 'string' ? value.trim() || null : null;
 }
 
+/** 工厂生产天数。0 会被规划当成「没配」，所以至少 1 天。 */
+export function parseFactoryLeadDays(
+  value: unknown,
+): { ok: true; days: number } | { ok: false; message: string } {
+  if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 365) {
+    return { ok: false, message: '工厂交期须为 1 到 365 的整数天' };
+  }
+  return { ok: true, days: value as number };
+}
+
 export function parseLeadTimeProfileInput(
   body: LeadTimeProfileInput,
 ): { ok: true; value: ParsedLeadTimeProfile } | { ok: false; message: string } {
@@ -80,6 +90,11 @@ export function parseLeadTimeProfileInput(
       return { ok: false, message: `${field} must be a non-negative integer` };
     }
     days[field] = value as number;
+  }
+
+  const totalDays = Object.values(days).reduce((sum, value) => sum + value, 0);
+  if (body.isDefault === true && totalDays <= 0) {
+    return { ok: false, message: '参与计算的交期合计必须大于 0' };
   }
 
   const leadTimeStdDev = body.leadTimeStdDev ?? null;
@@ -190,4 +205,19 @@ leadTimeProfileRoutes.delete('/lead-time-profiles/:id', leadTimeMenu, async (c) 
     .returning({ id: leadTimeProfiles.id });
   if (!row) return c.json({ message: 'Lead-time profile not found' }, 404);
   return c.json({ ok: true });
+});
+
+leadTimeProfileRoutes.put('/merchants/:id/factory-lead', leadTimeMenu, async (c) => {
+  const merchantId = c.req.param('id');
+  const body = await c.req.json<{ productionLeadDays?: unknown }>().catch(() => ({}));
+  const parsed = parseFactoryLeadDays(body.productionLeadDays);
+  if (!parsed.ok) return c.json({ message: parsed.message }, 400);
+
+  const [row] = await db
+    .update(merchants)
+    .set({ productionLeadDays: parsed.days, updatedAt: new Date() })
+    .where(eq(merchants.id, merchantId))
+    .returning();
+  if (!row) return c.json({ message: 'Merchant not found' }, 404);
+  return c.json(row);
 });

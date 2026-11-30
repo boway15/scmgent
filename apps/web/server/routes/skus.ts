@@ -12,6 +12,7 @@ import {
   applyCommercialStatus,
   normalizeCommercialStatus,
 } from '../lib/commercial-status.js';
+import { tryAutoMapCategoryByMiddleSegment } from '../lib/project-groups-service.js';
 import { extractProjectGroupFromCategory } from '../lib/sku-category.js';
 import {
   resolveRequestProjectGroupScope,
@@ -103,6 +104,8 @@ skuRoutes.post('/skus', requireMenu('data.products'), async (c) => {
     })
     .returning();
 
+  await tryAutoMapCategoryByMiddleSegment(body.category ?? null);
+
   if (body.merchantCode?.trim()) {
     await upsertSkuSupplierFromImport(row.id, body.merchantCode.trim(), body.merchantName, {
       unitPrice: body.unitCost?.toString(),
@@ -173,6 +176,13 @@ skuRoutes.put('/skus/:id', requireMenu('data.products'), async (c) => {
     .returning();
 
   if (!row) return c.json({ message: 'SKU not found' }, 404);
+
+  if (
+    Object.prototype.hasOwnProperty.call(body, 'category') &&
+    (body.category ?? null) !== (existing.category ?? null)
+  ) {
+    await tryAutoMapCategoryByMiddleSegment(body.category ?? null);
+  }
 
   if (Object.prototype.hasOwnProperty.call(body, 'commercialStatusLocked')) {
     await db

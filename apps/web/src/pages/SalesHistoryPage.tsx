@@ -14,7 +14,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ImportDrawer } from '@/components/import/ImportDrawer';
 import { useImportDrawer } from '@/hooks/use-import-drawer';
-import { CategorySearchSelect } from '@/components/CategorySearchSelect';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import { cn } from '@/lib/utils';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
 import { useProductScope } from '@/lib/product-scope';
@@ -108,7 +108,7 @@ export function SalesHistoryPage() {
   });
   const [warehouse, setWarehouse] = useState('');
   const [station, setStation] = useState('');
-  const [category, setCategory] = useState('');
+  const [projectGroups, setProjectGroups] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [applied, setApplied] = useState({
@@ -120,7 +120,7 @@ export function SalesHistoryPage() {
     channel: '',
     warehouse: '',
     station: '',
-    category: '',
+    projectGroups: [] as string[],
   });
 
   const { data: salesImportBatches } = useQuery({
@@ -141,7 +141,7 @@ export function SalesHistoryPage() {
         channel: applied.channel || undefined,
         warehouse: applied.warehouse || undefined,
         station: applied.station || undefined,
-        category: applied.category || undefined,
+        projectGroups: applied.projectGroups.length ? applied.projectGroups : undefined,
         page,
         pageSize,
         productScope,
@@ -157,7 +157,7 @@ export function SalesHistoryPage() {
         from: applied.monthFrom || undefined,
         to: applied.monthTo || undefined,
         channel: applied.channel || undefined,
-        category: applied.category || undefined,
+        projectGroups: applied.projectGroups.length ? applied.projectGroups : undefined,
         page,
         pageSize,
         productScope,
@@ -176,7 +176,7 @@ export function SalesHistoryPage() {
       channel,
       warehouse,
       station,
-      category,
+      projectGroups,
     });
   };
 
@@ -202,7 +202,7 @@ export function SalesHistoryPage() {
         channel: applied.channel || undefined,
         warehouse: applied.warehouse || undefined,
         station: applied.station || undefined,
-        category: applied.category || undefined,
+        projectGroups: applied.projectGroups.length ? applied.projectGroups : undefined,
         productScope,
       });
       return;
@@ -212,7 +212,7 @@ export function SalesHistoryPage() {
       from: applied.monthFrom || undefined,
       to: applied.monthTo || undefined,
       channel: applied.channel || undefined,
-      category: applied.category || undefined,
+      projectGroups: applied.projectGroups.length ? applied.projectGroups : undefined,
       productScope,
     });
   };
@@ -351,8 +351,12 @@ export function SalesHistoryPage() {
             </>
           ) : null}
           <div className="w-56 shrink-0">
-            <DataQueryField label="品类">
-              <CategorySearchSelect value={category} onChange={setCategory} />
+            <DataQueryField label="项目组">
+              <ProjectGroupSearchSelect
+                value={projectGroups}
+                onChange={setProjectGroups}
+                placeholder="搜索项目组…"
+              />
             </DataQueryField>
           </div>
           <DataQuerySubmitButton onClick={applyFilters} />

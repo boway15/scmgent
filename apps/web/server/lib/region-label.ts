@@ -10,8 +10,8 @@ const FEISHU_REGION_LABELS: Record<string, MappableRegion> = {
   加拿大: 'CA',
   欧洲: 'EU',
   英国: 'UK',
-  墨西哥: 'MX',
-  巴西: 'BR',
+  墨西哥: 'EU',
+  巴西: 'EU',
   其他: 'OTHER',
 };
 

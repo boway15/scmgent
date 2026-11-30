@@ -9,6 +9,7 @@ import {
   toMappingCsv,
 } from '../lib/region-mapping-admin.js';
 import { invalidateRegionMappingCache } from '../lib/region-mapping.js';
+import { WAREHOUSE_ZONES, warehouseZoneByCode } from '../lib/warehouse-zone.js';
 import { listUnmappedStations, listUnmappedWarehouses } from '../lib/region-unmapped-scan.js';
 import {
   backfillSalesHistorySalesRegionFromStations,
@@ -143,6 +144,7 @@ regionMappingRoutes.get('/region-mapping/warehouses/export',  async (c) => {
     .select({
       key: warehouseFulfillmentRegionMaps.warehouseCode,
       region: warehouseFulfillmentRegionMaps.fulfillmentRegion,
+      zoneCode: warehouseFulfillmentRegionMaps.zoneCode,
     })
     .from(warehouseFulfillmentRegionMaps)
     .orderBy(asc(warehouseFulfillmentRegionMaps.warehouseCode));
@@ -159,15 +161,26 @@ regionMappingRoutes.get('/region-mapping/warehouses',  async (c) => {
         .select({
           warehouseCode: warehouseFulfillmentRegionMaps.warehouseCode,
           fulfillmentRegion: warehouseFulfillmentRegionMaps.fulfillmentRegion,
+          zoneCode: warehouseFulfillmentRegionMaps.zoneCode,
+          stockRole: warehouseFulfillmentRegionMaps.stockRole,
         })
         .from(warehouseFulfillmentRegionMaps)
         .orderBy(asc(warehouseFulfillmentRegionMaps.warehouseCode)),
       listUnmappedWarehouses(),
     ]);
     return c.json({
-      items: rows,
+      items: rows.map((row) => ({
+        ...row,
+        zoneLabel: warehouseZoneByCode(row.zoneCode)?.label ?? null,
+      })),
       unmappedWarehouses,
       regions: MAPPABLE_REGIONS,
+      zones: WAREHOUSE_ZONES.map((zone) => ({
+        code: zone.code,
+        label: zone.label,
+        stockRole: zone.stockRole,
+        turnoverColumn: zone.turnoverColumn,
+      })),
     });
   } catch (err) {
     console.error('[region-mapping] warehouses', err);
@@ -179,21 +192,31 @@ regionMappingRoutes.put('/region-mapping/warehouses',  async (c) => {
   const parsed = parseWarehouseMappingBody(await c.req.json().catch(() => ({})));
   if (!parsed.ok) return c.json({ message: parsed.message }, 400);
   const now = new Date();
+  const zone = parsed.zoneCode === undefined ? undefined : warehouseZoneByCode(parsed.zoneCode);
+  const zonePatch =
+    parsed.zoneCode === undefined
+      ? {}
+      : { zoneCode: zone?.code ?? null, stockRole: zone?.stockRole ?? null };
   await db
     .insert(warehouseFulfillmentRegionMaps)
     .values({
       warehouseCode: parsed.warehouseCode,
       fulfillmentRegion: parsed.fulfillmentRegion,
+      zoneCode: zone?.code ?? null,
+      stockRole: zone?.stockRole ?? null,
       updatedAt: now,
     })
     .onConflictDoUpdate({
       target: warehouseFulfillmentRegionMaps.warehouseCode,
-      set: { fulfillmentRegion: parsed.fulfillmentRegion, updatedAt: now },
+      set: { fulfillmentRegion: parsed.fulfillmentRegion, ...zonePatch, updatedAt: now },
     });
   invalidateRegionMappingCache();
   return c.json({
     warehouseCode: parsed.warehouseCode,
     fulfillmentRegion: parsed.fulfillmentRegion,
+    zoneCode: zone?.code ?? parsed.zoneCode ?? null,
+    stockRole: zone?.stockRole ?? null,
+    zoneLabel: zone?.label ?? null,
   });
 });
 
@@ -205,10 +228,29 @@ regionMappingRoutes.post('/region-mapping/warehouses/import',  async (c) => {
     for (const row of parsed.rows) {
       await tx
         .insert(warehouseFulfillmentRegionMaps)
-        .values({ warehouseCode: row.key, fulfillmentRegion: row.region, updatedAt: now })
+        .values({
+          warehouseCode: row.key,
+          fulfillmentRegion: row.region,
+          ...(row.zoneCode !== undefined
+            ? {
+                zoneCode: warehouseZoneByCode(row.zoneCode)?.code ?? null,
+                stockRole: warehouseZoneByCode(row.zoneCode)?.stockRole ?? null,
+              }
+            : {}),
+          updatedAt: now,
+        })
         .onConflictDoUpdate({
           target: warehouseFulfillmentRegionMaps.warehouseCode,
-          set: { fulfillmentRegion: row.region, updatedAt: now },
+          set: {
+            fulfillmentRegion: row.region,
+            ...(row.zoneCode !== undefined
+              ? {
+                  zoneCode: warehouseZoneByCode(row.zoneCode)?.code ?? null,
+                  stockRole: warehouseZoneByCode(row.zoneCode)?.stockRole ?? null,
+                }
+              : {}),
+            updatedAt: now,
+          },
         });
     }
   });

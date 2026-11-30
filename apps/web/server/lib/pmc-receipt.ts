@@ -1,6 +1,5 @@
 import { eq, and } from 'drizzle-orm';
-import { db, pmcPlans, pmcPlanItems, pmcReceipts, inventoryRecords } from '@scm/db';
-import { getLatestInventorySnapshot } from './inventory-snapshot.js';
+import { db, pmcPlans, pmcPlanItems, pmcReceipts } from '@scm/db';
 
 export type ReceivePmcItemInput = {
   planId: string;
@@ -12,6 +11,17 @@ export type ReceivePmcItemInput = {
   idempotencyKey?: string;
   userId: string;
 };
+
+/** 历史：到货从在途转入可售。Phase 3 起 pmc_receipt 不再写台账，保留纯函数供测试/对照。 */
+export function receiptInventoryQty(
+  snapshot: { qtyAvailable: number; qtyInTransit: number },
+  qtyReceived: number,
+): { qtyAvailable: number; qtyInTransit: number } {
+  return {
+    qtyAvailable: snapshot.qtyAvailable + qtyReceived,
+    qtyInTransit: Math.max(0, snapshot.qtyInTransit - qtyReceived),
+  };
+}
 
 export async function receivePmcPlanItem(input: ReceivePmcItemInput) {
   if (!Number.isInteger(input.qtyReceived) || input.qtyReceived <= 0) {
@@ -62,21 +72,6 @@ export async function receivePmcPlanItem(input: ReceivePmcItemInput) {
   }
 
   const receivedDate = input.receivedDate ?? new Date().toISOString().slice(0, 10);
-  const snapshot = await getLatestInventorySnapshot(item.skuId, warehouseCode);
-
-  const [inventoryRecord] = await db
-    .insert(inventoryRecords)
-    .values({
-      skuId: item.skuId,
-      warehouse: warehouseCode,
-      qtyAvailable: snapshot.qtyAvailable + input.qtyReceived,
-      qtyInTransit: snapshot.qtyInTransit,
-      qtyInProduction: 0,
-      recordedDate: receivedDate,
-      source: 'pmc_receipt',
-      createdBy: input.userId,
-    })
-    .returning();
 
   const [receipt] = await db
     .insert(pmcReceipts)
@@ -87,7 +82,7 @@ export async function receivePmcPlanItem(input: ReceivePmcItemInput) {
       warehouseCode,
       qtyReceived: input.qtyReceived,
       receivedDate,
-      inventoryRecordId: inventoryRecord.id,
+      inventoryRecordId: null,
       idempotencyKey: input.idempotencyKey?.trim() || null,
       createdBy: input.userId,
     })
@@ -127,7 +122,7 @@ export async function receivePmcPlanItem(input: ReceivePmcItemInput) {
   return {
     receipt,
     planItem: updatedItem,
-    inventoryRecord,
+    inventoryRecord: null,
     planStatus: nextPlanStatus,
     duplicate: false,
   };

@@ -130,6 +130,8 @@ export function normalizeStationFromReport(raw?: string | null): string {
     value.includes('荷兰') ||
     value.includes('波兰') ||
     value.includes('欧洲') ||
+    value.includes('墨西哥') ||
+    value.includes('巴西') ||
     upper.includes('GERMANY') ||
     upper.includes('FRANCE') ||
     upper.includes('ITALY') ||
@@ -139,6 +141,8 @@ export function normalizeStationFromReport(raw?: string | null): string {
     upper.includes('NETHERLANDS') ||
     upper.includes('POLAND') ||
     upper.includes('EUROPE') ||
+    upper.includes('MEXICO') ||
+    upper.includes('BRAZIL') ||
     /\b(DE|FR|IT|ES|IE|BE|NL|PL|EU)\b/.test(upper)
   ) {
     return 'EU';
@@ -146,8 +150,6 @@ export function normalizeStationFromReport(raw?: string | null): string {
   if (
     value.includes('美国') ||
     value.includes('加拿大') ||
-    value.includes('墨西哥') ||
-    value.includes('巴西') ||
     /\bUS\b/.test(upper) ||
     /\bUSA\b/.test(upper) ||
     upper.includes('CANADA') ||

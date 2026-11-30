@@ -1,0 +1,257 @@
+[
+  {
+    "name": "health",
+    "path": "/api/health",
+    "status": 200,
+    "ms": 12266,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "security_headers",
+    "headers": {
+      "content-security-policy": null,
+      "x-frame-options": null,
+      "x-content-type-options": null,
+      "referrer-policy": null
+    }
+  },
+  {
+    "name": "anonymous denied",
+    "path": "/api/skus",
+    "status": 401,
+    "ms": 30,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "anonymous denied",
+    "path": "/api/inventory",
+    "status": 401,
+    "ms": 14,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "anonymous denied",
+    "path": "/api/users",
+    "status": 401,
+    "ms": 10,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "anonymous denied",
+    "path": "/api/sales-forecasts/versions",
+    "status": 401,
+    "ms": 6,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "anonymous denied",
+    "path": "/api/downloads",
+    "status": 401,
+    "ms": 5,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "cron invalid secret",
+    "path": "/api/tasks/stock-alert",
+    "status": 401,
+    "ms": 11,
+    "expected": [
+      401
+    ],
+    "pass": true,
+    "message": "Unauthorized",
+    "contentType": "application/json"
+  },
+  {
+    "name": "login invalid JSON",
+    "path": "/api/auth/login",
+    "status": 500,
+    "ms": 38,
+    "expected": [
+      400
+    ],
+    "pass": false,
+    "message": "Internal Server Error",
+    "contentType": "application/json"
+  },
+  {
+    "name": "login invalid field type",
+    "path": "/api/auth/login",
+    "status": 500,
+    "ms": 30,
+    "expected": [
+      400
+    ],
+    "pass": false,
+    "message": "Internal Server Error",
+    "contentType": "application/json"
+  },
+  {
+    "name": "register short password",
+    "path": "/api/auth/register",
+    "status": 400,
+    "ms": 16,
+    "expected": [
+      400
+    ],
+    "pass": true,
+    "message": "密码至少 8 位",
+    "contentType": "application/json"
+  },
+  {
+    "name": "local bootstrap admin login",
+    "path": "/api/auth/login",
+    "status": 200,
+    "ms": 262,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "cookie_attributes",
+    "httpOnly": true,
+    "secure": false,
+    "sameSiteLax": true
+  },
+  {
+    "name": "admin read",
+    "path": "/api/me",
+    "status": 200,
+    "ms": 20,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/menus",
+    "status": 200,
+    "ms": 59,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/skus?page=1&pageSize=5",
+    "status": 200,
+    "ms": 191,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/skus?page=abc&pageSize=-1",
+    "status": 200,
+    "ms": 87,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/users?page=1&pageSize=5",
+    "status": 200,
+    "ms": 37,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/sales-forecasts/versions?page=1&pageSize=5",
+    "status": 200,
+    "ms": 16,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "text/html; charset=utf-8"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/reorder/suggestions?page=1&pageSize=5",
+    "status": 200,
+    "ms": 466,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "admin read",
+    "path": "/api/downloads?page=1&pageSize=5",
+    "status": 200,
+    "ms": 27,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "logout",
+    "path": "/api/auth/logout",
+    "status": 200,
+    "ms": 19,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "contentType": "application/json"
+  },
+  {
+    "name": "old cookie after logout",
+    "path": "/api/me",
+    "status": 200,
+    "ms": 8,
+    "expected": [
+      401
+    ],
+    "pass": false,
+    "contentType": "application/json"
+  }
+]

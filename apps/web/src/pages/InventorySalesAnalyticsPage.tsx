@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, forwardRef } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type {
   InventorySalesAnalyticsOverview,
@@ -10,6 +11,20 @@ import type {
 import { PageHeader } from '@/components/PageHeader';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
 import { ListPagination } from '@/components/ListPagination';
+import {
+  inventoryKpiLabelClass,
+  inventoryKpiValueClass,
+  inventoryTableFrameClass,
+  inventoryTableHeadClass,
+  inventoryTableTdClass,
+  inventoryTableTdMonoClass,
+  inventoryTableThClass,
+} from '@/components/InventoryTabShell';
+import {
+  POOL_IDS,
+  SupplyPoolSections,
+  groupLotsByPool,
+} from '@/components/inventory-pool-lot-tables';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -19,9 +34,31 @@ import {
   DataQueryToolbar,
 } from '@/components/data-query';
 import { Input } from '@/components/ui/input';
+import { POOL_DISPLAY_LABEL } from '@/lib/inventory-pool-labels';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
+import {
+  resolveUnallocatedTransferDocNo,
+  transferDetailHref,
+} from '@/lib/unallocated-transfer-link';
 import { useProductScope } from '@/lib/product-scope';
+import type { ProductScope } from '@/lib/product-scope';
 import { useCurrentUser } from '@/hooks/useAuth';
 import { cn, formatDateTimeCst } from '@/lib/utils';
+import { CUBE_FULFILLMENT_REGIONS, cubeWarehouseLabel } from '../../server/lib/warehouse-zone';
+
+const LOTS_PER_POOL_CAP = 200;
+
+/** 与库存周转表一致：单元格内边距；首列略多左留白 */
+const thTextClass = cn(inventoryTableThClass, 'px-4 py-2.5 first:pl-5');
+const thNumClass = cn(inventoryTableThClass, 'px-4 py-2.5 text-right');
+const tdTextClass = cn(inventoryTableTdClass, 'whitespace-nowrap px-4 py-2.5 first:pl-5');
+const tdMonoClass = cn(inventoryTableTdMonoClass, 'whitespace-nowrap px-4 py-2.5 first:pl-5');
+const tdNumClass = cn(
+  inventoryTableTdClass,
+  'whitespace-nowrap px-4 py-2.5 text-right font-numeric tabular-nums',
+);
+const filterSelectClass =
+  'flex h-9 w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm text-text-main';
 
 const DEFAULT_PAGE_SIZE = 20;
 
@@ -58,28 +95,36 @@ const RISK_TONE: Record<string, string> = {
 
 /** 主表列顺序；title 供鼠标悬停释义 */
 const TABLE_COLUMNS: Array<{ key: string; label: string; tip: string }> = [
-  { key: 'sku', label: 'SKU', tip: '商品编码；一行代表该 SKU 在某一物理仓的存销快照。' },
+  { key: 'sku', label: 'SKU', tip: '商品编码；一行代表该 SKU 在某一仓区的存销快照。' },
   {
     key: 'warehouse',
-    label: '仓',
-    tip: '物理仓编码（如美东/美西/欧）。无销售占比可拆时可能为 OVERSEAS（未分仓）。',
+    label: '仓区',
+    tip: '周转仓区（美东、美西、德国、平台仓_欧等）。无销售占比可拆时显示未分仓。',
   },
   {
     key: 'effectiveQty',
     label: '有效供给',
-    tip: '该仓可参与规划的供给量（可售+在途等，与库存总览/补货同口径）；覆盖天数的分子。不含国内未发。',
+    tip: '该仓可参与规划的供给量（海外库存可售+调拨在途等，与补货/规划同源事实表）；覆盖天数的分子。不含国内未发。',
   },
   {
     key: 'qtyDomesticUnshipped',
     label: '国内未发',
-    tip: '已下单供应商未发出（IN-PRODUCTION 在产池）。SKU 级数量，同 SKU 各仓行相同；不计入有效供给与预计可售天数。',
+    tip: '采购跟单白名单（待入库/部分入库/生产中）合计，落 IN-PRODUCTION。SKU 级数量，同 SKU 各仓行相同；不计入分仓有效供给与预计可售天数。',
   },
-  { key: 'sales7d', label: '7d', tip: '近 7 天销量按该仓销售占比分摊后的合计。' },
-  { key: 'sales14d', label: '14d', tip: '近 14 天销量按该仓销售占比分摊后的合计。' },
+  {
+    key: 'sales7d',
+    label: '7d',
+    tip: '近 7 天销量。美国销量只进美国仓区，欧洲（含墨西哥、巴西）只进德国和平台仓_欧，再按该区域内的销售占比分摊。',
+  },
+  {
+    key: 'sales14d',
+    label: '14d',
+    tip: '近 14 天销量，分摊口径与 7 天相同。',
+  },
   {
     key: 'sales30d',
     label: '30d',
-    tip: '近 30 天销量按该仓销售占比分摊后的合计；同 SKU 各仓之和约等于 SKU 总销量。',
+    tip: '近 30 天销量，分摊口径与 7 天相同。英国、加拿大没有周转列，不摊进美欧仓，因此各仓之和可以小于 SKU 总销量。',
   },
   {
     key: 'avgDaily30d',
@@ -103,12 +148,11 @@ const TABLE_COLUMNS: Array<{ key: string; label: string; tip: string }> = [
   },
 ];
 
-type FacetDim = 'risk' | 'warehouse' | 'category' | 'lifecycle' | 'coverBand';
+type FacetDim = 'risk' | 'warehouse' | 'lifecycle' | 'coverBand';
 
 const FACET_TABS: Array<{ key: FacetDim; label: string }> = [
   { key: 'risk', label: '主风险' },
-  { key: 'warehouse', label: '物理仓' },
-  { key: 'category', label: '品类' },
+  { key: 'warehouse', label: '仓区' },
   { key: 'lifecycle', label: '生命周期' },
   { key: 'coverBand', label: '覆盖组距' },
 ];
@@ -116,9 +160,10 @@ const FACET_TABS: Array<{ key: FacetDim; label: string }> = [
 type AppliedFilters = {
   q: string;
   warehouseCodes: string[];
-  categories: string[];
+  projectGroups: string[];
   lifecycles: string[];
   salesCountry: string;
+  fulfillmentRegion: string;
   primaryRisk: string;
   coverBand: string;
   /** true=隐藏无库存且无近30d销量；默认 true */
@@ -142,11 +187,13 @@ function FilterMultiSelect({
   options,
   selected,
   onChange,
+  fullWidth = false,
 }: {
   label: string;
   options: MultiOption[];
   selected: string[];
   onChange: (next: string[]) => void;
+  fullWidth?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -166,20 +213,25 @@ function FilterMultiSelect({
         : `已选 ${selected.length}`;
 
   return (
-    <div className="relative min-w-[160px]">
-      <p className="mb-1 text-sm text-text-sub">{label}</p>
+    <div
+      className={cn(
+        'relative flex min-w-0 flex-col gap-1 text-sm',
+        fullWidth ? 'w-full' : 'min-w-[9rem]',
+      )}
+    >
+      <span className="block text-text-sub">{label}</span>
       <Button
         type="button"
         variant="outline"
         size="sm"
-        className="h-9 w-full justify-between font-normal"
+        className={cn('h-9 justify-between font-normal', fullWidth ? 'w-full' : 'w-36')}
         onClick={() => setOpen((v) => !v)}
       >
         <span className="truncate">{summary}</span>
         <span className="text-text-hint">▾</span>
       </Button>
       {open && (
-        <div className="absolute z-30 mt-1 w-56 rounded-md border border-border bg-card p-2 shadow-card">
+        <div className="absolute left-0 top-full z-40 mt-1 w-full min-w-[14rem] rounded-md border border-border bg-card p-2 shadow-card">
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -259,9 +311,10 @@ export function InventorySalesAnalyticsPage() {
 
   const [q, setQ] = useState('');
   const [warehouseCodes, setWarehouseCodes] = useState<string[]>([]);
-  const [categories, setCategories] = useState<string[]>([]);
+  const [projectGroups, setProjectGroups] = useState<string[]>([]);
   const [lifecycles, setLifecycles] = useState<string[]>([]);
   const [salesCountry, setSalesCountry] = useState('');
+  const [fulfillmentRegion, setFulfillmentRegion] = useState('');
   const [primaryRisk, setPrimaryRisk] = useState('');
   const [coverBand, setCoverBand] = useState('');
   const [hideIdle, setHideIdle] = useState(true);
@@ -271,9 +324,10 @@ export function InventorySalesAnalyticsPage() {
   const [applied, setApplied] = useState<AppliedFilters>({
     q: '',
     warehouseCodes: [],
-    categories: [],
+    projectGroups: [],
     lifecycles: [],
     salesCountry: '',
+    fulfillmentRegion: '',
     primaryRisk: '',
     coverBand: '',
     hideIdle: true,
@@ -315,10 +369,11 @@ export function InventorySalesAnalyticsPage() {
   const filterParams = {
     q: applied.q || undefined,
     warehouseCodes: applied.warehouseCodes.length ? applied.warehouseCodes : undefined,
-    categories: applied.categories.length ? applied.categories : undefined,
+    projectGroups: applied.projectGroups.length ? applied.projectGroups : undefined,
     lifecycles: applied.lifecycles.length ? applied.lifecycles : undefined,
     primaryRisk: applied.primaryRisk || undefined,
     salesCountry: applied.salesCountry || undefined,
+    fulfillmentRegion: applied.fulfillmentRegion || undefined,
     coverBand: applied.coverBand || undefined,
     includeIdle: applied.hideIdle ? undefined : true,
     productScope,
@@ -375,9 +430,10 @@ export function InventorySalesAnalyticsPage() {
   const syncDraftFromApplied = (next: AppliedFilters) => {
     setQ(next.q);
     setWarehouseCodes(next.warehouseCodes);
-    setCategories(next.categories);
+    setProjectGroups(next.projectGroups);
     setLifecycles(next.lifecycles);
     setSalesCountry(next.salesCountry);
+    setFulfillmentRegion(next.fulfillmentRegion);
     setPrimaryRisk(next.primaryRisk);
     setCoverBand(next.coverBand);
     setHideIdle(next.hideIdle);
@@ -389,9 +445,10 @@ export function InventorySalesAnalyticsPage() {
       ({
         q,
         warehouseCodes,
-        categories,
+        projectGroups,
         lifecycles,
         salesCountry,
+        fulfillmentRegion,
         primaryRisk,
         coverBand,
         hideIdle,
@@ -407,8 +464,6 @@ export function InventorySalesAnalyticsPage() {
       next.primaryRisk = applied.primaryRisk === bucket.key ? '' : bucket.key;
     } else if (dim === 'warehouse') {
       next.warehouseCodes = toggleMultiValue(applied.warehouseCodes, bucket.key);
-    } else if (dim === 'category') {
-      next.categories = toggleMultiValue(applied.categories, bucket.key);
     } else if (dim === 'lifecycle') {
       next.lifecycles = toggleMultiValue(applied.lifecycles, bucket.key);
     } else {
@@ -421,7 +476,7 @@ export function InventorySalesAnalyticsPage() {
     applyFilters({
       ...applied,
       warehouseCodes: [],
-      categories: [],
+      projectGroups: [],
       lifecycles: [],
       primaryRisk: '',
       coverBand: '',
@@ -430,21 +485,14 @@ export function InventorySalesAnalyticsPage() {
 
   const warehouseOptions = useMemo<MultiOption[]>(() => {
     const fromMeta = statusQuery.data?.ready?.meta?.warehouses ?? [];
-    if (fromMeta.length) return fromMeta.map((code) => ({ value: code, label: code }));
+    if (fromMeta.length) {
+      return fromMeta.map((code) => ({ value: code, label: cubeWarehouseLabel(code) }));
+    }
     return (facetOptionsQuery.data?.breakdowns.byWarehouse ?? []).map((b) => ({
       value: b.key,
       label: b.label,
     }));
   }, [statusQuery.data?.ready?.meta?.warehouses, facetOptionsQuery.data]);
-
-  const categoryOptions = useMemo<MultiOption[]>(
-    () =>
-      (facetOptionsQuery.data?.breakdowns.byCategory ?? []).map((b) => ({
-        value: b.key,
-        label: b.label,
-      })),
-    [facetOptionsQuery.data],
-  );
 
   const lifecycleOptions = useMemo<MultiOption[]>(
     () =>
@@ -490,13 +538,14 @@ export function InventorySalesAnalyticsPage() {
   const overview = overviewQuery.data;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <PageHeader
+        className="mb-0"
         title="存销分析"
-        description="经营指挥台：销量 / 库存 / 覆盖 / 健康 + 五维归类下钻。"
+        description="已识别的销量按履约区域分摊：美国只进美国仓区，欧洲（含墨西哥、巴西）只进德国和平台仓_欧。英国、加拿大不摊进美欧仓。尚未识别区域的历史销量仍按原占比分摊。重建 Cube 后生效。"
       >
-        <div className="flex flex-wrap items-center justify-end gap-3">
-          <p className="text-sm text-text-sub">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-3">
+          <p className="text-sm leading-9 text-text-sub">
             {ready?.snapshotDate ? `快照 ${ready.snapshotDate}` : '尚未生成'}
             {ready?.finishedAt ? ` · 生成于 ${formatDateTimeCst(ready.finishedAt)}` : ''}
           </p>
@@ -509,7 +558,7 @@ export function InventorySalesAnalyticsPage() {
       {statusBanner && (
         <div
           className={cn(
-            'rounded-md border px-3 py-2 text-sm',
+            'rounded-md border px-4 py-3 text-sm',
             statusBanner.tone === 'red'
               ? 'border-red-200 bg-red-50 text-red-700'
               : 'border-amber-200 bg-amber-50 text-amber-700',
@@ -520,12 +569,13 @@ export function InventorySalesAnalyticsPage() {
         </div>
       )}
 
+      <ProductScopeSwitch />
+
       <DataQuerySection>
-        <ProductScopeSwitch />
-        <DataQueryToolbar>
-          <DataQueryField label="SKU（可多个）">
+        <DataQueryToolbar className="grid w-full grid-cols-1 items-end gap-x-4 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
+          <DataQueryField label="SKU（可多个）" className="min-w-0 w-full">
             <Input
-              className="h-9 w-56 font-mono"
+              className="h-9 w-full font-mono"
               placeholder="多个用逗号或空格分隔"
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -533,34 +583,52 @@ export function InventorySalesAnalyticsPage() {
             />
           </DataQueryField>
           <FilterMultiSelect
-            label="仓库（可多选）"
+            label="仓区（可多选）"
             options={warehouseOptions}
             selected={warehouseCodes}
             onChange={setWarehouseCodes}
+            fullWidth
           />
-          <FilterMultiSelect
-            label="品类（可多选）"
-            options={categoryOptions}
-            selected={categories}
-            onChange={setCategories}
-          />
+          <DataQueryField label="履约区域" className="min-w-0 w-full">
+            <select
+              className={filterSelectClass}
+              value={fulfillmentRegion}
+              onChange={(e) => setFulfillmentRegion(e.target.value)}
+            >
+              <option value="">全部</option>
+              {CUBE_FULFILLMENT_REGIONS.map((region) => (
+                <option key={region.code} value={region.code}>
+                  {region.label}
+                </option>
+              ))}
+            </select>
+          </DataQueryField>
+          <DataQueryField label="项目组（可多选）" className="min-w-0 w-full">
+            <ProjectGroupSearchSelect
+              value={projectGroups}
+              onChange={setProjectGroups}
+              placeholder="搜索项目组…"
+              className="w-full"
+            />
+          </DataQueryField>
           <FilterMultiSelect
             label="生命周期（可多选）"
             options={lifecycleOptions}
             selected={lifecycles}
             onChange={setLifecycles}
+            fullWidth
           />
-          <DataQueryField label="销售国家">
+          <DataQueryField label="销售国家" className="min-w-0 w-full">
             <Input
-              className="h-9 w-36"
+              className="h-9 w-full"
               placeholder="可选"
               value={salesCountry}
               onChange={(e) => setSalesCountry(e.target.value)}
             />
           </DataQueryField>
-          <DataQueryField label="主风险">
+          <DataQueryField label="主风险" className="min-w-0 w-full">
             <select
-              className="flex h-9 w-36 rounded-md border border-border bg-card px-2 text-sm"
+              className={filterSelectClass}
               value={primaryRisk}
               onChange={(e) => setPrimaryRisk(e.target.value)}
             >
@@ -572,9 +640,9 @@ export function InventorySalesAnalyticsPage() {
               ))}
             </select>
           </DataQueryField>
-          <DataQueryField label="覆盖组距">
+          <DataQueryField label="覆盖组距" className="min-w-0 w-full">
             <select
-              className="flex h-9 w-36 rounded-md border border-border bg-card px-2 text-sm"
+              className={filterSelectClass}
               value={coverBand}
               onChange={(e) => setCoverBand(e.target.value)}
             >
@@ -586,14 +654,22 @@ export function InventorySalesAnalyticsPage() {
               ))}
             </select>
           </DataQueryField>
-          <DataQuerySubmitButton onClick={() => applyFilters()} />
-          <Button variant="outline" className="shrink-0" onClick={clearFacetFilters}>
+        </DataQueryToolbar>
+        <div className="flex flex-wrap items-center gap-3 border-t border-border/70 pt-4">
+          <DataQuerySubmitButton size="sm" onClick={() => applyFilters()} />
+          <Button type="button" variant="outline" size="sm" onClick={clearFacetFilters}>
             清除归类筛选
           </Button>
-          <Button variant="outline" className="shrink-0" disabled={exporting || !hasReady} onClick={onExport}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exporting || !hasReady}
+            onClick={onExport}
+          >
             {exporting ? '导出中…' : '导出 CSV'}
           </Button>
-        </DataQueryToolbar>
+        </div>
       </DataQuerySection>
 
       <CommandTotals overview={overview} loading={overviewQuery.isLoading} />
@@ -608,17 +684,17 @@ export function InventorySalesAnalyticsPage() {
       />
 
       <Card>
-        <CardHeader className="pb-2">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0 space-y-1">
-              <CardTitle className="text-base">明细下钻（SKU×仓）</CardTitle>
-              <p className="text-xs text-text-hint">
+        <CardHeader>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 space-y-1.5">
+              <CardTitle>明细下钻（SKU×仓）</CardTitle>
+              <p className="text-sm font-normal text-text-sub">
                 每一行 = 一个 SKU 在一个物理仓的存销快照。上方「命中行数」与本表分页总数相同，均来自当前筛选下的行计数（不是
                 SKU 去重数）。健康监控中的缺货/滞销/失衡/未分配，也是对本表「主风险」列按行汇总。
               </p>
             </div>
             <label
-              className="mt-0.5 flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-text-hint hover:text-text-sub"
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 text-sm text-text-sub"
               title="默认隐藏：有效供给=0 且近30日销量=0。取消勾选可调出这些空闲行。"
             >
               <input
@@ -631,39 +707,48 @@ export function InventorySalesAnalyticsPage() {
             </label>
           </div>
         </CardHeader>
-        <CardContent className="p-0">
-          <div className="max-h-[min(70vh,720px)] overflow-x-auto overflow-y-auto overscroll-x-contain">
+        {/* 与库存周转一致：保留 CardContent 两侧留白，表在框内滚动，不贴卡片边 */}
+        <CardContent className="space-y-4">
+          <div
+            className={cn(
+              inventoryTableFrameClass,
+              'max-h-[min(70vh,720px)] overflow-y-auto overscroll-x-contain',
+            )}
+          >
             <table className="w-max min-w-full border-collapse text-sm">
-              <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur">
+              <thead className={cn(inventoryTableHeadClass, 'sticky top-0 z-10')}>
                 <tr>
-                  {TABLE_COLUMNS.map((col) => (
-                    <th
-                      key={col.key}
-                      title={col.tip}
-                      className="cursor-help whitespace-nowrap border-b px-3 py-2 text-left font-medium"
-                    >
-                      {col.label}
-                    </th>
-                  ))}
+                  {TABLE_COLUMNS.map((col) => {
+                    const numeric = !['sku', 'warehouse', 'primaryRisk'].includes(col.key);
+                    return (
+                      <th
+                        key={col.key}
+                        title={col.tip}
+                        className={cn('cursor-help', numeric ? thNumClass : thTextClass)}
+                      >
+                        {col.label}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
                 {rowsQuery.isLoading ? (
                   <tr>
-                    <td className="px-3 py-6 text-muted-foreground" colSpan={11}>
+                    <td className={cn(tdTextClass, 'py-6 text-text-hint')} colSpan={11}>
                       加载中…
                     </td>
                   </tr>
                 ) : rowsQuery.isError ? (
                   <tr>
-                    <td className="px-3 py-6 text-red-600" colSpan={11}>
+                    <td className={cn(tdTextClass, 'py-6 text-red-600')} colSpan={11}>
                       加载失败：
                       {rowsQuery.error instanceof Error ? rowsQuery.error.message : '未知错误'}
                     </td>
                   </tr>
                 ) : !data?.items.length ? (
                   <tr>
-                    <td className="px-3 py-6 text-muted-foreground" colSpan={11}>
+                    <td className={cn(tdTextClass, 'py-6 text-text-hint')} colSpan={11}>
                       暂无数据{!hasReady ? '（请先生成 Cube）' : ''}
                     </td>
                   </tr>
@@ -671,28 +756,28 @@ export function InventorySalesAnalyticsPage() {
                   data.items.map((item) => (
                     <tr
                       key={item.id}
-                      className="cursor-pointer border-b hover:bg-muted/40"
+                      className="cursor-pointer border-b border-border/60 hover:bg-muted/40"
                       onClick={() => setDrawerSkuId(item.skuId)}
                     >
-                      <td className="whitespace-nowrap px-3 py-2">{item.skuCode}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{item.warehouseCode}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtInt(item.effectiveQty)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        {fmtInt(item.qtyDomesticUnshipped)}
+                      <td className={tdMonoClass}>{item.skuCode}</td>
+                      <td className={tdTextClass}>
+                        {cubeWarehouseLabel(item.warehouseCode)}
                       </td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtInt(item.sales7d)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtInt(item.sales14d)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtInt(item.sales30d)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtNum(item.avgDaily30d)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">{fmtNum(item.coverDays)}</td>
-                      <td className="whitespace-nowrap px-3 py-2">
+                      <td className={tdNumClass}>{fmtInt(item.effectiveQty)}</td>
+                      <td className={tdNumClass}>{fmtInt(item.qtyDomesticUnshipped)}</td>
+                      <td className={tdNumClass}>{fmtInt(item.sales7d)}</td>
+                      <td className={tdNumClass}>{fmtInt(item.sales14d)}</td>
+                      <td className={tdNumClass}>{fmtInt(item.sales30d)}</td>
+                      <td className={tdNumClass}>{fmtNum(item.avgDaily30d)}</td>
+                      <td className={tdNumClass}>{fmtNum(item.coverDays)}</td>
+                      <td className={tdNumClass}>
                         {item.sellThrough30d == null
                           ? '—'
                           : `${(item.sellThrough30d * 100).toFixed(1)}%`}
                       </td>
                       <td
                         className={cn(
-                          'whitespace-nowrap px-3 py-2',
+                          tdTextClass,
                           item.primaryRisk ? (RISK_TONE[item.primaryRisk] ?? '') : '',
                         )}
                       >
@@ -704,18 +789,16 @@ export function InventorySalesAnalyticsPage() {
               </tbody>
             </table>
           </div>
-          <div className="border-t p-3">
-            <ListPagination
-              page={page}
-              pageSize={pageSize}
-              total={data?.total ?? 0}
-              onPageChange={setPage}
-              onPageSizeChange={(size) => {
-                setPageSize(size);
-                setPage(1);
-              }}
-            />
-          </div>
+          <ListPagination
+            page={page}
+            pageSize={pageSize}
+            total={data?.total ?? 0}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
         </CardContent>
       </Card>
 
@@ -723,6 +806,7 @@ export function InventorySalesAnalyticsPage() {
         ref={detailDialogRef}
         loading={skuDetailQuery.isLoading}
         skuId={drawerSkuId}
+        productScope={productScope}
         rows={skuDetailQuery.data?.rows ?? []}
         queryReconcile={skuDetailQuery.data?.queryReconcile ?? null}
         onClose={() => setDrawerSkuId(null)}
@@ -748,15 +832,15 @@ function CommandTotals({
   const cards = [
     {
       key: 'sold',
-      label: `近30d销量（截至${asOfLabel}）`,
-      tip: '当前筛选下，按仓销售占比分摊后的近 30 日销量合计；副文案为同期 7 日 / 14 日窗口。截至日为销量窗口截止日（业务日−2，因当天及昨天销量通常尚未入湖）。',
+      label: '近 30d 销量',
+      tip: `当前筛选下，按仓销售占比分摊后的近 30 日销量合计；副文案为同期 7 日 / 14 日窗口。截至日为销量窗口截止日（业务日−2，因当天及昨天销量通常尚未入湖）。截至 ${asOfLabel}。`,
       value: loading ? '…' : fmtInt(t?.sales30dSum),
-      sub: loading ? '' : `7d ${fmtInt(t?.sales7dSum)} · 14d ${fmtInt(t?.sales14dSum)}`,
+      sub: loading ? '' : `截至 ${asOfLabel} · 7d ${fmtInt(t?.sales7dSum)} · 14d ${fmtInt(t?.sales14dSum)}`,
     },
     {
       key: 'stock',
-      label: '当前库存（可售+在途，不含国内工厂未发出）',
-      tip: '当前筛选下「有效供给」合计，与库存总览/补货规划同口径：可售 + 在途等；不含国内未发（已下单供应商未发出，见明细列）。命中行数见下方明细表说明。',
+      label: '当前有效供给',
+      tip: '当前筛选下「有效供给」合计，与补货/规划同源：海外库存可售 + 调拨在途等；不含国内未发（见明细列）。命中行数见下方明细表说明。',
       value: loading ? '…' : fmtInt(t?.effectiveQtySum),
       sub: loading ? '' : `命中 ${fmtInt(t?.rowCount)} 行（= 下方明细总行数）`,
     },
@@ -774,7 +858,7 @@ function CommandTotals({
     {
       key: 'health',
       label: '健康监控',
-      tip: '是的：数字来自下方明细「主风险」列，在同一筛选下按行计数。大数字 = 缺货+滞销+失衡+未分配之和（一行只记一种主风险；无主风险的行不计入）。',
+      tip: '数字来自下方明细「主风险」列，在同一筛选下按行计数。大数字 = 缺货+滞销+失衡+未分配之和（一行只记一种主风险；无主风险的行不计入）。',
       value: loading
         ? '…'
         : fmtInt(
@@ -785,18 +869,22 @@ function CommandTotals({
           ),
       sub: loading
         ? ''
-        : `缺货 ${fmtInt(t?.stockoutRisk)} · 滞销 ${fmtInt(t?.slowMoving)} · 失衡 ${fmtInt(t?.imbalance)} · 未分配 ${fmtInt(t?.unallocated)}（均来自下方行）`,
+        : `缺货 ${fmtInt(t?.stockoutRisk)} · 滞销 ${fmtInt(t?.slowMoving)} · 失衡 ${fmtInt(t?.imbalance)} · 未分配 ${fmtInt(t?.unallocated)}`,
     },
   ];
 
   return (
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid items-stretch gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {cards.map((kpi) => (
         <Card key={kpi.key} title={kpi.tip} className="cursor-help">
-          <CardContent className="pt-6">
-            <p className="text-sm leading-snug text-text-sub">{kpi.label}</p>
-            <p className="mt-1 text-2xl font-semibold text-text-main">{kpi.value}</p>
-            {kpi.sub ? <p className="mt-1 text-xs text-text-hint">{kpi.sub}</p> : null}
+          <CardContent className="flex min-h-[8rem] flex-col px-6 pb-5 pt-6">
+            <p className={inventoryKpiLabelClass}>{kpi.label}</p>
+            <p className={cn(inventoryKpiValueClass, 'mt-2')}>{kpi.value}</p>
+            {kpi.sub ? (
+              <p className="mt-auto pt-2 text-sm leading-snug text-text-hint line-clamp-2">
+                {kpi.sub}
+              </p>
+            ) : null}
           </CardContent>
         </Card>
       ))}
@@ -824,7 +912,6 @@ function BreakdownPanel({
     if (!b) return [] as InventorySalesBreakdownBucket[];
     if (facetDim === 'risk') return b.byRisk;
     if (facetDim === 'warehouse') return b.byWarehouse;
-    if (facetDim === 'category') return b.byCategory;
     if (facetDim === 'lifecycle') return b.byLifecycle;
     return b.byCoverBand;
   }, [overview, facetDim]);
@@ -832,28 +919,31 @@ function BreakdownPanel({
   const activeKeys = useMemo(() => {
     if (facetDim === 'risk') return applied.primaryRisk ? new Set([applied.primaryRisk]) : new Set<string>();
     if (facetDim === 'warehouse') return new Set(applied.warehouseCodes);
-    if (facetDim === 'category') return new Set(applied.categories);
     if (facetDim === 'lifecycle') return new Set(applied.lifecycles);
     return applied.coverBand ? new Set([applied.coverBand]) : new Set<string>();
   }, [facetDim, applied]);
 
   return (
     <Card>
-      <CardHeader className="pb-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-base">五维归类</CardTitle>
-          <p className="text-xs text-text-hint">
-            同一筛选下互斥分组；仓/品类/生命周期点击可多选叠加，再点取消
-          </p>
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <CardTitle>五维归类</CardTitle>
+            <p className="text-sm font-normal text-text-sub">
+              同一筛选下互斥分组；仓区/生命周期点击可多选叠加，再点取消
+            </p>
+          </div>
         </div>
-        <nav className="mt-2 flex flex-wrap gap-1 border-b border-border">
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <nav className="flex flex-wrap gap-1 border-b border-border">
           {FACET_TABS.map((tab) => (
             <button
               key={tab.key}
               type="button"
               onClick={() => onFacetDimChange(tab.key)}
               className={cn(
-                'relative -mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+                'relative -mb-px border-b-2 px-4 py-2.5 text-sm transition-colors',
                 facetDim === tab.key
                   ? 'border-primary font-medium text-primary'
                   : 'border-transparent text-text-sub hover:text-text-main',
@@ -863,21 +953,19 @@ function BreakdownPanel({
             </button>
           ))}
         </nav>
-      </CardHeader>
-      <CardContent>
         {loading ? (
-          <p className="text-sm text-muted-foreground">归类加载中…</p>
+          <p className="text-sm text-text-hint">归类加载中…</p>
         ) : !buckets.length ? (
-          <p className="text-sm text-muted-foreground">暂无归类数据</p>
+          <p className="text-sm text-text-hint">暂无归类数据</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className={inventoryTableFrameClass}>
             <table className="w-full min-w-[32rem] border-collapse text-sm">
-              <thead>
-                <tr className="text-left text-text-sub">
-                  <th className="border-b px-2 py-1.5 font-normal">桶</th>
-                  <th className="border-b px-2 py-1.5 text-right font-normal">行数</th>
-                  <th className="border-b px-2 py-1.5 text-right font-normal">有效供给</th>
-                  <th className="border-b px-2 py-1.5 text-right font-normal">30d 销</th>
+              <thead className={inventoryTableHeadClass}>
+                <tr>
+                  <th className={thTextClass}>桶</th>
+                  <th className={thNumClass}>行数</th>
+                  <th className={thNumClass}>有效供给</th>
+                  <th className={thNumClass}>30d 销</th>
                 </tr>
               </thead>
               <tbody>
@@ -892,10 +980,10 @@ function BreakdownPanel({
                       )}
                       onClick={() => onBucketClick(facetDim, bucket)}
                     >
-                      <td className="px-2 py-1.5 font-medium text-text-main">{bucket.label}</td>
-                      <td className="px-2 py-1.5 text-right">{fmtInt(bucket.rowCount)}</td>
-                      <td className="px-2 py-1.5 text-right">{fmtInt(bucket.effectiveQtySum)}</td>
-                      <td className="px-2 py-1.5 text-right">{fmtInt(bucket.sales30dSum)}</td>
+                      <td className={cn(tdTextClass, 'font-medium')}>{bucket.label}</td>
+                      <td className={tdNumClass}>{fmtInt(bucket.rowCount)}</td>
+                      <td className={tdNumClass}>{fmtInt(bucket.effectiveQtySum)}</td>
+                      <td className={tdNumClass}>{fmtInt(bucket.sales30dSum)}</td>
                     </tr>
                   );
                 })}
@@ -913,113 +1001,284 @@ const SkuDetailDialog = forwardRef<
   {
     loading: boolean;
     skuId: string | null;
+    productScope: ProductScope;
     rows: InventorySalesAnalyticsRowItem[];
     queryReconcile: InventorySalesAnalyticsSkuDetail['queryReconcile'];
     onClose: () => void;
   }
->(function SkuDetailDialog({ loading, rows, queryReconcile, onClose }, ref) {
+>(function SkuDetailDialog(
+  { loading, skuId, productScope, rows, queryReconcile, onClose },
+  ref,
+) {
+  const skuCode = rows[0]?.skuCode ?? '';
+  const timelineHref = skuId ? `/inventory/planning/${skuId}?scope=network` : '/inventory/planning';
+  const unallocatedHref = skuId
+    ? `/inventory/overview?tab=unallocated&skuId=${encodeURIComponent(skuId)}`
+    : '/inventory/overview?tab=unallocated';
+
+  const poolQueries = useQueries({
+    queries: POOL_IDS.map((pool) => ({
+      queryKey: ['inventory-sales-sku-pools', skuId, productScope, pool],
+      queryFn: () =>
+        api.getSupplyLots({
+          skuId: skuId as string,
+          pool,
+          page: 1,
+          pageSize: LOTS_PER_POOL_CAP,
+          productScope,
+        }),
+      enabled: Boolean(skuId),
+    })),
+  });
+
+  const unallocatedQuery = useQuery({
+    queryKey: ['inventory-sales-sku-unallocated', skuId, productScope],
+    queryFn: () =>
+      api.getUnallocatedSupply({
+        skuId: skuId as string,
+        page: 1,
+        pageSize: 50,
+        productScope,
+      }),
+    enabled: Boolean(skuId),
+  });
+
+  const grouped = useMemo(() => {
+    const items = poolQueries.flatMap((q) => q.data?.items ?? []);
+    return groupLotsByPool(items);
+  }, [poolQueries]);
+
+  const metaByPool = useMemo(() => {
+    const meta: Partial<
+      Record<(typeof POOL_IDS)[number], { total: number; truncated: boolean }>
+    > = {};
+    for (let i = 0; i < POOL_IDS.length; i++) {
+      const pool = POOL_IDS[i]!;
+      const data = poolQueries[i]?.data;
+      const poolTotal = data?.total ?? 0;
+      const shown = data?.items?.length ?? 0;
+      meta[pool] = { total: poolTotal, truncated: poolTotal > shown };
+    }
+    return meta;
+  }, [poolQueries]);
+
+  const lotsLoading = poolQueries.some((q) => q.isLoading);
+  const lotsError = poolQueries.some((q) => q.isError);
+  const unallocatedItems = unallocatedQuery.data?.items ?? [];
+  const reconcileEntries = Object.entries(queryReconcile?.highlights ?? {});
+
   return (
     <dialog
       ref={ref}
-      className="m-0 ml-auto h-full max-h-full w-full max-w-lg border-l border-border bg-card p-0 shadow-lg backdrop:bg-black/30"
+      className="m-0 ml-auto h-full max-h-full w-full max-w-xl border-l border-border bg-card p-0 shadow-card backdrop:bg-black/30"
       onClose={onClose}
     >
       <div className="flex h-full flex-col">
-        <div className="flex items-center justify-between border-b px-4 py-3">
-          <h2 className="font-semibold">SKU 各仓对比</h2>
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4">
+          <div className="min-w-0 flex-1">
+            {skuCode ? <p className="font-mono text-sm text-text-sub">{skuCode}</p> : null}
+            <h2 className="mt-1 text-module-title font-semibold text-text-main">SKU 各仓对比</h2>
+            {skuId ? (
+              <Link
+                to={timelineHref}
+                className="mt-2 inline-flex text-sm text-primary hover:underline"
+              >
+                打开库存时间轴
+              </Link>
+            ) : null}
+          </div>
           <Button variant="outline" size="sm" onClick={onClose}>
             关闭
           </Button>
         </div>
-        <div className="space-y-4 overflow-y-auto p-4 text-sm">
-          {loading ? (
-            <p className="text-muted-foreground">加载中…</p>
-          ) : !rows.length ? (
-            <p className="text-muted-foreground">暂无数据</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-sm">
-                <thead>
-                  <tr className="bg-muted/60">
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-left"
-                      title="物理仓编码；OVERSEAS 表示销售占比未拆出的未分仓库存。"
-                    >
-                      仓
-                    </th>
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-right"
-                      title="该仓有效供给（与主表同口径）。不含国内未发。"
-                    >
-                      有效供给
-                    </th>
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-right"
-                      title="已下单供应商未发出（国内在产池）；SKU 级，不计入有效供给。"
-                    >
-                      国内未发
-                    </th>
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-right"
-                      title="近 30 天按仓分摊后的销量。"
-                    >
-                      30d
-                    </th>
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-right"
-                      title="有效供给 ÷ 日均：还能撑几天。"
-                    >
-                      覆盖
-                    </th>
-                    <th
-                      className="cursor-help border-b px-2 py-1 text-left"
-                      title="缺货风险 > 滞销 > 仓间失衡 > 未分配。"
-                    >
-                      主风险
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.id} className="border-b">
-                      <td className="px-2 py-1">{r.warehouseCode}</td>
-                      <td className="px-2 py-1 text-right">{fmtInt(r.effectiveQty)}</td>
-                      <td className="px-2 py-1 text-right">{fmtInt(r.qtyDomesticUnshipped)}</td>
-                      <td className="px-2 py-1 text-right">{fmtInt(r.sales30d)}</td>
-                      <td className="px-2 py-1 text-right">{fmtNum(r.coverDays)}</td>
-                      <td
-                        className={cn(
-                          'px-2 py-1',
-                          r.primaryRisk ? (RISK_TONE[r.primaryRisk] ?? '') : '',
-                        )}
-                      >
-                        {r.primaryRisk ? (RISK_LABEL[r.primaryRisk] ?? r.primaryRisk) : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
 
-          <div>
-            <h3 className="mb-2 font-medium">查询快照对账</h3>
-            {queryReconcile?.available ? (
-              <dl className="space-y-1">
-                {Object.entries(queryReconcile.highlights ?? {}).map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="grid grid-cols-[10rem_1fr] gap-2 border-b border-border/60 py-1"
-                  >
-                    <dt className="text-muted-foreground">{k}</dt>
-                    <dd className="break-all">{v || '—'}</dd>
-                  </div>
-                ))}
-              </dl>
+        <div className="flex-1 space-y-8 overflow-y-auto px-5 py-4 text-sm">
+          <section className="space-y-3">
+            <h3 className="text-sm font-semibold text-text-main">各仓存销对比</h3>
+            {loading ? (
+              <p className="text-text-hint">加载存销…</p>
+            ) : !rows.length ? (
+              <p className="text-text-hint">暂无存销行</p>
             ) : (
-              <p className="text-muted-foreground">{queryReconcile?.note ?? '无查询快照'}</p>
+              <div className={inventoryTableFrameClass}>
+                <table className="w-full border-collapse text-sm">
+                  <thead className={inventoryTableHeadClass}>
+                    <tr>
+                      <th
+                        className={cn(thTextClass, 'cursor-help')}
+                        title="周转仓区。未分仓表示销售占比没能拆到美东、美西、德国等仓区。"
+                      >
+                        仓区
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="该仓有效供给（海外库存+在途）。不含国内未发。"
+                      >
+                        有效供给
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="采购跟单国内未发（待入库/部分入库/生产中）；SKU 级，不计入分仓有效供给。"
+                      >
+                        国内未发
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="近 30 天按履约区域分摊后的销量。欧洲含墨西哥、巴西。"
+                      >
+                        30d
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="有效供给 ÷ 日均：还能撑几天。"
+                      >
+                        覆盖
+                      </th>
+                      <th
+                        className={cn(thTextClass, 'cursor-help')}
+                        title="缺货风险 > 滞销 > 仓间失衡 > 未分配。"
+                      >
+                        主风险
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((r) => (
+                      <tr key={r.id} className="border-b border-border/60">
+                        <td className={tdTextClass}>{cubeWarehouseLabel(r.warehouseCode)}</td>
+                        <td className={tdNumClass}>{fmtInt(r.effectiveQty)}</td>
+                        <td className={tdNumClass}>{fmtInt(r.qtyDomesticUnshipped)}</td>
+                        <td className={tdNumClass}>{fmtInt(r.sales30d)}</td>
+                        <td className={tdNumClass}>{fmtNum(r.coverDays)}</td>
+                        <td
+                          className={cn(
+                            tdTextClass,
+                            r.primaryRisk ? (RISK_TONE[r.primaryRisk] ?? '') : '',
+                          )}
+                        >
+                          {r.primaryRisk
+                            ? (RISK_LABEL[r.primaryRisk] ?? r.primaryRisk)
+                            : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
-          </div>
+          </section>
+
+          <section className="space-y-3">
+            <h3 className="text-sm font-semibold text-text-main">库存明细（来源与数量）</h3>
+            {lotsLoading ? <p className="text-text-hint">加载库存明细…</p> : null}
+            {lotsError ? (
+              <p className="text-amber-700">库存明细加载失败，请稍后重试或打开时间轴。</p>
+            ) : null}
+            {!lotsLoading && !lotsError ? (
+              <SupplyPoolSections
+                grouped={grouped}
+                metaByPool={metaByPool}
+                timelineHref={timelineHref}
+              />
+            ) : null}
+          </section>
+
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-text-main">未匹配库存（待补目的仓）</h3>
+              <Link to={unallocatedHref} className="text-sm text-primary hover:underline">
+                查看全部待补目的仓
+              </Link>
+            </div>
+            {unallocatedQuery.isLoading ? (
+              <p className="text-text-hint">加载待补目的仓…</p>
+            ) : unallocatedQuery.isError ? (
+              <p className="text-amber-700">待补目的仓加载失败</p>
+            ) : !unallocatedItems.length ? (
+              <p className="rounded-md bg-muted/20 px-3 py-2 text-text-sub">暂无未匹配库存</p>
+            ) : (
+              <div className={inventoryTableFrameClass}>
+                <table className="w-full border-collapse text-sm">
+                  <thead className={inventoryTableHeadClass}>
+                    <tr>
+                      <th className={thTextClass}>池</th>
+                      <th className={thNumClass}>数量</th>
+                      <th className={thTextClass}>可用日</th>
+                      <th className={thTextClass}>调拨单号</th>
+                      <th className={thTextClass}>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unallocatedItems.map((row) => {
+                      const docNo = resolveUnallocatedTransferDocNo(row);
+                      const jumpQ = docNo || row.skuCode;
+                      return (
+                        <tr key={row.id} className="border-b border-border/60">
+                          <td className={tdTextClass}>
+                            {POOL_DISPLAY_LABEL[row.pool] ?? row.pool}
+                          </td>
+                          <td className={tdNumClass}>{fmtInt(row.qty)}</td>
+                          <td className={tdMonoClass}>{row.availableAt ?? '未知'}</td>
+                          <td className={cn(tdMonoClass, 'max-w-[12rem] truncate')} title={docNo ?? undefined}>
+                            {docNo ?? '—'}
+                          </td>
+                          <td className={tdTextClass}>
+                            <Link
+                              className="text-primary hover:underline"
+                              to={transferDetailHref(jumpQ)}
+                            >
+                              {docNo ? '调拨明细' : '按 SKU 查看'}
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {(unallocatedQuery.data?.total ?? 0) > unallocatedItems.length ? (
+                  <p className="border-t border-border px-3 py-2 text-xs text-amber-700">
+                    仅展示前 {unallocatedItems.length} 条，共{' '}
+                    {unallocatedQuery.data?.total ?? unallocatedItems.length} 条。
+                    <Link to={unallocatedHref} className="ml-1 text-primary hover:underline">
+                      查看全部
+                    </Link>
+                  </p>
+                ) : null}
+              </div>
+            )}
+          </section>
+
+          <details className="rounded-md border border-border/70 bg-muted/10 px-3 py-2">
+            <summary className="cursor-pointer text-sm font-medium text-text-main">
+              查询快照对账
+              {reconcileEntries.length
+                ? `（${reconcileEntries.length}）`
+                : queryReconcile?.available
+                  ? ''
+                  : '（无）'}
+            </summary>
+            <div className="mt-3 space-y-1">
+              {queryReconcile?.available ? (
+                reconcileEntries.length ? (
+                  <dl className="space-y-1">
+                    {reconcileEntries.map(([k, v]) => (
+                      <div
+                        key={k}
+                        className="grid grid-cols-[8rem_1fr] gap-3 border-b border-border/60 py-2"
+                      >
+                        <dt className="text-text-sub">{k}</dt>
+                        <dd className="break-all text-text-main">{v || '—'}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <p className="text-text-hint">有快照但对账字段为空</p>
+                )
+              ) : (
+                <p className="text-text-hint">{queryReconcile?.note ?? '无查询快照'}</p>
+              )}
+            </div>
+          </details>
         </div>
       </div>
     </dialog>

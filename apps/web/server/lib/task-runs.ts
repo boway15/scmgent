@@ -1,5 +1,14 @@
 import { eq, desc, and, lt, inArray, notInArray } from 'drizzle-orm';
 import { db, taskRuns } from '@scm/db';
+import {
+  activeTaskRunIdsSnapshot,
+  isProcessStopping,
+  markProcessStopping,
+  PROCESS_EXIT_TASK_ERROR,
+  PROCESS_RESTART_TASK_ERROR,
+  trackTaskRun,
+  untrackTaskRun,
+} from './task-run-lifecycle.js';
 
 export type TaskName =
   | 'stock_alert'
@@ -17,6 +26,9 @@ export type TaskName =
   | 'procurement_follow_up_pull'
   | 'inventory_turnover_pull'
   | 'inventory_query_pull'
+  | 'transfer_detail_pull'
+  | 'stock_position_build'
+  | 'stock_position_compare'
   | 'inventory_data_issue_scan'
   | 'supply_lot_sync'
   | 'commercial_status_reconcile'
@@ -34,6 +46,7 @@ export async function startTaskRun(taskName: TaskName, triggeredBy: string) {
       triggeredBy,
     })
     .returning();
+  if (run) trackTaskRun(run.id);
   return run;
 }
 
@@ -41,14 +54,16 @@ export async function failRunningTaskRuns(
   taskName: TaskName,
   errorMessage = '任务已被取消',
 ) {
-  await db
+  const rows = await db
     .update(taskRuns)
     .set({
       status: 'failed',
       finishedAt: new Date(),
       errorMessage,
     })
-    .where(and(eq(taskRuns.taskName, taskName), eq(taskRuns.status, 'running')));
+    .where(and(eq(taskRuns.taskName, taskName), eq(taskRuns.status, 'running')))
+    .returning({ id: taskRuns.id });
+  for (const row of rows) untrackTaskRun(row.id);
 }
 
 /** 进程崩溃 / 容器重建后，running 记录不会自动收尾；超时则标记失败。 */
@@ -62,6 +77,8 @@ export async function failStaleRunningTaskRuns(input?: {
   const maxAgeMs = input?.maxAgeMs ?? 20 * 60 * 1000;
   const cutoff = new Date(Date.now() - maxAgeMs);
   const conditions = [eq(taskRuns.status, 'running'), lt(taskRuns.startedAt, cutoff)];
+  const activeIds = activeTaskRunIdsSnapshot();
+  if (activeIds.length) conditions.push(notInArray(taskRuns.id, activeIds));
   if (input?.taskName) conditions.push(eq(taskRuns.taskName, input.taskName));
   else if (input?.taskNames?.length) conditions.push(inArray(taskRuns.taskName, input.taskNames));
   if (input?.excludeTaskNames?.length) {
@@ -102,6 +119,55 @@ export async function reconcileStaleRunningTaskRuns(): Promise<number> {
   return short + long;
 }
 
+/** 新进程启动时，上一进程留下的 running 不会再有人收尾。 */
+export async function failOrphanedRunningTaskRuns(
+  errorMessage = PROCESS_RESTART_TASK_ERROR,
+): Promise<number> {
+  const activeIds = activeTaskRunIdsSnapshot();
+  const conditions = [eq(taskRuns.status, 'running')];
+  if (activeIds.length) conditions.push(notInArray(taskRuns.id, activeIds));
+
+  const rows = await db
+    .update(taskRuns)
+    .set({
+      status: 'failed',
+      finishedAt: new Date(),
+      errorMessage,
+    })
+    .where(and(...conditions))
+    .returning({ id: taskRuns.id });
+
+  if (rows.length) {
+    console.warn(`[task-runs] marked ${rows.length} orphaned running task(s) as interrupted`);
+  }
+  return rows.length;
+}
+
+/** 收到 SIGTERM / SIGINT 时立刻收尾本进程仍在跑的任务，避免重建后空等超时文案。 */
+export async function interruptActiveTaskRuns(
+  errorMessage = PROCESS_EXIT_TASK_ERROR,
+): Promise<number> {
+  markProcessStopping();
+  const ids = activeTaskRunIdsSnapshot();
+  if (!ids.length) return 0;
+
+  const rows = await db
+    .update(taskRuns)
+    .set({
+      status: 'failed',
+      finishedAt: new Date(),
+      errorMessage,
+    })
+    .where(and(inArray(taskRuns.id, ids), eq(taskRuns.status, 'running')))
+    .returning({ id: taskRuns.id });
+
+  for (const id of ids) untrackTaskRun(id);
+  if (rows.length) {
+    console.warn(`[task-runs] interrupted ${rows.length} active task run(s) on shutdown`);
+  }
+  return rows.length;
+}
+
 export async function countRunningTaskRuns(taskName: TaskName) {
   const rows = await db
     .select({ id: taskRuns.id })
@@ -114,15 +180,20 @@ export async function finishTaskRun(
   runId: string,
   params: { success: boolean; resultSummary?: string; errorMessage?: string },
 ) {
-  await db
-    .update(taskRuns)
-    .set({
-      status: params.success ? 'success' : 'failed',
-      finishedAt: new Date(),
-      resultSummary: params.resultSummary ?? null,
-      errorMessage: params.errorMessage ?? null,
-    })
-    .where(eq(taskRuns.id, runId));
+  if (isProcessStopping()) return;
+  try {
+    await db
+      .update(taskRuns)
+      .set({
+        status: params.success ? 'success' : 'failed',
+        finishedAt: new Date(),
+        resultSummary: params.resultSummary ?? null,
+        errorMessage: params.errorMessage ?? null,
+      })
+      .where(and(eq(taskRuns.id, runId), eq(taskRuns.status, 'running')));
+  } finally {
+    if (!isProcessStopping()) untrackTaskRun(runId);
+  }
 }
 
 export async function getLatestTaskRuns(limit = 10) {

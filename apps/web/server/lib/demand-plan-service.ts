@@ -67,7 +67,9 @@ import {
   planningAssumedSalesCutoff,
   planningRecentWindowEnd,
 } from './planning-calendar.js';
-import { DEFAULT_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
+import { createParamsResolver, loadActiveParamSets } from '../rules/core/store.js';
+import { REPLENISHMENT_PARAMS } from '../rules/replenishment/params.js';
+import { replenishmentRule } from '../rules/replenishment/index.js';
 import { freezeHorizonMonths, isDemandPeriodFrozen } from './demand-plan-freeze.js';
 import {
   loadDailySalesBySkuIdsInRange,
@@ -913,6 +915,15 @@ export async function publishDemandPlan(params: {
     }
   }
 
+  const resolveRuleParams = createParamsResolver(
+    REPLENISHMENT_PARAMS,
+    await loadActiveParamSets(replenishmentRule.code),
+  );
+  const ruleSafetyDays = resolveRuleParams({
+    projectGroup: version.projectGroup,
+    warehouse: version.warehouseCode === DEMAND_PLAN_WAREHOUSE_ALL ? null : version.warehouseCode,
+  }).values.defaultSafetyStockDays;
+
   for (const [skuId, month] of firstBySku) {
     const [sku] = await db
       .select({
@@ -962,11 +973,11 @@ export async function publishDemandPlan(params: {
               (acc, row) => ({
                 safetyStockDays: Math.max(
                   acc.safetyStockDays,
-                  row.safetyStockDays ?? DEFAULT_SAFETY_STOCK_DAYS,
+                  row.safetyStockDays ?? ruleSafetyDays,
                 ),
                 safetyStockQty: acc.safetyStockQty + (row.safetyStockQty ?? 0),
               }),
-              { safetyStockDays: DEFAULT_SAFETY_STOCK_DAYS, safetyStockQty: 0 },
+              { safetyStockDays: ruleSafetyDays, safetyStockQty: 0 },
             )
         : null;
       const built = isNetworkPlan
@@ -984,7 +995,7 @@ export async function publishDemandPlan(params: {
             warehouseCode: version.warehouseCode,
             avgDaily: Number(month.unconstrainedRecentDaily) || 0,
             totalLeadDays: lead.totalLeadDays,
-            safetyStockDays: policy?.safetyStockDays ?? DEFAULT_SAFETY_STOCK_DAYS,
+            safetyStockDays: policy?.safetyStockDays ?? ruleSafetyDays,
             safetyStockQty: policy?.safetyStockQty ?? 0,
             moq: sku?.moq ?? undefined,
             encodingMeta: sku?.encodingMeta,

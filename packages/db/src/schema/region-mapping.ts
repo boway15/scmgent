@@ -15,13 +15,20 @@ export const stationSalesRegionMaps = pgTable(
   }),
 );
 
-/** 仓库编码 → 履约区域。权威映射，不从仓名推断。 */
+/**
+ * 仓库全称 → 履约区域，并带仓区。
+ * zone_code / stock_role 是仓区权威；运行时不从仓名推断。
+ */
 export const warehouseFulfillmentRegionMaps = pgTable(
   'warehouse_fulfillment_region_maps',
   {
     id: uuid('id').primaryKey().defaultRandom(),
     warehouseCode: varchar('warehouse_code', { length: 100 }).notNull(),
     fulfillmentRegion: varchar('fulfillment_region', { length: 20 }).notNull(),
+    /** US-EAST、DE、CA-OVERSEAS、PLATFORM-UK、DOMESTIC-UNSHIPPED 等。空表示尚未归区。 */
+    zoneCode: varchar('zone_code', { length: 40 }),
+    /** overseas_on_hand、platform_on_hand、domestic_unshipped、ocean_transit 等。 */
+    stockRole: varchar('stock_role', { length: 40 }),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },

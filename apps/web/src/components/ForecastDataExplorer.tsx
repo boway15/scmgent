@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { CategorySearchSelect } from '@/components/CategorySearchSelect';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import { ForecastHorizonPanel } from '@/components/ForecastHorizonPanel';
 import type { ForecastHorizonRow } from '@/components/ForecastSkuDetailDrawer';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
@@ -76,14 +76,14 @@ export function ForecastDataExplorer({
   const [selectedRegions, setSelectedRegions] = useState<string[]>([]);
   const [regionOpen, setRegionOpen] = useState(false);
   const regionMenuRef = useRef<HTMLDivElement>(null);
-  const [categories, setCategories] = useState<string[]>([]);
+  const [projectGroups, setProjectGroups] = useState<string[]>([]);
   const [profileSegment, setProfileSegment] = useState('');
   const [pendingCalibration, setPendingCalibration] = useState(false);
   const [applied, setApplied] = useState({
     skuCode: '',
     ...channelQuery(initialChannel),
     ...regionQuery({ split: false, primaryRegion: '', regions: [] }),
-    categories: [] as string[],
+    projectGroups: [] as string[],
     profileSegment: '',
     pendingCalibration: false,
     versionId: fixedVersionId,
@@ -136,7 +136,7 @@ export function ForecastDataExplorer({
       skuCode: skuCode.trim(),
       ...query,
       ...region,
-      categories,
+      projectGroups,
       profileSegment: (next?.profileSegment ?? profileSegment).trim(),
       pendingCalibration: next?.pendingCalibration ?? pendingCalibration,
       versionId: fixedVersionId,
@@ -240,13 +240,11 @@ export function ForecastDataExplorer({
             />
           </div>
           <div className="w-56 shrink-0 space-y-1 text-sm">
-            <span className="block text-text-sub">品类（可多选）</span>
-            <CategorySearchSelect
-              multiple
-              scope="forecast"
-              value={categories}
-              onChange={setCategories}
-              placeholder="搜索品类…"
+            <span className="block text-text-sub">项目组（可多选）</span>
+            <ProjectGroupSearchSelect
+              value={projectGroups}
+              onChange={setProjectGroups}
+              placeholder="搜索项目组…"
             />
           </div>
           <HorizonSkuTierFilters

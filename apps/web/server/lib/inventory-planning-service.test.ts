@@ -80,6 +80,37 @@ describe('inventory planning view', () => {
     });
   });
 
+  it('passes demandEvidence through when provided', () => {
+    const demandEvidence = {
+      recentAvgDaily7: 1,
+      recentAvgDaily14: 2,
+      recentAvgDaily30: 3,
+      recentDailySeries: [{ date: '2026-07-29', qty: 4 }],
+      planningDemandSeries: [{ date: '2026-07-29', qty: 5 }],
+      recentWmape: 0.2,
+    };
+    const view = buildSkuPlanningView({
+      health: {
+        skuId: 'sku-1',
+        skuCode: 'SKU-001',
+        warehouseCode: 'US-WEST',
+        avgDaily: 5,
+        demandSource: 'forecast',
+        coverageDays: 31,
+        suggestedQty: 450,
+        suggestedDate: '2026-07-20',
+        healthStatus: 'yellow',
+        metrics: { reorderPoint: 220 },
+        coverage: { safetyStockDays: 14 },
+        position,
+        leadTime,
+      },
+      today: new Date('2026-07-29T00:00:00.000Z'),
+      demandEvidence,
+    });
+    assert.deepEqual(view.demandEvidence, demandEvidence);
+  });
+
   it('defaults planning scope to network when warehouse omitted', () => {
     assert.equal(resolvePlanningScope({}), 'network');
     assert.equal(resolvePlanningScope({ scope: 'network' }), 'network');

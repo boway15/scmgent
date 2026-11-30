@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Download, CircleHelp, X } from 'lucide-react';
@@ -15,6 +15,14 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 const NOTICE_AUTO_DISMISS_MS = 10_000;
+
+function PageLoading() {
+  return (
+    <div className="flex min-h-[40vh] items-center justify-center text-sm text-text-sub">
+      页面加载中…
+    </div>
+  );
+}
 
 export function AppLayout() {
   const navigate = useNavigate();
@@ -130,7 +138,9 @@ export function AppLayout() {
         )}
 
         <main className="min-w-0 flex-1 overflow-auto bg-layout p-6">
-          <Outlet />
+          <Suspense fallback={<PageLoading />}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>

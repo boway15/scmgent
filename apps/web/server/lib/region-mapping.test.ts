@@ -8,6 +8,7 @@ import {
   resolveSalesRegion,
   resolveSalesRowRegion,
   resolveFulfillmentRegion,
+  resolveWarehouseZone,
   type RegionMappingTables,
 } from './region-mapping.js';
 
@@ -109,6 +110,22 @@ describe('region-mapping', () => {
     invalidateRegionMappingCache();
   });
 
+  it('resolves a warehouse zone only from the mapping table', () => {
+    assert.equal(resolveWarehouseZone('HK-东莞仓', tables), null);
+    const zoned: RegionMappingTables = {
+      ...tables,
+      warehouseZones: new Map([['HK-东莞仓', 'DOMESTIC-UNSHIPPED']]),
+    };
+    assert.equal(resolveWarehouseZone('HK-东莞仓', zoned), 'DOMESTIC-UNSHIPPED');
+    assert.equal(resolveWarehouseZone(' HK-东莞仓 ', zoned), 'DOMESTIC-UNSHIPPED');
+    assert.equal(
+      resolveWarehouseZone('HK-东莞仓', {
+        ...zoned,
+        warehouseZones: new Map([['HK-东莞仓', 'NOT-A-ZONE']]),
+      }),
+      null,
+    );
+  });
   it('falls back to UNMAPPED without guessing', () => {
     assert.equal(resolveSalesRegion('Amazon比利时', tables), 'UNMAPPED');
     assert.equal(resolveSalesRegion('美国', tables), 'UNMAPPED');

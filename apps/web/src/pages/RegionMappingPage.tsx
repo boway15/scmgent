@@ -10,14 +10,53 @@ import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 const FALLBACK_REGIONS = ['US', 'CA', 'EU', 'UK', 'MX', 'BR', 'OTHER'] as const;
+const REGION_LABELS: Record<string, string> = {
+  US: '美国',
+  CA: '加拿大',
+  EU: '欧洲',
+  UK: '英国',
+  MX: '墨西哥',
+  BR: '巴西',
+  OTHER: '其他',
+};
+
+function regionLabel(code: string): string {
+  return REGION_LABELS[code] ?? code;
+}
 type MappingTab = 'stations' | 'warehouses';
 type ListMode = 'configured' | 'unmapped';
 
 type MappingRow = {
   key: string;
   region: string;
+  zoneCode: string;
   pending: boolean;
 };
+
+function ZoneSelect({
+  value,
+  zones,
+  onChange,
+}: {
+  value: string;
+  zones: Array<{ code: string; label: string }>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select
+      className="h-9 min-w-[9.5rem] rounded-md border border-input bg-card px-2 text-sm text-text-main"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      <option value="">未归仓区</option>
+      {zones.map((zone) => (
+        <option key={zone.code} value={zone.code}>
+          {zone.label}
+        </option>
+      ))}
+    </select>
+  );
+}
 
 function RegionSelect({
   value,
@@ -42,7 +81,7 @@ function RegionSelect({
       <option value="">选择区域</option>
       {regions.map((region) => (
         <option key={region} value={region}>
-          {region}
+          {regionLabel(region)}
         </option>
       ))}
     </select>
@@ -55,11 +94,14 @@ export function RegionMappingPage() {
   const [listMode, setListMode] = useState<ListMode>('configured');
   const [draftKey, setDraftKey] = useState('');
   const [draftRegion, setDraftRegion] = useState('EU');
+  const [draftZone, setDraftZone] = useState('');
   const [rowRegion, setRowRegion] = useState<Record<string, string>>({});
+  const [rowZone, setRowZone] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [backfillMessage, setBackfillMessage] = useState('');
   const [keyword, setKeyword] = useState('');
   const [appliedKeyword, setAppliedKeyword] = useState('');
+  const [regionFilter, setRegionFilter] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -77,9 +119,10 @@ export function RegionMappingPage() {
     enabled: tab === 'warehouses',
   });
 
-  const regions = (tab === 'stations' ? stations.data?.regions : warehouses.data?.regions) ?? [
-    ...FALLBACK_REGIONS,
-  ];
+  const regions = (
+    (tab === 'stations' ? stations.data?.regions : warehouses.data?.regions) ?? [...FALLBACK_REGIONS]
+  ).filter((region) => region !== 'MX' && region !== 'BR');
+  const zones = warehouses.data?.zones ?? [];
 
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['region-mapping'] });
@@ -223,10 +266,11 @@ export function RegionMappingPage() {
         return items.map((row) => ({
           key: row.station,
           region: row.salesRegion,
+          zoneCode: '',
           pending: false,
         }));
       }
-      return unmapped.map((key) => ({ key, region: '', pending: true }));
+      return unmapped.map((key) => ({ key, region: '', zoneCode: '', pending: true }));
     }
     const items = warehouses.data?.items ?? [];
     const unmapped = warehouses.data?.unmappedWarehouses ?? [];
@@ -234,17 +278,26 @@ export function RegionMappingPage() {
       return items.map((row) => ({
         key: row.warehouseCode,
         region: row.fulfillmentRegion,
+        zoneCode: row.zoneCode ?? '',
         pending: false,
       }));
     }
-    return unmapped.map((key) => ({ key, region: '', pending: true }));
+    return unmapped.map((key) => ({ key, region: '', zoneCode: '', pending: true }));
   }, [tab, listMode, stations.data, warehouses.data]);
 
   const filteredRows = useMemo(() => {
     const q = appliedKeyword.trim().toLowerCase();
-    if (!q) return allRows;
-    return allRows.filter((row) => row.key.toLowerCase().includes(q));
-  }, [allRows, appliedKeyword]);
+    return allRows.filter((row) => {
+      if (regionFilter && row.region !== regionFilter) return false;
+      if (!q) return true;
+      const zoneLabel = zones.find((zone) => zone.code === row.zoneCode)?.label ?? '';
+      return (
+        row.key.toLowerCase().includes(q) ||
+        regionLabel(row.region).includes(appliedKeyword.trim()) ||
+        zoneLabel.includes(appliedKeyword.trim())
+      );
+    });
+  }, [allRows, appliedKeyword, regionFilter, zones]);
 
   const pageRows = filteredRows.slice((page - 1) * pageSize, page * pageSize);
 
@@ -256,11 +309,15 @@ export function RegionMappingPage() {
     if (tab === 'stations') {
       saveStation.mutate({ station: draftKey.trim(), salesRegion: draftRegion });
     } else {
-      saveWarehouse.mutate({ warehouseCode: draftKey.trim(), fulfillmentRegion: draftRegion });
+      saveWarehouse.mutate({
+        warehouseCode: draftKey.trim(),
+        fulfillmentRegion: draftRegion,
+        zoneCode: draftZone || null,
+      });
     }
   };
 
-  const saveRow = (row: MappingRow, region: string) => {
+  const saveRow = (row: MappingRow, region: string, zoneCode: string) => {
     if (!region) {
       setError('请选择区域');
       return;
@@ -268,7 +325,11 @@ export function RegionMappingPage() {
     if (tab === 'stations') {
       saveStation.mutate({ station: row.key, salesRegion: region });
     } else {
-      saveWarehouse.mutate({ warehouseCode: row.key, fulfillmentRegion: region });
+      saveWarehouse.mutate({
+        warehouseCode: row.key,
+        fulfillmentRegion: region,
+        zoneCode: zoneCode || null,
+      });
     }
   };
 
@@ -281,7 +342,7 @@ export function RegionMappingPage() {
         description={
           tab === 'stations'
             ? '站点→销售区域。入口：系统设置。'
-            : `仓库→履约区域；SKU 参考 A:${skuWhRefStats.data?.uniqueCount ?? '…'} / B:${skuWhRefStats.data?.dominantCount ?? '…'} 条。`
+            : `仓库→履约区域和仓区。仓区决定仓库全称能否汇总进周转分列。SKU 参考 A:${skuWhRefStats.data?.uniqueCount ?? '…'} / B:${skuWhRefStats.data?.dominantCount ?? '…'} 条。`
         }
       >
         <div className="flex flex-wrap gap-2">
@@ -413,6 +474,7 @@ export function RegionMappingPage() {
               setError('');
               setBackfillMessage('');
               setDraftKey('');
+              setRegionFilter('');
               setPage(1);
               setListMode('configured');
             }}
@@ -434,7 +496,7 @@ export function RegionMappingPage() {
         <CardHeader className="space-y-3 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CardTitle className="text-base">
-              {tab === 'stations' ? '站点 → 销售区域' : '仓库 → 履约区域'}
+              {tab === 'stations' ? '站点 → 销售区域' : '仓库 → 区域 / 仓区'}
             </CardTitle>
             <div className="flex rounded-md border border-border p-0.5 text-sm">
               <button
@@ -485,6 +547,12 @@ export function RegionMappingPage() {
               <label className="mb-1 block text-xs text-text-sub">区域</label>
               <RegionSelect value={draftRegion} regions={regions} onChange={setDraftRegion} />
             </div>
+            {tab === 'warehouses' ? (
+              <div>
+                <label className="mb-1 block text-xs text-text-sub">仓区</label>
+                <ZoneSelect value={draftZone} zones={zones} onChange={setDraftZone} />
+              </div>
+            ) : null}
             <Button className="h-9" size="sm" onClick={saveNew} disabled={busy}>
               新增
             </Button>
@@ -498,8 +566,46 @@ export function RegionMappingPage() {
               setAppliedKeyword(keyword.trim());
               setPage(1);
             }}
-            placeholder={tab === 'stations' ? '搜索站点…' : '搜索仓库…'}
+            placeholder={tab === 'stations' ? '搜索站点或区域，如其他…' : '搜索仓库、区域或仓区，如其他…'}
           />
+          <div className="mb-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={cn(
+                'rounded-md border px-2.5 py-1 text-xs',
+                regionFilter === ''
+                  ? 'border-primary bg-primary/10 text-primary'
+                  : 'border-border text-text-sub hover:text-text-main',
+              )}
+              onClick={() => {
+                setRegionFilter('');
+                setPage(1);
+              }}
+            >
+              全部区域 {allRows.length}
+            </button>
+            {regions.map((region) => {
+              const count = allRows.filter((row) => row.region === region).length;
+              return (
+                <button
+                  key={region}
+                  type="button"
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs',
+                    regionFilter === region
+                      ? 'border-primary bg-primary/10 text-primary'
+                      : 'border-border text-text-sub hover:text-text-main',
+                  )}
+                  onClick={() => {
+                    setRegionFilter(region);
+                    setPage(1);
+                  }}
+                >
+                  {regionLabel(region)} {count}
+                </button>
+              );
+            })}
+          </div>
 
           {activeQuery.isLoading ? (
             <p className="text-sm text-text-sub">加载中…</p>
@@ -513,20 +619,24 @@ export function RegionMappingPage() {
                         {tab === 'stations' ? '站点' : '仓库'}
                       </th>
                       <th className="w-40 px-3 py-2 font-normal">区域</th>
+                      {tab === 'warehouses' ? (
+                        <th className="w-44 px-3 py-2 font-normal">仓区</th>
+                      ) : null}
                       <th className="w-36 px-3 py-2 font-normal">操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {pageRows.length === 0 ? (
                       <tr>
-                        <td colSpan={3} className="px-3 py-8 text-center text-text-sub">
+                        <td colSpan={tab === 'warehouses' ? 4 : 3} className="px-3 py-8 text-center text-text-sub">
                           {listMode === 'configured' ? '暂无已配置映射' : '暂无待配置项'}
                         </td>
                       </tr>
                     ) : (
                       pageRows.map((row) => {
                         const selected = rowRegion[rowKey(row)] ?? row.region;
-                        const dirty = selected !== row.region;
+                        const selectedZone = rowZone[rowKey(row)] ?? row.zoneCode;
+                        const dirty = selected !== row.region || (tab === 'warehouses' && selectedZone !== row.zoneCode);
                         return (
                           <tr key={row.key} className="border-b border-border/60">
                             <td className="max-w-md px-3 py-2 text-text-main">
@@ -546,13 +656,24 @@ export function RegionMappingPage() {
                                 }
                               />
                             </td>
+                            {tab === 'warehouses' ? (
+                              <td className="px-3 py-2">
+                                <ZoneSelect
+                                  value={selectedZone}
+                                  zones={zones}
+                                  onChange={(value) =>
+                                    setRowZone((prev) => ({ ...prev, [rowKey(row)]: value }))
+                                  }
+                                />
+                              </td>
+                            ) : null}
                             <td className="px-3 py-2">
                               <div className="flex gap-1">
                                 <Button
                                   size="sm"
                                   variant={dirty || row.pending ? 'default' : 'outline'}
                                   disabled={busy || (!dirty && !row.pending) || !selected}
-                                  onClick={() => saveRow(row, selected)}
+                                  onClick={() => saveRow(row, selected, selectedZone)}
                                 >
                                   保存
                                 </Button>

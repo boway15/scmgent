@@ -21,11 +21,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataQuerySection, DataQueryToolbar } from '@/components/data-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { nextPeriodLabel } from '@/lib/sales-analytics-forecast';
+import { nextPeriodLabel, trendSeasonalForecast } from '@/lib/sales-analytics-forecast';
 import {
   MATRIX_DIMS,
   breakdownKey,
   buildMatrixRows,
+  reconcileMatrixForecasts,
   type MatrixMode,
 } from '@/lib/sales-analytics-matrix';
 import { filterEntities, momPct, sumSeries, yoyPct } from '@/lib/sales-analytics-metrics';
@@ -288,16 +289,33 @@ export function SalesAnalyticsPage() {
 
   const isWeek = gran === 'week';
   const lastLbl = periods[periods.length - 1] ?? '';
-  const fcLabels = useMemo(() => {
-    if (!lastLbl) return [];
-    return Array.from({ length: fcHorizon }, (_, i) =>
-      nextPeriodLabel(lastLbl, i + 1, isWeek),
+  const openMonth = useMemo(() => {
+    if (!cube?.meta.dateEnd || !cube.meta.openMonthDaily?.length) return null;
+    return { asOf: cube.meta.dateEnd, daily: cube.meta.openMonthDaily };
+  }, [cube?.meta.dateEnd, cube?.meta.openMonthDaily]);
+
+  const filteredForecast = useMemo(() => {
+    if (series.length < 2 || !periods.length) return null;
+    return trendSeasonalForecast(
+      series,
+      periods,
+      fcHorizon,
+      isWeek,
+      new Date(),
+      cube?.meta.seasonality,
+      openMonth,
     );
-  }, [lastLbl, fcHorizon, isWeek]);
+  }, [series, periods, fcHorizon, isWeek, cube?.meta.seasonality, openMonth]);
+
+  const fcLabels = useMemo(() => {
+    if (filteredForecast?.fc.length) return filteredForecast.fc.map((point) => point.ym);
+    if (!lastLbl) return [];
+    return Array.from({ length: fcHorizon }, (_, i) => nextPeriodLabel(lastLbl, i + 1, isWeek));
+  }, [filteredForecast, lastLbl, fcHorizon, isWeek]);
 
   const matrixRows = useMemo(() => {
     if (!periods.length) return [];
-    return buildMatrixRows({
+    const rows = buildMatrixRows({
       entities: filtered,
       mode: matrixMode,
       periods,
@@ -305,8 +323,23 @@ export function SalesAnalyticsPage() {
       rangeStart: safeStart,
       rangeEnd: safeEnd,
       horizon: fcHorizon,
+      inherited: cube?.meta.seasonality,
+      openMonth,
     });
-  }, [filtered, matrixMode, periods, gran, safeStart, safeEnd, fcHorizon]);
+    if (!filteredForecast?.fc.length) return rows;
+    return reconcileMatrixForecasts(rows, filteredForecast.fc);
+  }, [
+    filtered,
+    matrixMode,
+    periods,
+    gran,
+    safeStart,
+    safeEnd,
+    fcHorizon,
+    cube?.meta.seasonality,
+    openMonth,
+    filteredForecast,
+  ]);
 
   useEffect(() => {
     if (!pinnedKey) return;
@@ -643,6 +676,8 @@ export function SalesAnalyticsPage() {
             onScopeChange={setFcScope}
             horizon={fcHorizon}
             onHorizonChange={setFcHorizon}
+            inherited={cube?.meta.seasonality}
+            openMonth={openMonth}
           />
         </>
       )}

@@ -8,6 +8,25 @@ dist
 pgdata
 .turbo
 .cursor
-docs/archive
-apps/web/scm-agent-miaoda.zip
 **/.DS_Store
+
+# 本地 worktree、样本和设计稿。服务进程不读这些目录；
+# 外生 SKU 标记文件缺失时按空集处理，宿主机脚本仍读本机文件。
+.worktrees
+.superpowers
+canvases
+sites
+docs
+
+# 回测脚本与历史试跑副本。镜像入口只启动 server/index.ts。
+apps/web/scripts
+apps/web/server/scripts
+apps/web/tmp-hono-test
+apps/web/miaoda
+apps/web/docs
+apps/web/scm-agent-miaoda.zip
+docs/archive
+
+# 单测不进镜像
+**/*.test.ts
+**/*.test.tsx

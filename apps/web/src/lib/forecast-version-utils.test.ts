@@ -4,19 +4,18 @@ import { isTransientGatewayError } from './forecast-version-utils.js';
 
 describe('isTransientGatewayError', () => {
   it('treats Cloudflare HTML 502 on the baseline poll as retryable', () => {
-    const error = new Error(
-      'HTTP 502: 网关超时（收到 HTML 错误页，/api/sales-forecasts/generate-baseline/tasks/93bc8132-3e64-4151-89e7-b333a5c7a52a）。多为后台处理过久；请稍后重试或改用异步任务接口。',
-    );
+    const error = new Error('HTTP 502: 网关超时，请稍后重试');
     assert.equal(isTransientGatewayError(error), true);
   });
 
   it('treats 504 and 524 HTML gateway pages as retryable', () => {
-    assert.equal(isTransientGatewayError(new Error('HTTP 504: 网关超时（收到 HTML 错误页，/api/x）')), true);
-    assert.equal(isTransientGatewayError(new Error('HTTP 524: 网关超时（收到 HTML 错误页，/api/x）')), true);
+    assert.equal(isTransientGatewayError(new Error('HTTP 504: 网关超时，请稍后重试')), true);
+    assert.equal(isTransientGatewayError(new Error('HTTP 524: 网关超时，请稍后重试')), true);
   });
 
   it('treats a dropped browser connection as retryable', () => {
     assert.equal(isTransientGatewayError(new TypeError('Failed to fetch')), true);
+    assert.equal(isTransientGatewayError(new Error('网络连接失败，请稍后重试')), true);
   });
 
   it('does not retry an application JSON error', () => {

@@ -3,6 +3,10 @@ import { parseListPagination } from '../lib/list-pagination.js';
 import { Hono } from 'hono';
 import { db, purchaseDrafts, skus, pmcPlans, users } from '@scm/db';
 import { analysisOnlyResponse } from '../lib/analysis-only.js';
+import {
+  resolveRequestProjectGroupScope,
+  skuProjectGroupCondition,
+} from '../lib/data-scope.js';
 import { requireMenu } from '../lib/rbac.js';
 import {
   normalizePurchaseDraftStatus,
@@ -110,6 +114,7 @@ procurementRoutes.get('/purchase-drafts', async (c) => {
   );
   const status = c.req.query('status')?.trim();
   const q = c.req.query('q')?.trim();
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
   const baseQuery = db
     .select({
       id: purchaseDrafts.id,
@@ -154,6 +159,8 @@ procurementRoutes.get('/purchase-drafts', async (c) => {
     .$dynamic();
 
   const conditions = [eq(purchaseDrafts.source, 'pmc')];
+  const scopeCond = skuProjectGroupCondition(projectGroupScope);
+  if (scopeCond) conditions.push(scopeCond);
   if (status && TRACKING_STATUSES.includes(status as PurchaseDraftStatus)) {
     if (status === 'confirmed') {
       conditions.push(inArray(purchaseDrafts.status, ['confirmed', 'submitted']));

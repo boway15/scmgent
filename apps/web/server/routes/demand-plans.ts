@@ -38,11 +38,7 @@ import { requireMenu, requireWrite } from '../lib/rbac.js';
 import { loadDemandPlanSkuDetail } from '../lib/demand-plan-sku-detail.js';
 import { resolveDemandPlanChampionForecastVersion } from '../lib/demand-plan-champion.js';
 import { resolvePublishedVersionIdForSku } from '../lib/forecast-published-resolve.js';
-import {
-  categoriesMatchFilterCondition,
-  resolveCategoryFilters,
-  searchSkuProjectGroups,
-} from '../lib/sku-category.js';
+import { resolveProjectGroupFilters, searchSkuProjectGroups } from '../lib/sku-category.js';
 import {
   excludeAccessorySkuSql,
   parseProductScope,
@@ -276,16 +272,16 @@ function readDemandPlanPlatformsQuery(c: Context): string[] {
   ];
 }
 
-function readDemandPlanCategoryQuery(c: Context): { categories: string[] } | { error: string } {
+function readDemandPlanProjectGroupQuery(c: Context): { projectGroups: string[] } | { error: string } {
   const fromMulti = [
-    ...new Set((c.req.queries('categories') ?? []).map((item) => item.trim()).filter(Boolean)),
+    ...new Set((c.req.queries('projectGroups') ?? []).map((item) => item.trim()).filter(Boolean)),
   ];
-  const single = c.req.query('category')?.trim();
-  const categories = fromMulti.length ? fromMulti : single ? [single] : [];
-  if (categories.length > MAX_SCOPE_FILTERS) {
-    return { error: `品类最多选择 ${MAX_SCOPE_FILTERS} 个` };
+  const single = c.req.query('projectGroup')?.trim();
+  const projectGroups = fromMulti.length ? fromMulti : single ? [single] : [];
+  if (projectGroups.length > MAX_SCOPE_FILTERS) {
+    return { error: `项目组最多选择 ${MAX_SCOPE_FILTERS} 个` };
   }
-  return { categories };
+  return { projectGroups };
 }
 
 function demandPlanSkuCodeFilterSql(skuCode?: string): SQL | undefined {
@@ -295,10 +291,10 @@ function demandPlanSkuCodeFilterSql(skuCode?: string): SQL | undefined {
   return undefined;
 }
 
-function demandPlanCategoryFilterSql(categories?: string[]): SQL | undefined {
-  const filters = resolveCategoryFilters({ categories });
+function demandPlanProjectGroupFilterSql(projectGroups?: string[]): SQL | undefined {
+  const filters = resolveProjectGroupFilters({ projectGroups });
   if (!filters.length) return undefined;
-  return categoriesMatchFilterCondition(sql<string | null>`null`, skus.category, filters);
+  return inArray(skus.projectGroup, filters);
 }
 
 function parseDemandPlanListQuery(c: Context):
@@ -307,7 +303,7 @@ function parseDemandPlanListQuery(c: Context):
       platforms: string[];
       profileSegment?: string;
       pendingCalibration: boolean;
-      categories: string[];
+      projectGroups: string[];
       productScope: ProductScope;
     }
   | { error: string } {
@@ -320,14 +316,14 @@ function parseDemandPlanListQuery(c: Context):
       profileSegment: profileSegmentRaw,
       pendingCalibration,
     }) ?? undefined;
-  const categoryQuery = readDemandPlanCategoryQuery(c);
-  if ('error' in categoryQuery) return categoryQuery;
+  const projectGroupQuery = readDemandPlanProjectGroupQuery(c);
+  if ('error' in projectGroupQuery) return projectGroupQuery;
   return {
     channelView,
     platforms,
     profileSegment,
     pendingCalibration,
-    categories: categoryQuery.categories,
+    projectGroups: projectGroupQuery.projectGroups,
     productScope: parseProductScope(c.req.query('productScope')),
   };
 }
@@ -365,7 +361,7 @@ async function listDemandPlanWeeklyPage(input: {
   channelView?: string;
   platforms?: string[];
   profileSegment?: string;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: ProductScope;
   periods: string[];
 }) {
@@ -514,7 +510,7 @@ async function listDemandPlanWeeklySkuRefs(input: {
   versionId: string;
   skuCode?: string;
   skuScopeCond?: SQL;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: ProductScope;
 }): Promise<DemandPlanSkuRef[]> {
   const filters: SQL[] = [
@@ -524,8 +520,8 @@ async function listDemandPlanWeeklySkuRefs(input: {
   if (input.skuScopeCond) filters.push(input.skuScopeCond);
   const skuCond = demandPlanSkuCodeFilterSql(input.skuCode);
   if (skuCond) filters.push(skuCond);
-  const categoryCond = demandPlanCategoryFilterSql(input.categories);
-  if (categoryCond) filters.push(categoryCond);
+  const projectGroupCond = demandPlanProjectGroupFilterSql(input.projectGroups);
+  if (projectGroupCond) filters.push(projectGroupCond);
   const where = and(...filters);
   return db
     .select({
@@ -549,7 +545,7 @@ async function listDemandPlanWeeklyWide(input: {
   channelView?: string;
   platforms?: string[];
   profileSegment?: string;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: ProductScope;
 }) {
   const channel = resolveDemandPlanChannelQuery({
@@ -789,7 +785,7 @@ demandPlanRoutes.get('/demand-plans/horizon/export', menuGuard, async (c) => {
       channelView: listQuery.channelView,
       platforms: listQuery.platforms,
       profileSegment: listQuery.profileSegment,
-      categories: listQuery.categories,
+      projectGroups: listQuery.projectGroups,
       productScope: listQuery.productScope,
       projectGroupScope: scope,
     },
@@ -835,7 +831,7 @@ demandPlanRoutes.get('/demand-plans/:id/accuracy/export', menuGuard, async (c) =
       versionId,
       skuCode,
       profileSegment: listQuery.profileSegment,
-      categories: listQuery.categories,
+      projectGroups: listQuery.projectGroups,
       productScope: listQuery.productScope,
       projectGroupScope: scope,
     },
@@ -876,7 +872,7 @@ demandPlanRoutes.get('/demand-plans/:id/accuracy/summary', menuGuard, async (c) 
     versionId,
     skuCode,
     skuScopeCond,
-    categories: listQuery.categories,
+    projectGroups: listQuery.projectGroups,
     productScope: listQuery.productScope,
   });
   const skuIdsAll = allSkus.map((row) => row.skuId);
@@ -1110,7 +1106,7 @@ demandPlanRoutes.get('/demand-plans/:id', menuGuard, async (c) => {
     channelView: listQuery.channelView,
     platforms: listQuery.platforms,
     profileSegment: listQuery.profileSegment,
-    categories: listQuery.categories,
+    projectGroups: listQuery.projectGroups,
     productScope: listQuery.productScope,
   };
   const periods = buildDemandPlanPeriodColumns(version);
@@ -1122,8 +1118,8 @@ demandPlanRoutes.get('/demand-plans/:id', menuGuard, async (c) => {
   const skuCond = demandPlanSkuCodeFilterSql(skuCode);
   if (skuCond) statsFilters.push(skuCond);
   if (useWeeks) {
-    const categoryCond = demandPlanCategoryFilterSql(listQuery.categories);
-    if (categoryCond) statsFilters.push(categoryCond);
+    const projectGroupCond = demandPlanProjectGroupFilterSql(listQuery.projectGroups);
+    if (projectGroupCond) statsFilters.push(projectGroupCond);
   }
   const statsWhere = and(...statsFilters);
   const statsFrom = useWeeks ? demandPlanWeekly : demandPlanMonthly;
@@ -1307,3 +1303,4 @@ demandPlanRoutes.patch('/demand-plans/:id/months/:monthId', menuGuard, requireWr
     return c.json({ message: mapped.message }, mapped.status);
   }
 });
+

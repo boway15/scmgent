@@ -8,6 +8,7 @@ import {
 } from './sales-analytics-forecast.js';
 import { momPct, sumSeries, yoyPct } from './sales-analytics-metrics.js';
 import type {
+  DashboardInheritedSeasonality,
   ForecastPoint,
   SalesAnalyticsEntity,
   SalesAnalyticsGranularity,
@@ -60,6 +61,61 @@ export type MatrixRow = {
   series: number[];
 };
 
+/** 预测列已经覆盖的月份不再作为历史列重复出现。 */
+export function historyColumnsBesideForecast(
+  histPeriods: string[],
+  forecastMonths: string[],
+): number[] {
+  const forecast = new Set(forecastMonths);
+  const indexes: number[] = [];
+  histPeriods.forEach((period, index) => {
+    if (!forecast.has(period)) indexes.push(index);
+  });
+  return indexes;
+}
+
+/**
+ * 各组预测按当月占比分摊，使该列合计等于底部预估。
+ * 某月各组都没有预测时，改按区间累计占比。
+ */
+export function reconcileMatrixForecasts(rows: MatrixRow[], totalFc: ForecastPoint[]): MatrixRow[] {
+  if (!rows.length || !totalFc.length) return rows;
+  const allocated = totalFc.map((point) => {
+    const raws = rows.map((row) => row.fc.find((item) => item.ym === point.ym)?.val ?? 0);
+    const fallback = rows.map((row) => Math.max(0, row.cum));
+    return allocateToTarget(raws, fallback, Math.round(point.val));
+  });
+  return rows.map((row, rowIndex) => ({
+    ...row,
+    fc: totalFc.map((point, monthIndex) => ({
+      ym: point.ym,
+      val: allocated[monthIndex]?.[rowIndex] ?? 0,
+    })),
+  }));
+}
+
+function allocateToTarget(raws: number[], fallback: number[], target: number): number[] {
+  if (target <= 0) return raws.map(() => 0);
+  const rawSum = raws.reduce((sum, value) => sum + value, 0);
+  const weights = rawSum > 0 ? raws : fallback;
+  const weightSum = weights.reduce((sum, value) => sum + value, 0);
+  if (weightSum <= 0) {
+    return raws.map((_, index) => (index === 0 ? target : 0));
+  }
+  const exact = weights.map((weight) => (weight / weightSum) * target);
+  const floors = exact.map((value) => Math.floor(value));
+  let remain = target - floors.reduce((sum, value) => sum + value, 0);
+  const order = exact
+    .map((value, index) => ({ index, frac: value - (floors[index] ?? 0) }))
+    .sort((a, b) => b.frac - a.frac || a.index - b.index);
+  for (const item of order) {
+    if (remain <= 0) break;
+    floors[item.index] = (floors[item.index] ?? 0) + 1;
+    remain -= 1;
+  }
+  return floors;
+}
+
 export function breakdownKey(e: SalesAnalyticsEntity, dims: MatrixDimKey[]): string {
   return dims.map((d) => e[d]).join(' / ');
 }
@@ -84,8 +140,10 @@ export function buildMatrixRows(args: {
   rangeStart: number;
   rangeEnd: number;
   horizon: number;
+  inherited?: DashboardInheritedSeasonality | null;
+  openMonth?: { asOf: string; daily: Array<{ date: string; qty: number }> } | null;
 }): MatrixRow[] {
-  const { entities, mode, periods, gran, rangeStart, rangeEnd, horizon } = args;
+  const { entities, mode, periods, gran, rangeStart, rangeEnd, horizon, inherited, openMonth } = args;
   const dims = MATRIX_DIMS[mode];
   const isWeek = gran === 'week';
   const groups = new Map<string, SalesAnalyticsEntity[]>();
@@ -126,7 +184,15 @@ export function buildMatrixRows(args: {
     let confidence: FitConfidence = '偏低';
 
     if (series.length >= 2 && lastLbl) {
-      const panel = trendSeasonalForecast(series, periods, horizon, isWeek);
+      const panel = trendSeasonalForecast(
+        series,
+        periods,
+        horizon,
+        isWeek,
+        new Date(),
+        inherited,
+        openMonth,
+      );
       fc = panel.fc;
       r2 = panel.r2;
       confidence = fitConfidenceFromR2(panel.r2);

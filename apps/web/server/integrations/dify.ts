@@ -5,7 +5,7 @@
 
 import { existsSync } from 'fs';
 
-/** 成本核算等多模态工作流建议 ≥ 300000；可用环境变量覆盖 */
+/** 工作流超时（毫秒），可用环境变量覆盖 */
 const WORKFLOW_TIMEOUT_MS = Number(process.env.DIFY_WORKFLOW_TIMEOUT_MS ?? 300_000);
 
 function runningInDocker(): boolean {
@@ -82,20 +82,6 @@ export function isSalesForecastWorkflowEnabled(): boolean {
   return isDifyKeyConfigured('DIFY_API_KEY_SALES_FORECAST');
 }
 
-export function isCostingBomWorkflowEnabled(): boolean {
-  return isDifyKeyConfigured('DIFY_API_KEY_COSTING_BOM');
-}
-
-export function costingFactsWorkflowKey(): 'DIFY_API_KEY_COSTING_FACTS' | 'DIFY_API_KEY_COSTING_BOM' | null {
-  if (isDifyKeyConfigured('DIFY_API_KEY_COSTING_FACTS')) return 'DIFY_API_KEY_COSTING_FACTS';
-  if (isDifyKeyConfigured('DIFY_API_KEY_COSTING_BOM')) return 'DIFY_API_KEY_COSTING_BOM';
-  return null;
-}
-
-export function isCostingFactsWorkflowEnabled(): boolean {
-  return costingFactsWorkflowKey() !== null;
-}
-
 export function getDifyConfigSummary() {
   return {
     mode: isDifyEnabled() ? ('dify' as const) : ('local' as const),
@@ -105,7 +91,6 @@ export function getDifyConfigSummary() {
     newsIntelWorkflow: isNewsIntelWorkflowEnabled(),
     csReplyQualityWorkflow: isCsReplyQualityWorkflowEnabled(),
     salesForecastWorkflow: isSalesForecastWorkflowEnabled(),
-    costingBomWorkflow: isCostingBomWorkflowEnabled(),
     baseUrl: getDifyBaseUrl(),
   };
 }
@@ -224,7 +209,7 @@ export async function runWorkflow(
     // Surface model credential issues clearly (e.g. Gemini API_KEY_INVALID)
     if (/API[_ ]?key not valid|API_KEY_INVALID|INVALID_ARGUMENT/i.test(err)) {
       throw new Error(
-        `Dify 工作流失败：模型 API Key 无效。请在 Dify 控制台为「产品成本核算-AI拆BOM」的 LLM 节点配置有效模型凭证，或改用已配置好的模型。详情：${err.slice(0, 300)}`,
+        `Dify 工作流失败：模型 API Key 无效。请在 Dify 控制台为对应工作流的 LLM 节点配置有效模型凭证，或改用已配置好的模型。详情：${err.slice(0, 300)}`,
       );
     }
     throw new Error(`Dify 工作流失败：${err.slice(0, 500)}`);

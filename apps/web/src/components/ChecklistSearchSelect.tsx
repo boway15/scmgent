@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { placeFixedPopover } from '@/components/costing/place-fixed-popover';
+import { placeFixedPopover } from '@/lib/place-fixed-popover';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 
@@ -41,6 +41,10 @@ type ChecklistSearchSelectProps = {
   selectedDisplay?: 'tags' | 'summary';
   /** 全选时最多保留项数（与后端 scope 上限对齐时可传 50） */
   maxSelection?: number;
+  /** 下拉挂载容器。默认 document.body；在 showModal 的 dialog 内须传入 dialog 节点。 */
+  portalContainer?: HTMLElement | null;
+  /** 选项展示文案；缺省时直接显示 value（如「100 项目1组」） */
+  optionLabelByValue?: Record<string, string>;
 };
 
 export function ChecklistSearchSelect({
@@ -60,6 +64,8 @@ export function ChecklistSearchSelect({
   className,
   selectedDisplay = 'tags',
   maxSelection,
+  portalContainer = null,
+  optionLabelByValue,
 }: ChecklistSearchSelectProps) {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -74,6 +80,7 @@ export function ChecklistSearchSelect({
   const optionSet = new Set(options);
   const pinned = value.filter((item) => !optionSet.has(item));
   const rows = [...pinned, ...options];
+  const labelOf = (item: string) => optionLabelByValue?.[item] ?? item;
 
   const placePanel = () => {
     const anchor = anchorRef.current;
@@ -177,7 +184,7 @@ export function ChecklistSearchSelect({
         className="h-9 pr-8"
         placeholder={value.length ? `已选 ${value.length} 个，继续搜索…` : placeholder}
         value={search}
-        title={value.length ? value.join('、') : undefined}
+        title={value.length ? value.map(labelOf).join('、') : undefined}
         role="combobox"
         aria-expanded={open}
         aria-controls={listId}
@@ -198,7 +205,9 @@ export function ChecklistSearchSelect({
           if (e.key !== 'Enter') return;
           e.preventDefault();
           const keyword = search.trim();
-          const exact = rows.find((item) => item === keyword);
+          const exact = rows.find(
+            (item) => item === keyword || labelOf(item) === keyword,
+          );
           const target = exact ?? (options.length === 1 ? options[0] : undefined);
           if (target) toggle(target);
         }}
@@ -221,25 +230,28 @@ export function ChecklistSearchSelect({
       ) : null}
       {showTagsBelow ? (
         <div className="mt-1 flex flex-wrap gap-1">
-          {value.map((item) => (
+          {value.map((item) => {
+            const label = labelOf(item);
+            return (
             <span
               key={item}
-              title={item}
+              title={label}
               className="inline-flex max-w-full items-start gap-1 rounded-md bg-primary/10 px-2 py-1 text-xs leading-5 text-primary"
             >
               <span className="min-w-0 whitespace-normal break-words text-left">
-                <BreakablePath text={item} />
+                <BreakablePath text={label} />
               </span>
               <button
                 type="button"
                 className="shrink-0 leading-5"
-                aria-label={`移除 ${item}`}
+                aria-label={`移除 ${label}`}
                 onClick={() => toggle(item)}
               >
                 ×
               </button>
             </span>
-          ))}
+            );
+          })}
         </div>
       ) : null}
       {open && panelStyle
@@ -294,13 +306,14 @@ export function ChecklistSearchSelect({
           ) : rows.length ? (
             rows.map((item) => {
               const checked = selected.has(item);
+              const label = labelOf(item);
               return (
                 <li key={item}>
                   <button
                     type="button"
                     role="option"
                     aria-selected={checked}
-                    title={item}
+                    title={label}
                     className={cn(
                       'flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-muted/60',
                       checked && 'bg-primary/10 text-primary',
@@ -320,7 +333,7 @@ export function ChecklistSearchSelect({
                       ✓
                     </span>
                     <span className="min-w-0 flex-1 whitespace-normal break-words leading-5">
-                      <BreakablePath text={item} />
+                      <BreakablePath text={label} />
                     </span>
                   </button>
                 </li>
@@ -332,7 +345,7 @@ export function ChecklistSearchSelect({
             </li>
           )}
             </ul>,
-            document.body,
+            portalContainer ?? document.body,
           )
         : null}
     </div>

@@ -6,16 +6,18 @@
 # 0 7 * * * /usr/local/bin/run-task.sh /api/tasks/stock-alert
 0 6 * * * /usr/local/bin/run-task.sh /api/tasks/procurement-ops-pull
 20 7 * * * /usr/local/bin/run-task.sh /api/tasks/inventory-query-pull
+30 7 * * * /usr/local/bin/run-task.sh /api/tasks/transfer-detail-pull
 40 7 * * * /usr/local/bin/run-task.sh /api/tasks/inventory-turnover-pull
 # 新闻情报采集已停用（模块不再使用；接口仍可手动触发）
 # 0 8 * * * /usr/local/bin/run-task.sh /api/tasks/news-ingest
 5 8 * * * /usr/local/bin/run-task.sh /api/tasks/procurement-bulk-stock-pull
 # 销量长表（飞书侧刷新偏晚；在 08:50 流水线前入库）
 35 8 * * * /usr/local/bin/run-task.sh /api/tasks/sales-daily-feishu-pull
-# 飞书周转 07:40 完成后：三池批次同步 + 补货/预警/异常 digest（周一补货仍走独立周任务）
+# 飞书周转 07:40 完成后：三池批次同步 + 补货/预警/digest。补货含在流水线内，勿再单独挂周一任务
 50 8 * * * /usr/local/bin/run-task.sh /api/tasks/daily-inventory-pipeline
 25 8 * * * /usr/local/bin/run-task.sh /api/tasks/procurement-follow-up-pull
 30 8 * * * /usr/local/bin/run-task.sh /api/tasks/qc-reinspection-sync
-0 9 * * 1 /usr/local/bin/run-task.sh /api/tasks/replenishment-forecast
+# 独立补货已关闭：与 08:50 流水线叠跑会拖超时。需要时在系统任务页手动触发（与流水线互斥）
+# 0 9 * * 1 /usr/local/bin/run-task.sh /api/tasks/replenishment-forecast
 # 下载中心过期文件清理
 15 3 * * * /usr/local/bin/run-task.sh /api/tasks/download-jobs-cleanup

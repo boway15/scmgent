@@ -1,17 +1,20 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   db,
   inventoryRecords,
   inventorySupplyLots,
   skus,
-  warehouseStockFacts,
+  stockPositionDaily,
 } from '@scm/db';
 import {
   detectInventoryDataIssues,
+  type DataIssueCandidate,
   type DataIssueLot,
   type DataIssueSku,
   type DataIssueWarehouseFact,
 } from '../lib/inventory-data-issues.js';
+import { exceedsPositionMismatchThreshold } from '../lib/inventory-warehouse-facts.js';
+import { loadWarehouseFactRows } from '../lib/inventory-warehouse-facts-build.js';
 import { applyDataIssueUpsert } from '../lib/inventory-data-issue-store.js';
 import {
   runUnmappedRegionScan,
@@ -28,6 +31,7 @@ function asIsoDate(value: string | Date | null | undefined): string | null {
   return value.toISOString().slice(0, 10);
 }
 
+/** 2026-11-30 起不再由每日流水线或任务接口调用。表 inventory_data_issues 保留。 */
 export async function runInventoryDataIssueScan() {
   const lotRows = await db
     .select({
@@ -69,30 +73,12 @@ export async function runInventoryDataIssueScan() {
   );
 
   const factsDate = getShanghaiBusinessDate();
-  const factRows = await db
-    .select({
-      skuId: warehouseStockFacts.skuId,
-      skuCode: warehouseStockFacts.skuCode,
-      warehouseCode: warehouseStockFacts.warehouseCode,
-      warehouseRaw: warehouseStockFacts.warehouseRaw,
-      mapped: warehouseStockFacts.mapped,
-      bucket: warehouseStockFacts.bucket,
-      qty: warehouseStockFacts.qty,
-      source: warehouseStockFacts.source,
-      selected: warehouseStockFacts.selected,
-    })
-    .from(warehouseStockFacts)
-    .where(
-      and(
-        eq(warehouseStockFacts.snapshotDate, factsDate),
-        sql`${warehouseStockFacts.skuId} IS NOT NULL`,
-      ),
-    );
-
-  const warehouseFacts: DataIssueWarehouseFact[] = factRows
+  // Phase 3：不再读 warehouse_stock_facts 表，直接从当日查询/全链快照拆列
+  const loadedFacts = await loadWarehouseFactRows({ snapshotDate: factsDate }).catch(() => null);
+  const warehouseFacts: DataIssueWarehouseFact[] = (loadedFacts?.facts ?? [])
     .filter((row): row is typeof row & { skuId: string } => Boolean(row.skuId))
     .map((row) => ({
-      skuId: row.skuId,
+      skuId: row.skuId!,
       skuCode: row.skuCode,
       warehouseCode: row.warehouseCode,
       warehouseRaw: row.warehouseRaw,
@@ -140,11 +126,14 @@ export async function runInventoryDataIssueScan() {
     };
   });
 
+  const stockPositionIssues = await loadStockPositionDataIssues(factsDate);
+
   // position_share_gap 只作对照、不驱动规划，不再进入待处理队列；已有 open 行由 upsert 自动结案
   const detected = detectInventoryDataIssues({
     lots,
     skus: detectSkus,
     warehouseFacts,
+    stockPositionIssues,
   });
   const upsert = await applyDataIssueUpsert(detected, {
     preserveFingerprintPrefixes: [UNMAPPED_STATION_FP_PREFIX, UNMAPPED_WAREHOUSE_FP_PREFIX],
@@ -167,4 +156,88 @@ export async function runInventoryDataIssueScan() {
     stationIssues,
     warehouseIssues,
   };
+}
+
+async function loadStockPositionDataIssues(snapshotDate: string): Promise<DataIssueCandidate[]> {
+  const rows = await db
+    .select({
+      skuId: stockPositionDaily.skuId,
+      skuCode: stockPositionDaily.skuCode,
+      stage: stockPositionDaily.stage,
+      locationCode: stockPositionDaily.locationCode,
+      qty: stockPositionDaily.qty,
+      role: stockPositionDaily.role,
+      source: stockPositionDaily.source,
+      locationBasis: stockPositionDaily.locationBasis,
+    })
+    .from(stockPositionDaily)
+    .where(eq(stockPositionDaily.snapshotDate, snapshotDate));
+
+  if (!rows.length) return [];
+
+  const issues: DataIssueCandidate[] = [];
+  const authByKey = new Map<string, number>();
+  const refByKey = new Map<string, number>();
+
+  for (const row of rows) {
+    if (!row.skuId || row.qty <= 0) continue;
+    if (row.role === 'authority') {
+      if (row.stage === 'transit' && row.locationCode === 'UNASSIGNED') {
+        issues.push({
+          fingerprint: `unassigned_transit:${row.skuId}:UNASSIGNED:${row.source}`,
+          skuId: row.skuId,
+          warehouseCode: 'UNASSIGNED',
+          issueType: 'unassigned_transit',
+          impactModule: 'timeline',
+          example: `调拨在途 ${row.qty} 未定目的仓`,
+          qty: row.qty,
+        });
+      }
+      if (row.stage === 'excluded' && row.locationCode === 'UNKNOWN') {
+        issues.push({
+          fingerprint: `unknown_warehouse_zone:${row.skuId}:${row.source}`,
+          skuId: row.skuId,
+          warehouseCode: 'UNKNOWN',
+          issueType: 'unknown_warehouse_zone',
+          impactModule: 'planning',
+          example: `库存查询仓区未知，数量 ${row.qty}`,
+          qty: row.qty,
+        });
+      }
+      if (row.stage === 'factory_pending') {
+        issues.push({
+          fingerprint: `unknown_follow_up_status:${row.skuId}:${row.source}`,
+          skuId: row.skuId,
+          warehouseCode: 'UNASSIGNED',
+          issueType: 'unknown_follow_up_status',
+          impactModule: 'timeline',
+          example: `跟单状态未入白名单，数量 ${row.qty} 进 factory_pending`,
+          qty: row.qty,
+        });
+      }
+      const key = `${row.skuId}\0${row.stage}`;
+      authByKey.set(key, (authByKey.get(key) ?? 0) + row.qty);
+    } else if (row.role === 'reference') {
+      const key = `${row.skuId}\0${row.stage}`;
+      refByKey.set(key, (refByKey.get(key) ?? 0) + row.qty);
+    }
+  }
+
+  for (const [key, authQty] of authByKey) {
+    const refQty = refByKey.get(key) ?? 0;
+    if (refQty <= 0) continue;
+    if (!exceedsPositionMismatchThreshold(authQty, refQty)) continue;
+    const [skuId, stage] = key.split('\0');
+    issues.push({
+      fingerprint: `stage_source_mismatch:${skuId}:${stage}`,
+      skuId,
+      warehouseCode: 'ALL',
+      issueType: 'stage_source_mismatch',
+      impactModule: 'planning',
+      example: `阶段 ${stage} 权威 ${authQty} vs 对照 ${refQty}`,
+      qty: Math.abs(authQty - refQty),
+    });
+  }
+
+  return issues;
 }

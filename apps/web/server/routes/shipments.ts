@@ -1,8 +1,13 @@
-import { db, shipmentMilestones, shipments } from '@scm/db';
+import { db, shipmentMilestones, shipments, skus } from '@scm/db';
 import { desc, eq, inArray, and, or, ilike, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { calcMilestoneDelayDays } from '../lib/shipment-delay.js';
 import { analysisOnlyResponse } from '../lib/analysis-only.js';
+import {
+  resolveRequestProjectGroupScope,
+  skuProjectGroupCondition,
+  type ProjectGroupScope,
+} from '../lib/data-scope.js';
 import { requireMenu } from '../lib/rbac.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 
@@ -175,14 +180,18 @@ async function listShipments(options?: {
   q?: string;
   skuId?: string;
   delayed?: boolean;
+  projectGroupScope?: ProjectGroupScope;
 }) {
   const page = options?.page ?? 1;
   const pageSize = options?.pageSize ?? 500;
   const offset = options?.offset ?? (page - 1) * pageSize;
   const q = options?.q?.trim();
   const skuId = options?.skuId?.trim();
+  const scope = options?.projectGroupScope ?? { mode: 'all' as const };
+  const scopeCond = skuProjectGroupCondition(scope);
 
   const conditions = [];
+  if (scopeCond) conditions.push(scopeCond);
   if (skuId) {
     conditions.push(eq(shipments.skuId, skuId));
   }
@@ -200,9 +209,14 @@ async function listShipments(options?: {
   const where = conditions.length ? and(...conditions) : undefined;
 
   if (options?.delayed) {
-    const allRows = await (where
-      ? db.select().from(shipments).where(where).orderBy(desc(shipments.createdAt))
-      : db.select().from(shipments).orderBy(desc(shipments.createdAt)));
+    const base = db
+      .select({ shipment: shipments })
+      .from(shipments)
+      .innerJoin(skus, eq(skus.id, shipments.skuId));
+    const allJoined = await (where
+      ? base.where(where).orderBy(desc(shipments.createdAt))
+      : base.orderBy(desc(shipments.createdAt)));
+    const allRows = allJoined.map((r) => r.shipment);
     if (allRows.length === 0) return { items: [], total: 0, page, pageSize };
 
     const milestoneRows = await db
@@ -218,17 +232,23 @@ async function listShipments(options?: {
     };
   }
 
-  const [shipmentRows, countRow] = await Promise.all([
-    (where
-      ? db.select().from(shipments).where(where).orderBy(desc(shipments.createdAt))
-      : db.select().from(shipments).orderBy(desc(shipments.createdAt)))
+  const listBase = db
+    .select({ shipment: shipments })
+    .from(shipments)
+    .innerJoin(skus, eq(skus.id, shipments.skuId));
+  const countBase = db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(shipments)
+    .innerJoin(skus, eq(skus.id, shipments.skuId));
+
+  const [joinedRows, countRow] = await Promise.all([
+    (where ? listBase.where(where) : listBase)
+      .orderBy(desc(shipments.createdAt))
       .limit(pageSize)
       .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(shipments)
-      .where(where),
+    (where ? countBase.where(where) : countBase),
   ]);
+  const shipmentRows = joinedRows.map((r) => r.shipment);
 
   if (shipmentRows.length === 0) {
     return { items: [], total: countRow[0]?.count ?? 0, page, pageSize };
@@ -255,6 +275,7 @@ shipmentRoutes.get('/shipments', shipmentMenu, async (c) => {
     c.req.query('pageSize')?.trim(),
     c.req.query('page') ? 20 : 500,
   );
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
   const result = await listShipments({
     page,
     pageSize,
@@ -262,6 +283,7 @@ shipmentRoutes.get('/shipments', shipmentMenu, async (c) => {
     q: c.req.query('q')?.trim(),
     skuId: c.req.query('skuId')?.trim(),
     delayed: c.req.query('delayed') === '1',
+    projectGroupScope,
   });
   return c.json(result);
 });
@@ -271,6 +293,7 @@ shipmentRoutes.get('/shipments/delays', shipmentMenu, async (c) => {
     c.req.query('page')?.trim(),
     c.req.query('pageSize')?.trim(),
   );
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
   const result = await listShipments({
     page,
     pageSize,
@@ -278,6 +301,7 @@ shipmentRoutes.get('/shipments/delays', shipmentMenu, async (c) => {
     q: c.req.query('q')?.trim(),
     skuId: c.req.query('skuId')?.trim(),
     delayed: true,
+    projectGroupScope,
   });
   return c.json(result);
 });

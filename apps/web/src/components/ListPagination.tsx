@@ -10,6 +10,8 @@ type ListPaginationProps = {
   total: number;
   onPageChange: (page: number) => void;
   onPageSizeChange?: (pageSize: number) => void;
+  /** 总数单位文案，默认「条」 */
+  totalUnit?: string;
 };
 
 export function ListPagination({
@@ -18,6 +20,7 @@ export function ListPagination({
   total,
   onPageChange,
   onPageSizeChange,
+  totalUnit = '条',
 }: ListPaginationProps) {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const [jumpValue, setJumpValue] = useState(String(page));
@@ -40,7 +43,7 @@ export function ListPagination({
   return (
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-muted/30 px-3 py-2">
       <span className="text-sm text-text-sub">
-        共 {total} 条 · 第 {page} / {totalPages} 页
+        共 {total} {totalUnit} · 第 {page} / {totalPages} 页
       </span>
       <div className="flex flex-wrap items-center gap-2">
         {onPageSizeChange && (
@@ -48,11 +51,11 @@ export function ListPagination({
             className="h-8 rounded-md border border-border bg-card px-2 text-sm text-text-main"
             value={pageSize}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            aria-label="每页条数"
+            aria-label={`每页${totalUnit}数`}
           >
             {PAGE_SIZE_OPTIONS.map((size) => (
               <option key={size} value={size}>
-                每页 {size} 条
+                每页 {size} {totalUnit}
               </option>
             ))}
           </select>

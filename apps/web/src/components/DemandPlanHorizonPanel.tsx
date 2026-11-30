@@ -44,7 +44,7 @@ type Props = {
   platforms?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: ProductScope;
   calibrationImportEnabled?: boolean;
   initialCalibrationImportOpen?: boolean;
@@ -62,7 +62,7 @@ export function DemandPlanHorizonPanel({
   platforms,
   profileSegment,
   pendingCalibration = false,
-  categories,
+  projectGroups,
   productScope,
   calibrationImportEnabled = false,
   initialCalibrationImportOpen = false,
@@ -92,7 +92,7 @@ export function DemandPlanHorizonPanel({
           platforms: channelView === 'by_channel' && platforms?.length ? platforms : undefined,
           profileSegment: pendingCalibration ? undefined : profileSegment,
           pendingCalibration: pendingCalibration || undefined,
-          categories: categories?.length ? categories : undefined,
+          projectGroups: projectGroups?.length ? projectGroups : undefined,
           productScope,
         }
       : {};
@@ -109,7 +109,7 @@ export function DemandPlanHorizonPanel({
       platforms?.join(',') ?? '',
       profileSegment ?? '',
       pendingCalibration,
-      categories?.join('|') ?? '',
+      projectGroups?.join('|') ?? '',
       productScope ?? 'goods',
     ],
     queryFn: () =>

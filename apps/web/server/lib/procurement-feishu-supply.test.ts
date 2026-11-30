@@ -4,20 +4,94 @@ import {
   buildDestWarehouseByRequestNo,
   createWarehouseLabelResolver,
   feishuFollowUpRowsToDraftInputs,
+  isDomesticUnshippedDocStatus,
   mapFeishuFollowUpStatus,
+  resolveDomesticUnshippedQty,
+  resolveFollowUpDocStatusRaw,
 } from './procurement-feishu-supply.js';
 import { buildLotsFromInputs } from './inventory-supply-lots.js';
 
 describe('procurement-feishu-supply', () => {
   const resolveWarehouse = createWarehouseLabelResolver({
-    warehouseCodes: ['US-EAST', 'US-WEST'],
+    warehouseCodes: ['US-EAST', 'US-WEST', 'US-SOUTHEAST'],
     warehouseNames: { 'US-EAST': '美东仓' },
+  });
+
+  it('maps 美东南 before 美东 so southeast labels are not collapsed to US-EAST', () => {
+    assert.equal(resolveWarehouse('HK-西邮美东南GA5仓-001-自发货'), 'US-SOUTHEAST');
+    assert.equal(resolveWarehouse('HK-西邮美东PA2仓-001-自发货'), 'US-EAST');
   });
 
   it('maps feishu status strings to internal pool statuses', () => {
     assert.equal(mapFeishuFollowUpStatus('生产中'), 'in_production');
+    assert.equal(mapFeishuFollowUpStatus('待入库'), 'awaiting_inbound');
     assert.equal(mapFeishuFollowUpStatus('在途'), 'in_transit');
     assert.equal(mapFeishuFollowUpStatus('已收货'), 'received');
+    assert.equal(mapFeishuFollowUpStatus('全部入库'), 'received');
+    assert.equal(mapFeishuFollowUpStatus('已退货'), 'cancelled');
+    assert.equal(mapFeishuFollowUpStatus('部分入库'), 'partial_received');
+  });
+
+  it('whitelists only 待入库 / 部分入库 / 生产中 for domestic unshipped', () => {
+    assert.equal(isDomesticUnshippedDocStatus('待入库'), true);
+    assert.equal(isDomesticUnshippedDocStatus('部分入库'), true);
+    assert.equal(isDomesticUnshippedDocStatus('生产中'), true);
+    assert.equal(isDomesticUnshippedDocStatus('全部入库'), false);
+    assert.equal(isDomesticUnshippedDocStatus('已退货'), false);
+    assert.equal(isDomesticUnshippedDocStatus('待发货'), false);
+    assert.equal(isDomesticUnshippedDocStatus('在途'), false);
+    assert.equal(isDomesticUnshippedDocStatus('货好'), false);
+  });
+
+  it('resolves domestic unshipped qty: 部分入库 uses unreceived; others use untransferred', () => {
+    assert.equal(
+      resolveDomesticUnshippedQty({ 单据状态: '部分入库', 未调拨数量: '5', 未入库数量: '20' }),
+      20,
+    );
+    assert.equal(
+      resolveDomesticUnshippedQty({ 单据状态: '待入库', 未调拨数量: '8', 未入库数量: '20' }),
+      8,
+    );
+    assert.equal(
+      resolveDomesticUnshippedQty({ 单据状态: '生产中', 未调拨数量: '', 未入库数量: '12' }),
+      12,
+    );
+    assert.equal(
+      resolveFollowUpDocStatusRaw({ 状态: '生产中', 单据状态: '待入库' }),
+      '待入库',
+    );
+  });
+
+  function draftsFrom(rowData: Record<string, string>) {
+    return feishuFollowUpRowsToDraftInputs({
+      rows: [{ rowIndex: 1, rowData: { SKU: 'SKU-A', ...rowData } }],
+      skuCodeToId: new Map([['SKU-A', 'sku-a-id']]),
+      destByRequestNo: new Map(),
+      resolveWarehouse,
+    });
+  }
+
+  it('drops documents closed in either status column', () => {
+    assert.equal(draftsFrom({ 状态: '', 单据状态: '全部入库', 采购数量: '100' }).length, 0);
+    assert.equal(draftsFrom({ 状态: '生产中', 单据状态: '已退货', 未入库数量: '5' }).length, 0);
+  });
+
+  it('does not resurrect the purchase qty when unreceived qty is zero', () => {
+    assert.equal(draftsFrom({ 单据状态: '待入库', 未入库数量: '0', 采购数量: '100' }).length, 0);
+    assert.equal(draftsFrom({ 单据状态: '待入库', 采购数量: '100' })[0]?.openQty, 100);
+  });
+
+  it('counts only untransferred qty at the factory', () => {
+    const local = draftsFrom({ 单据状态: '生产中', 未调拨数量: '8', 未入库数量: '20' });
+    assert.equal(local[0]?.openQty, 8);
+    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '0', 未入库数量: '20' }).length, 0);
+    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '', 未入库数量: '20' })[0]?.openQty, 20);
+  });
+
+  it('counts transferred but unreceived qty for in-transit documents', () => {
+    const transit = draftsFrom({ 状态: '在途', 未调拨数量: '5', 未入库数量: '20' });
+    assert.equal(transit[0]?.status, 'in_transit');
+    assert.equal(transit[0]?.openQty, 15);
   });
 
   it('resolves 目的仓 from bulk index by 需求单号', () => {
@@ -46,7 +120,8 @@ describe('procurement-feishu-supply', () => {
     });
 
     assert.equal(drafts.length, 1);
-    assert.equal(drafts[0]?.warehouseCode, 'US-EAST');
+    // 国内未发不指定物理仓（即使大件备货有目的仓）
+    assert.equal(drafts[0]?.warehouseCode, null);
     assert.equal(drafts[0]?.openQty, 100);
     assert.equal(drafts[0]?.etaAvailable, '2026-11-01');
   });

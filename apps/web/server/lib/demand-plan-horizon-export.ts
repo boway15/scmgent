@@ -76,14 +76,14 @@ export async function loadDemandPlanHorizonExportDataset(input: {
   channelView?: string;
   platforms?: string[];
   profileSegment?: string;
-  categories?: string[];
+  projectGroups?: string[];
   productScope?: 'goods' | 'accessory';
   skuScopeCond?: SQL;
   listWeeklySkuRefs: (args: {
     versionId: string;
     skuCode?: string;
     skuScopeCond?: SQL;
-    categories?: string[];
+    projectGroups?: string[];
     productScope?: 'goods' | 'accessory';
   }) => Promise<Array<{ skuId: string; skuCode: string | null; skuName?: string | null }>>;
   listWeeklyRows: (args: {
@@ -126,7 +126,7 @@ export async function loadDemandPlanHorizonExportDataset(input: {
     versionId: input.versionId,
     skuCode: input.skuCode,
     skuScopeCond: input.skuScopeCond,
-    categories: input.categories,
+    projectGroups: input.projectGroups,
     productScope: input.productScope,
   });
   const skuIdsAll = allSkus.map((row) => row.skuId);

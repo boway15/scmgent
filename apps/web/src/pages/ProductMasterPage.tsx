@@ -54,6 +54,8 @@ type SkuFilters = {
   merchantCode: string;
   ownerName: string;
   developerName: string;
+  /** '' | '1' 疑似停售 | '0' 非疑似停售 */
+  planningExcluded: string;
 };
 
 type SpuFilters = {
@@ -71,7 +73,12 @@ const EMPTY_SKU_FILTERS: SkuFilters = {
   merchantCode: '',
   ownerName: '',
   developerName: '',
+  planningExcluded: '',
 };
+
+function readPlanningExcludedFromSearch(raw: string | null): string {
+  return raw === '1' || raw === '0' ? raw : '';
+}
 
 const EMPTY_SPU_FILTERS: SpuFilters = {
   q: '',
@@ -82,13 +89,13 @@ const EMPTY_SPU_FILTERS: SpuFilters = {
 function toSkuFilterParams(filters: SkuFilters) {
   return {
     q: filters.q || undefined,
-    category: filters.category || undefined,
     projectGroup: filters.projectGroup || undefined,
     lifecycle: filters.lifecycle || undefined,
     salesCountry: filters.salesCountry || undefined,
     merchantCode: filters.merchantCode || undefined,
     ownerName: filters.ownerName || undefined,
     developerName: filters.developerName || undefined,
+    planningExcluded: filters.planningExcluded || undefined,
   };
 }
 
@@ -103,18 +110,28 @@ function toSpuFilterParams(filters: SpuFilters) {
 export function ProductMasterPage() {
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
+  const initialPlanningExcluded = readPlanningExcludedFromSearch(
+    searchParams.get('planningExcluded'),
+  );
   const [tab, setTab] = useState<Tab>(
     initialTab === 'merchant' || initialTab === 'spu' ? initialTab : 'sku',
   );
   const { open: importOpen, openDrawer: openImportDrawer, closeDrawer: closeImportDrawer } = useImportDrawer();
+  const [exporting, setExporting] = useState(false);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [skuPage, setSkuPage] = useState(1);
   const [spuPage, setSpuPage] = useState(1);
   const [merchantPage, setMerchantPage] = useState(1);
   const qc = useQueryClient();
 
-  const [skuFilters, setSkuFilters] = useState<SkuFilters>(EMPTY_SKU_FILTERS);
-  const [skuApplied, setSkuApplied] = useState<SkuFilters>(EMPTY_SKU_FILTERS);
+  const [skuFilters, setSkuFilters] = useState<SkuFilters>(() => ({
+    ...EMPTY_SKU_FILTERS,
+    planningExcluded: initialPlanningExcluded,
+  }));
+  const [skuApplied, setSkuApplied] = useState<SkuFilters>(() => ({
+    ...EMPTY_SKU_FILTERS,
+    planningExcluded: initialPlanningExcluded,
+  }));
   const [spuFilters, setSpuFilters] = useState<SpuFilters>(EMPTY_SPU_FILTERS);
   const [spuApplied, setSpuApplied] = useState<SpuFilters>(EMPTY_SPU_FILTERS);
   const [merchantQ, setMerchantQ] = useState('');
@@ -289,12 +306,31 @@ export function ProductMasterPage() {
     { key: 'merchant', label: '商家' },
   ];
 
+  const urlPlanningExcluded = readPlanningExcludedFromSearch(
+    searchParams.get('planningExcluded'),
+  );
+
   useEffect(() => {
     const urlTab = searchParams.get('tab');
     if (urlTab === 'merchant' || urlTab === 'spu' || urlTab === 'sku') {
       setTab(urlTab);
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (!urlPlanningExcluded) return;
+    setSkuFilters((prev) =>
+      prev.planningExcluded === urlPlanningExcluded
+        ? prev
+        : { ...prev, planningExcluded: urlPlanningExcluded },
+    );
+    setSkuApplied((prev) =>
+      prev.planningExcluded === urlPlanningExcluded
+        ? prev
+        : { ...prev, planningExcluded: urlPlanningExcluded },
+    );
+    setSkuPage(1);
+  }, [urlPlanningExcluded]);
 
   const importType = tab === 'merchant' ? 'merchants' : 'skus';
 
@@ -311,11 +347,30 @@ export function ProductMasterPage() {
   return (
     <div className="space-y-6">
       <PageHeader title="商品主数据">
-        {(tab === 'sku' || tab === 'merchant') && (
-          <Button variant="outline" onClick={openImportDrawer}>
-            {tab === 'merchant' ? '批量导入' : '导入 SKU'}
-          </Button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {tab === 'sku' && (
+            <Button
+              variant="outline"
+              disabled={exporting}
+              onClick={() => {
+                setExporting(true);
+                void api
+                  .exportSkuOverviewCsv(toSkuFilterParams(skuApplied))
+                  .catch((err: unknown) => {
+                    window.alert(err instanceof Error ? err.message : '导出失败');
+                  })
+                  .finally(() => setExporting(false));
+              }}
+            >
+              {exporting ? '导出中…' : '导出 CSV'}
+            </Button>
+          )}
+          {(tab === 'sku' || tab === 'merchant') && (
+            <Button variant="outline" onClick={openImportDrawer}>
+              {tab === 'merchant' ? '批量导入' : '导入 SKU'}
+            </Button>
+          )}
+        </div>
       </PageHeader>
 
       <div className="flex gap-2">
@@ -509,13 +564,7 @@ export function ProductMasterPage() {
                 onKeyDown={(e) => e.key === 'Enter' && applySkuFilters()}
               />
               <Input
-                className="h-9 w-32"
-                placeholder="品类"
-                value={skuFilters.category}
-                onChange={(e) => setSkuFilters({ ...skuFilters, category: e.target.value })}
-              />
-              <Input
-                className="h-9 w-32"
+                className="h-9 w-40"
                 placeholder="项目组"
                 value={skuFilters.projectGroup}
                 onChange={(e) => setSkuFilters({ ...skuFilters, projectGroup: e.target.value })}
@@ -550,6 +599,16 @@ export function ProductMasterPage() {
                 value={skuFilters.developerName}
                 onChange={(e) => setSkuFilters({ ...skuFilters, developerName: e.target.value })}
               />
+              <select
+                className="h-9 rounded-md border border-input bg-card px-3 text-sm text-text-main"
+                value={skuFilters.planningExcluded}
+                aria-label="规划状态"
+                onChange={(e) => setSkuFilters({ ...skuFilters, planningExcluded: e.target.value })}
+              >
+                <option value="">规划状态（全部）</option>
+                <option value="1">疑似停售</option>
+                <option value="0">非疑似停售</option>
+              </select>
               <DataQuerySubmitButton onClick={applySkuFilters} />
             </DataQueryToolbar>
             <div className="flex flex-wrap gap-2">

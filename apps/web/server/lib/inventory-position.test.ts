@@ -22,7 +22,8 @@ describe('inventory-position pure', () => {
     assert.equal(mapDraftStatusToBucket('in_production'), 'inProduction');
     assert.equal(mapDraftStatusToBucket('ready_to_ship'), 'inProduction');
     assert.equal(mapDraftStatusToBucket('in_transit'), 'inTransit');
-    assert.equal(mapDraftStatusToBucket('partial_received'), 'inTransit');
+    assert.equal(mapDraftStatusToBucket('partial_received'), 'inProduction');
+    assert.equal(mapDraftStatusToBucket('awaiting_inbound'), 'inProduction');
     assert.equal(mapDraftStatusToBucket('exception'), 'confirmedOpen');
     assert.equal(mapDraftStatusToBucket('received'), null);
     assert.equal(mapDraftStatusToBucket('cancelled'), null);
@@ -250,6 +251,7 @@ describe('inventory-position pure', () => {
       overseasSnapshot: { qtyAvailable: 100, qtyInTransit: 0, qtyInProduction: 0, qtyReserved: 0 },
       share,
       dedupeMode: 'snapshot_only',
+      positionSource: 'turnover_share',
     });
     const west = resolvePlanningInventoryPositionFromSnapshots({
       warehouseCode: 'US-WEST',
@@ -257,6 +259,7 @@ describe('inventory-position pure', () => {
       overseasSnapshot: { qtyAvailable: 100, qtyInTransit: 0, qtyInProduction: 0, qtyReserved: 0 },
       share,
       dedupeMode: 'snapshot_only',
+      positionSource: 'turnover_share',
     });
 
     assert.equal(east.qtyAvailable, 60);
@@ -309,14 +312,18 @@ describe('inventory-position pure', () => {
   });
 
   it('reads INVENTORY_POSITION_SOURCE env', () => {
-    assert.equal(getInventoryPositionSourceMode({}), 'turnover_share');
+    assert.equal(getInventoryPositionSourceMode({}), 'stock_position');
     assert.equal(
       getInventoryPositionSourceMode({ INVENTORY_POSITION_SOURCE: 'warehouse_facts' }),
       'warehouse_facts',
     );
     assert.equal(
-      getInventoryPositionSourceMode({ INVENTORY_POSITION_SOURCE: 'other' }),
+      getInventoryPositionSourceMode({ INVENTORY_POSITION_SOURCE: 'turnover_share' }),
       'turnover_share',
+    );
+    assert.equal(
+      getInventoryPositionSourceMode({ INVENTORY_POSITION_SOURCE: 'stock_position' }),
+      'stock_position',
     );
   });
 

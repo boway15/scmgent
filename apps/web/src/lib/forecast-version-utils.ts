@@ -9,8 +9,10 @@ export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve
  */
 export function isTransientGatewayError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  if (/HTTP (502|504|524)\b/.test(message) && /网关超时|HTML 错误页/.test(message)) return true;
-  if (/Failed to fetch|NetworkError|Load failed|ECONNRESET|ETIMEDOUT/i.test(message)) return true;
+  if (/HTTP (502|504|524)\b/.test(message) && /网关超时/.test(message)) return true;
+  if (/网络连接失败|Failed to fetch|NetworkError|Load failed|ECONNRESET|ETIMEDOUT/i.test(message)) {
+    return true;
+  }
   return false;
 }
 

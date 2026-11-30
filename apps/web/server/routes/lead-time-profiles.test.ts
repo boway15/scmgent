@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parseLeadTimeProfileInput } from './lead-time-profiles.js';
+import { parseFactoryLeadDays, parseLeadTimeProfileInput } from './lead-time-profiles.js';
 
 describe('lead-time profile input', () => {
   it('normalizes optional text and accepts non-negative day values', () => {
@@ -63,6 +63,31 @@ describe('lead-time profile input', () => {
         message: 'transitDays must be a non-negative integer',
       },
     );
+  });
+
+  it('rejects a default profile whose days all add up to zero', () => {
+    assert.deepEqual(
+      parseLeadTimeProfileInput({
+        destinationWarehouseCode: 'US-WEST',
+        isDefault: true,
+      }),
+      {
+        ok: false,
+        message: '参与计算的交期合计必须大于 0',
+      },
+    );
+  });
+
+  it('accepts factory lead days in the 1 to 365 range', () => {
+    assert.deepEqual(parseFactoryLeadDays(50), { ok: true, days: 50 });
+    assert.deepEqual(parseFactoryLeadDays(0), {
+      ok: false,
+      message: '工厂交期须为 1 到 365 的整数天',
+    });
+    assert.deepEqual(parseFactoryLeadDays(1.5), {
+      ok: false,
+      message: '工厂交期须为 1 到 365 的整数天',
+    });
   });
 
   it('rejects unsupported transport modes', () => {

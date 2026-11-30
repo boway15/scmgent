@@ -24,6 +24,8 @@ import {
   skuInProjectGroupScope,
   skuProjectGroupCondition,
 } from '../lib/data-scope.js';
+import { buildSkuOverviewWhere } from '../lib/product-master-sku-export.js';
+import { enqueueDownloadJob } from '../lib/download-enqueue.js';
 
 export const productRoutes = new Hono();
 
@@ -50,45 +52,6 @@ function buildMerchantWhere(query: { q?: string }): SQL | undefined {
   if (!query.q?.trim()) return undefined;
   const pattern = ilikeContains(query.q);
   return or(ilike(merchants.code, pattern), ilike(merchants.name, pattern));
-}
-
-function buildSkuOverviewWhere(query: {
-  q?: string;
-  category?: string;
-  projectGroup?: string;
-  lifecycle?: string;
-  salesCountry?: string;
-  merchantCode?: string;
-  ownerName?: string;
-  developerName?: string;
-}): SQL | undefined {
-  const parts: SQL[] = [];
-  if (query.q?.trim()) {
-    const pattern = ilikeContains(query.q);
-    parts.push(or(ilike(skus.code, pattern), ilike(skus.name, pattern))!);
-  }
-  if (query.category?.trim()) {
-    parts.push(ilike(skus.category, ilikeContains(query.category)));
-  }
-  if (query.projectGroup?.trim()) {
-    parts.push(ilike(skus.projectGroup, ilikeContains(query.projectGroup)));
-  }
-  if (query.lifecycle?.trim()) {
-    parts.push(ilike(skus.lifecycle, ilikeContains(query.lifecycle)));
-  }
-  if (query.salesCountry?.trim()) {
-    parts.push(ilike(skus.salesCountry, ilikeContains(query.salesCountry)));
-  }
-  if (query.merchantCode?.trim()) {
-    parts.push(ilike(skus.merchantCode, ilikeContains(query.merchantCode)));
-  }
-  if (query.ownerName?.trim()) {
-    parts.push(ilike(skus.ownerName, ilikeContains(query.ownerName)));
-  }
-  if (query.developerName?.trim()) {
-    parts.push(ilike(skus.developerName, ilikeContains(query.developerName)));
-  }
-  return parts.length ? and(...parts) : undefined;
 }
 
 // --- SPU ---
@@ -211,15 +174,23 @@ productRoutes.get('/merchants/master', async (c) => {
     c.req.query('page')?.trim(),
     c.req.query('pageSize')?.trim(),
   );
-  const where = buildMerchantWhere({ q: c.req.query('q')?.trim() });
+  const filters: SQL[] = [];
+  const keyword = buildMerchantWhere({ q: c.req.query('q')?.trim() });
+  if (keyword) filters.push(keyword);
+  if (c.req.query('onProduct') === '1') {
+    filters.push(
+      exists(
+        db
+          .select({ id: skus.id })
+          .from(skus)
+          .where(and(eq(skus.merchantCode, merchants.code), eq(skus.isActive, true))),
+      ),
+    );
+  }
+  const where = filters.length ? and(...filters) : undefined;
+  const orderBy = c.req.query('onProduct') === '1' ? merchants.name : merchants.code;
   const [rows, countRow] = await Promise.all([
-    db
-      .select()
-      .from(merchants)
-      .where(where)
-      .orderBy(merchants.code)
-      .limit(pageSize)
-      .offset(offset),
+    db.select().from(merchants).where(where).orderBy(orderBy).limit(pageSize).offset(offset),
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(merchants)
@@ -421,13 +392,40 @@ productRoutes.put('/sku-suppliers/:id/default', requireMenu('data.products'), as
 
 // --- Enriched SKU list for product master page ---
 
+function parseSkuOverviewFilters(c: { req: { query: (k: string) => string | undefined } }) {
+  return {
+    q: c.req.query('q')?.trim(),
+    category: c.req.query('category')?.trim(),
+    projectGroup: c.req.query('projectGroup')?.trim(),
+    lifecycle: c.req.query('lifecycle')?.trim(),
+    salesCountry: c.req.query('salesCountry')?.trim(),
+    merchantCode: c.req.query('merchantCode')?.trim(),
+    ownerName: c.req.query('ownerName')?.trim(),
+    developerName: c.req.query('developerName')?.trim(),
+    planningExcluded: c.req.query('planningExcluded')?.trim(),
+  };
+}
+
+productRoutes.get('/products/sku-overview/export', requireMenu('data.products'), async (c) => {
+  const filters = parseSkuOverviewFilters(c);
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const date = new Date().toISOString().slice(0, 10);
+  return enqueueDownloadJob(c, {
+    jobType: 'product_master_sku',
+    title: `商品主数据SKU导出-${date}`,
+    fileName: `product-master-sku-${date}.csv`,
+    params: { filters, projectGroupScope },
+  });
+});
+
 productRoutes.get('/products/sku-overview', requireMenu('data.products'), async (c) => {
   const { page, pageSize, offset } = parseListPagination(
     c.req.query('page')?.trim(),
     c.req.query('pageSize')?.trim(),
   );
   const scope = await resolveRequestProjectGroupScope(c);
-  const projectGroup = c.req.query('projectGroup')?.trim();
+  const filters = parseSkuOverviewFilters(c);
+  const projectGroup = filters.projectGroup;
   const scoped = resolveScopedProjectGroups({ scope, projectGroup });
   if (scoped.empty) {
     return c.json({ items: [], total: 0, page, pageSize });
@@ -436,14 +434,8 @@ productRoutes.get('/products/sku-overview', requireMenu('data.products'), async 
   // 受限时用精确 IN；未受限时保留原有 projectGroup 模糊筛选
   const where = and(
     buildSkuOverviewWhere({
-      q: c.req.query('q')?.trim(),
-      category: c.req.query('category')?.trim(),
+      ...filters,
       projectGroup: scope.mode === 'all' ? projectGroup : undefined,
-      lifecycle: c.req.query('lifecycle')?.trim(),
-      salesCountry: c.req.query('salesCountry')?.trim(),
-      merchantCode: c.req.query('merchantCode')?.trim(),
-      ownerName: c.req.query('ownerName')?.trim(),
-      developerName: c.req.query('developerName')?.trim(),
     }),
     scope.mode === 'restricted' ? scoped.condition : undefined,
   );

@@ -5,7 +5,7 @@ import {
 } from '@/lib/column-width-storage';
 
 export const REORDER_SUGGESTIONS_COLUMN_WIDTHS_KEY =
-  'scm.reorder-suggestions.column-widths-v2';
+  'scm.reorder-suggestions.column-widths-v3';
 
 const DEFAULTS: Record<string, number> = {
   fulfillmentRegion: 88,
@@ -21,6 +21,7 @@ const DEFAULTS: Record<string, number> = {
   demandSource: 96,
   explain: 160,
   status: 100,
+  actions: 112,
 };
 
 export function defaultReorderSuggestionsColumnWidth(columnId: string): number {

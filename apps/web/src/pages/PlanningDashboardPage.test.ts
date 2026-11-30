@@ -37,6 +37,7 @@ describe('PlanningDashboardPage helpers', () => {
     assert.equal(cards.length, 7);
     assert.equal(byLabel['可规划 SKU']?.value, '80');
     assert.equal(byLabel['疑似停售']?.value, '20');
+    assert.equal(byLabel['疑似停售']?.href, '/data/products?tab=sku&planningExcluded=1');
     assert.equal(byLabel['预测已覆盖']?.value, '60');
     assert.equal(byLabel['预测缺口']?.value, '20');
     assert.equal(byLabel['预测覆盖率']?.value, '75.0%');

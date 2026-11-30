@@ -34,6 +34,8 @@ describe('sales-report-parser', () => {
     assert.equal(normalizeStationFromReport('Amazon意大利'), 'EU');
     assert.equal(normalizeStationFromReport('Amazon西班牙'), 'EU');
     assert.equal(normalizeStationFromReport('Amazon比利时'), 'EU');
+    assert.equal(normalizeStationFromReport('Amazon墨西哥'), 'EU');
+    assert.equal(normalizeStationFromReport('Amazon巴西'), 'EU');
     assert.equal(normalizeStationFromReport('Amazon荷兰'), 'EU');
     assert.equal(normalizeStationFromReport('wayfair欧洲'), 'EU');
     assert.equal(normalizeStationFromReport('manomano-France'), 'EU');

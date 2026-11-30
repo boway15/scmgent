@@ -1,0 +1,346 @@
+[
+  {
+    "label": "admin login",
+    "path": "/api/auth/login",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 106,
+    "contentType": "application/json"
+  },
+  {
+    "label": "register QA pending",
+    "path": "/api/auth/register",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 74,
+    "contentType": "application/json"
+  },
+  {
+    "label": "pending denied",
+    "path": "/api/skus",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 30,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "pending denied",
+    "path": "/api/users",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 14,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "pending denied",
+    "path": "/api/reorder/suggestions",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 6,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "pending denied",
+    "path": "/api/sales-forecast-versions",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 9,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "roles",
+    "path": "/api/roles",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 10,
+    "contentType": "application/json"
+  },
+  {
+    "label": "assign test viewer",
+    "path": "/api/users/3cb5ed4e-c9fd-4630-9f19-989ca1c538df",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 21,
+    "contentType": "application/json"
+  },
+  {
+    "label": "viewer admin denied",
+    "path": "/api/users",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 6,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "viewer mutation denied",
+    "path": "/api/skus/00000000-0000-0000-0000-000000000000",
+    "status": 403,
+    "expected": [
+      403
+    ],
+    "pass": true,
+    "ms": 8,
+    "contentType": "application/json",
+    "message": "Forbidden"
+  },
+  {
+    "label": "viewer task denied",
+    "path": "/api/tasks/stock-alert",
+    "status": 401,
+    "expected": [
+      401,
+      403
+    ],
+    "pass": true,
+    "ms": 5,
+    "contentType": "application/json",
+    "message": "Unauthorized"
+  },
+  {
+    "label": "actual forecast list",
+    "path": "/api/sales-forecast-versions?page=1&pageSize=5",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 12,
+    "contentType": "application/json"
+  },
+  {
+    "label": "unknown API JSON 404",
+    "path": "/api/qa-nonexistent-route",
+    "status": 200,
+    "expected": [
+      404
+    ],
+    "pass": false,
+    "ms": 9,
+    "contentType": "text/html; charset=utf-8"
+  },
+  {
+    "label": "invalid SKU ID",
+    "path": "/api/skus/not-a-uuid",
+    "status": 500,
+    "expected": [
+      400,
+      404
+    ],
+    "pass": false,
+    "ms": 12,
+    "contentType": "application/json",
+    "message": "Internal Server Error"
+  },
+  {
+    "label": "invalid forecast ID",
+    "path": "/api/sales-forecast-versions/not-a-uuid",
+    "status": 500,
+    "expected": [
+      400,
+      404
+    ],
+    "pass": false,
+    "ms": 6,
+    "contentType": "application/json",
+    "message": "Internal Server Error"
+  },
+  {
+    "label": "invalid login bounded burst 1",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 10,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 2",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 6,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 3",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 9,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 4",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 5,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 5",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 8,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 6",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 5,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 7",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 5,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 8",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 8,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 9",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 6,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 10",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 9,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 11",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 8,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "invalid login bounded burst 12",
+    "path": "/api/auth/login",
+    "status": 401,
+    "expected": [
+      401,
+      429
+    ],
+    "pass": true,
+    "ms": 7,
+    "contentType": "application/json",
+    "message": "邮箱或密码错误"
+  },
+  {
+    "label": "deactivate QA account",
+    "path": "/api/users/3cb5ed4e-c9fd-4630-9f19-989ca1c538df",
+    "status": 200,
+    "expected": [
+      200
+    ],
+    "pass": true,
+    "ms": 15,
+    "contentType": "application/json"
+  }
+]

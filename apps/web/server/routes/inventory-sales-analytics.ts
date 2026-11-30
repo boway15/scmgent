@@ -1,6 +1,10 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { getCurrentUser } from '../lib/auth-context.js';
+import {
+  isSkuIdInProjectGroupScope,
+  resolveRequestProjectGroupScope,
+} from '../lib/data-scope.js';
 import { requireMenu } from '../lib/rbac.js';
 import {
   rebuildInventorySalesCube,
@@ -49,11 +53,15 @@ function parseAnalyticsFilters(c: Context): InventorySalesCubeQueryFilters {
       readMultiQuery(c, 'warehouseCodes', 'warehouseCode'),
       '仓库',
     ),
-    categories: normalizeCubeMultiFilter(readMultiQuery(c, 'categories', 'category'), '品类'),
+    projectGroups: normalizeCubeMultiFilter(
+      readMultiQuery(c, 'projectGroups', 'projectGroup'),
+      '项目组',
+    ),
     lifecycles: normalizeCubeMultiFilter(readMultiQuery(c, 'lifecycles', 'lifecycle'), '生命周期'),
     primaryRisk: c.req.query('primaryRisk')?.trim(),
     productScope: c.req.query('productScope')?.trim(),
     salesCountry: c.req.query('salesCountry')?.trim(),
+    fulfillmentRegion: c.req.query('fulfillmentRegion')?.trim(),
     coverBand: c.req.query('coverBand')?.trim(),
     includeIdle: parseIncludeIdle(c.req.query('includeIdle')),
   };
@@ -75,7 +83,13 @@ inventorySalesAnalyticsRoutes.get(
   requireMenu(MENU),
   async (c) => {
     try {
-      return c.json(await getInventorySalesAnalyticsOverview(parseAnalyticsFilters(c)));
+      const projectGroupScope = await resolveRequestProjectGroupScope(c);
+      return c.json(
+        await getInventorySalesAnalyticsOverview({
+          ...parseAnalyticsFilters(c),
+          projectGroupScope,
+        }),
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'overview failed';
       const status = filterParseErrorStatus(msg);
@@ -95,8 +109,10 @@ inventorySalesAnalyticsRoutes.get(
       20,
     );
     try {
+      const projectGroupScope = await resolveRequestProjectGroupScope(c);
       const result = await listInventorySalesCubeRows({
         ...parseAnalyticsFilters(c),
+        projectGroupScope,
         page,
         pageSize,
       });
@@ -113,7 +129,14 @@ inventorySalesAnalyticsRoutes.get(
 inventorySalesAnalyticsRoutes.get(
   '/inventory-sales-analytics/sku/:skuId',
   requireMenu(MENU),
-  async (c) => c.json(await getInventorySalesCubeSkuDetail(c.req.param('skuId'))),
+  async (c) => {
+    const projectGroupScope = await resolveRequestProjectGroupScope(c);
+    const skuId = c.req.param('skuId');
+    if (!(await isSkuIdInProjectGroupScope(skuId, projectGroupScope))) {
+      return c.json({ message: 'SKU not found' }, 404);
+    }
+    return c.json(await getInventorySalesCubeSkuDetail(skuId));
+  },
 );
 
 inventorySalesAnalyticsRoutes.post(
@@ -139,6 +162,7 @@ inventorySalesAnalyticsRoutes.post(
   async (c) => {
     const user = await getCurrentUser(c);
     const body = await c.req.json().catch(() => ({}));
+    const projectGroupScope = await resolveRequestProjectGroupScope(c);
     const date = new Date().toISOString().slice(0, 10);
     try {
       const created = await createDownloadJob({
@@ -146,7 +170,7 @@ inventorySalesAnalyticsRoutes.post(
         jobType: 'inventory_sales_analytics',
         title: `存销分析导出-${date}`,
         fileName: `inventory-sales-analytics-${date}.csv`,
-        params: body ?? {},
+        params: { ...(body ?? {}), projectGroupScope },
       });
       kickDownloadWorker();
       return c.json(

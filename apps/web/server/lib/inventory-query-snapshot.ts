@@ -13,6 +13,27 @@ export type InventoryQuerySnapshotItem = {
   payload: Record<string, string>;
 };
 
+/** 兼容 jsonb 双重编码（整段对象被存成 JSON 字符串）以及数值字段。 */
+export function normalizeInventoryQueryPayload(raw: unknown): Record<string, string> {
+  let value: unknown = raw;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return {};
+    try {
+      value = JSON.parse(trimmed);
+    } catch {
+      return {};
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry == null) continue;
+    out[key] = typeof entry === 'string' ? entry : String(entry);
+  }
+  return out;
+}
+
 export type InventoryQuerySnapshotDateOption = {
   snapshotDate: string;
   syncedAt: string;
@@ -104,7 +125,7 @@ export async function publishInventoryQuerySnapshot(input: {
           snapshotDate,
           skuId: item.skuId,
           skuCode: item.skuCode,
-          payload: item.payload,
+          payload: normalizeInventoryQueryPayload(item.payload),
         })),
       );
     }
@@ -202,8 +223,75 @@ export async function loadInventoryQuerySnapshots(input: {
     snapshotDate: row.snapshotDate,
     skuId: row.skuId,
     skuCode: row.skuCode,
-    payload: (row.payload ?? {}) as Record<string, string>,
+    payload: normalizeInventoryQueryPayload(row.payload),
   }));
+}
+
+/**
+ * 事实表构建用：优先精确日；当日无已发布库存查询时回退最近 ≤ 请求日的已发布快照
+ *（与调拨明细 listPublishedTransferDetailRows 对齐，避免 partial 日把海外库存整段清空）。
+ */
+export async function listPublishedInventoryQueryRows(snapshotDate: string): Promise<{
+  snapshotDate: string;
+  rows: Array<{ skuCode: string; skuId: string | null; payload: Record<string, string> }>;
+} | null> {
+  const [exact] = await db
+    .select({
+      id: inventoryQuerySnapshotRuns.id,
+      snapshotDate: inventoryQuerySnapshotRuns.snapshotDate,
+    })
+    .from(inventoryQuerySnapshotRuns)
+    .where(
+      and(
+        eq(inventoryQuerySnapshotRuns.snapshotDate, snapshotDate),
+        eq(inventoryQuerySnapshotRuns.status, 'published'),
+      ),
+    )
+    .orderBy(desc(inventoryQuerySnapshotRuns.syncedAt))
+    .limit(1);
+
+  let run = exact;
+  if (!run) {
+    const [fallback] = await db
+      .select({
+        id: inventoryQuerySnapshotRuns.id,
+        snapshotDate: inventoryQuerySnapshotRuns.snapshotDate,
+      })
+      .from(inventoryQuerySnapshotRuns)
+      .where(
+        and(
+          eq(inventoryQuerySnapshotRuns.status, 'published'),
+          sql`${inventoryQuerySnapshotRuns.snapshotDate} <= ${snapshotDate}`,
+        ),
+      )
+      .orderBy(
+        desc(inventoryQuerySnapshotRuns.snapshotDate),
+        desc(inventoryQuerySnapshotRuns.syncedAt),
+      )
+      .limit(1);
+    run = fallback;
+  }
+
+  if (!run) return null;
+
+  const rows = await db
+    .select({
+      skuCode: inventoryQueryDailySnapshots.skuCode,
+      skuId: inventoryQueryDailySnapshots.skuId,
+      payload: inventoryQueryDailySnapshots.payload,
+    })
+    .from(inventoryQueryDailySnapshots)
+    .where(eq(inventoryQueryDailySnapshots.runId, run.id))
+    .orderBy(asc(inventoryQueryDailySnapshots.skuCode));
+
+  return {
+    snapshotDate: run.snapshotDate,
+    rows: rows.map((row) => ({
+      skuCode: row.skuCode,
+      skuId: row.skuId,
+      payload: normalizeInventoryQueryPayload(row.payload),
+    })),
+  };
 }
 
 export async function countInventoryQuerySnapshots(snapshotDate: string): Promise<number> {

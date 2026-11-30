@@ -59,6 +59,18 @@ export async function saveHealthSnapshots(
   for (const chunk of chunkRowsForInsert(values, HEALTH_SNAPSHOT_INSERT_CHUNK)) {
     await db.insert(inventoryHealthSnapshots).values(chunk);
   }
+
+  // 每次写入后删掉同 SKU×仓的旧历史，避免表膨胀拖垮库存概览分类查询。
+  for (const chunk of chunkRowsForInsert(values, HEALTH_SNAPSHOT_INSERT_CHUNK)) {
+    await db.execute(sql`
+      DELETE FROM inventory_health_snapshots AS h
+      WHERE h.computed_at < ${computedAt}
+        AND (h.sku_id, h.warehouse_code) IN (${sql.join(
+          chunk.map((row) => sql`(${row.skuId}::uuid, ${row.warehouseCode})`),
+          sql`, `,
+        )})
+    `);
+  }
   return rows.length;
 }
 

@@ -7,8 +7,9 @@ import {
   salesHistory,
   skus,
 } from '@scm/db';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, sql, type SQL } from 'drizzle-orm';
 import { buildPlanningExcludedSqlCondition } from './commercial-status.js';
+import { skuInProjectGroupScope, type ProjectGroupScope } from './data-scope.js';
 import { productScopeOnSkuAlias } from './planning-accessory-filter.js';
 
 /** 动销窗口锚定销量数据截止日，导入滞后不会缩小分母 */
@@ -63,55 +64,77 @@ type SellingCoverageRow = {
 
 const DEMAND_SOURCE_FRESH_MS = 10 * 60_000;
 const DEMAND_SOURCE_STALE_MS = 60 * 60_000;
-let demandSourceCache: { at: number; data: PlanningDemandSource } | null = null;
-let demandSourceInflight: Promise<PlanningDemandSource> | null = null;
+const demandSourceCache = new Map<string, { at: number; data: PlanningDemandSource }>();
+const demandSourceInflight = new Map<string, Promise<PlanningDemandSource>>();
 let demandSourceCacheGen = 0;
+
+function demandSourceScopeKey(scope?: ProjectGroupScope): string {
+  if (!scope || scope.mode === 'all') return 'all';
+  return `r:${[...scope.categoryKeys].sort().join('|')}`;
+}
+
+/** 挂在别名 s.category 上的项目组权限条件。 */
+function categoryScopeAndSql(scope?: ProjectGroupScope): SQL {
+  if (!scope || scope.mode === 'all') return sql``;
+  if (scope.categoryKeys.length === 0) return sql`AND false`;
+  return sql`AND replace(trim(coalesce(s.category, '')), '\\', '/') IN (${sql.join(
+    scope.categoryKeys.map((key) => sql`${key}`),
+    sql`, `,
+  )})`;
+}
 
 export function invalidatePlanningDemandSourceCache(): void {
   demandSourceCacheGen += 1;
-  demandSourceCache = null;
-  demandSourceInflight = null;
+  demandSourceCache.clear();
+  demandSourceInflight.clear();
 }
 
-function refreshPlanningDemandSourceCache(): Promise<PlanningDemandSource> {
-  if (demandSourceInflight) return demandSourceInflight;
+function refreshPlanningDemandSourceCache(scope?: ProjectGroupScope): Promise<PlanningDemandSource> {
+  const cacheKey = demandSourceScopeKey(scope);
+  const existing = demandSourceInflight.get(cacheKey);
+  if (existing) return existing;
 
   const gen = demandSourceCacheGen;
-  const promise = queryPlanningDemandSource()
+  const promise = queryPlanningDemandSource(scope)
     .then((data) => {
       if (gen === demandSourceCacheGen) {
-        demandSourceCache = { at: Date.now(), data };
+        demandSourceCache.set(cacheKey, { at: Date.now(), data });
       }
       return data;
     })
     .finally(() => {
-      if (demandSourceInflight === promise) {
-        demandSourceInflight = null;
+      if (demandSourceInflight.get(cacheKey) === promise) {
+        demandSourceInflight.delete(cacheKey);
       }
     });
 
-  demandSourceInflight = promise;
+  demandSourceInflight.set(cacheKey, promise);
   return promise;
 }
 
-export async function getPlanningDemandSource(): Promise<PlanningDemandSource> {
-  if (demandSourceCache) {
-    const age = Date.now() - demandSourceCache.at;
+export async function getPlanningDemandSource(
+  scope?: ProjectGroupScope,
+): Promise<PlanningDemandSource> {
+  const cacheKey = demandSourceScopeKey(scope);
+  const hit = demandSourceCache.get(cacheKey);
+  if (hit) {
+    const age = Date.now() - hit.at;
     if (age < DEMAND_SOURCE_FRESH_MS) {
-      return demandSourceCache.data;
+      return hit.data;
     }
     if (age < DEMAND_SOURCE_STALE_MS) {
-      void refreshPlanningDemandSourceCache().catch((err) => {
+      void refreshPlanningDemandSourceCache(scope).catch((err) => {
         console.warn('[planning-demand-source] background cache refresh failed:', err);
       });
-      return demandSourceCache.data;
+      return hit.data;
     }
   }
 
-  return refreshPlanningDemandSourceCache();
+  return refreshPlanningDemandSourceCache(scope);
 }
 
-async function queryPlanningDemandSource(): Promise<PlanningDemandSource> {
+async function queryPlanningDemandSource(scope?: ProjectGroupScope): Promise<PlanningDemandSource> {
+  const categorySql = categoryScopeAndSql(scope);
   const [publishedRows, adoptionRows, healthRows, sellingRows, salesMaxRows] = await Promise.all([
     db
       .select({
@@ -145,8 +168,11 @@ async function queryPlanningDemandSource(): Promise<PlanningDemandSource> {
         SELECT max(computed_at) AS computed_at FROM ${inventoryHealthSnapshots}
       )
       SELECT h.demand_source, count(*)::int AS rows, max(h.computed_at) AS computed_at
-      FROM ${inventoryHealthSnapshots} h, latest_batch b
+      FROM ${inventoryHealthSnapshots} h
+      INNER JOIN ${skus} s ON s.id = h.sku_id
+      CROSS JOIN latest_batch b
       WHERE h.computed_at = b.computed_at
+      ${categorySql}
       GROUP BY h.demand_source
     `),
     db.execute(sql`
@@ -170,6 +196,7 @@ async function queryPlanningDemandSource(): Promise<PlanningDemandSource> {
         WHERE s.is_active = true
         ${productScopeOnSkuAlias('goods', 's')}
           AND NOT coalesce(${sql.raw(planningExcludedSql)}, false)
+        ${categorySql}
       ),
       batch_skus AS (
         SELECT h.sku_id, bool_or(h.demand_source = 'forecast') AS has_forecast
@@ -216,13 +243,15 @@ async function queryPlanningDemandSource(): Promise<PlanningDemandSource> {
           }
         : null,
     },
-    demandPlanAdoptions: adoptionRows.map((row) => ({
-      projectGroup: row.projectGroup,
-      warehouseCode: row.warehouseCode,
-      versionNo: row.versionNo,
-      versionName: row.versionName,
-      adoptedAt: row.adoptedAt.toISOString(),
-    })),
+    demandPlanAdoptions: adoptionRows
+      .map((row) => ({
+        projectGroup: row.projectGroup,
+        warehouseCode: row.warehouseCode,
+        versionNo: row.versionNo,
+        versionName: row.versionName,
+        adoptedAt: row.adoptedAt.toISOString(),
+      }))
+      .filter((row) => skuInProjectGroupScope(row.projectGroup, scope ?? { mode: 'all' })),
     latestHealth: {
       computedAt: computedAt?.toISOString() ?? null,
       forecastRows,

@@ -12,8 +12,8 @@ import {
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { FORECAST_GLOBAL_STATION } from './forecast-station-scope.js';
 import { buildPlanningExcludedSqlCondition } from './commercial-status.js';
-import { countOpenDataIssues } from './inventory-data-issue-store.js';
 import { countOpenUnallocatedLots } from './inventory-dest-allocation-store.js';
+import { skuProjectGroupCondition, type ProjectGroupScope } from './data-scope.js';
 import { productScopeOnSkuAlias, type ProductScope } from './planning-accessory-filter.js';
 
 /** 近 30 天周转表 或 近 90 天有销量（qty_sold > 0） */
@@ -44,7 +44,6 @@ export type PlanningDashboard = {
   pendingShipOut: number;
   pendingTransfer: number;
   calculatedAt: string;
-  openDataIssueCount?: number;
   openUnallocatedLotCount?: number;
 };
 
@@ -129,13 +128,24 @@ const planningExcludedSql = buildPlanningExcludedSqlCondition({
 });
 
 /** 运营 SKU（近期周转或有销）排除疑似停售 = 可规划 SKU；产出 active_skus / operational_skus / gray_skus / eligible_skus */
-function planningEligibleCtes(skuScopeSql: SQL): SQL {
+function projectGroupSqlOnSkuAlias(scope: ProjectGroupScope | undefined): SQL {
+  if (!scope || scope.mode === 'all') return sql``;
+  if (scope.categoryKeys.length === 0) return sql`AND false`;
+  return sql`AND replace(trim(coalesce(s.category, '')), '\\', '/') IN (${sql.join(
+    scope.categoryKeys.map((key) => sql`${key}`),
+    sql`, `,
+  )})`;
+}
+
+function planningEligibleCtes(skuScopeSql: SQL, projectGroupScope?: ProjectGroupScope): SQL {
+  const pgSql = projectGroupSqlOnSkuAlias(projectGroupScope);
   return sql`
       active_skus AS (
         SELECT s.id
         FROM ${skus} s
         WHERE s.is_active = true
         ${skuScopeSql}
+        ${pgSql}
       ),
       recent_turnover_skus AS (
         SELECT DISTINCT sku_id
@@ -159,6 +169,7 @@ function planningEligibleCtes(skuScopeSql: SQL): SQL {
         INNER JOIN operational_union ou ON ou.sku_id = s.id
         WHERE s.is_active = true
         ${skuScopeSql}
+        ${pgSql}
       ),
       gray_skus AS (
         SELECT id FROM operational_skus WHERE ${sql.raw(planningExcludedSql)}
@@ -201,12 +212,13 @@ function refreshPlanningDashboardCache(
   cacheKey: string,
   effectiveToday: Date,
   productScope: ProductScope,
+  projectGroupScope?: ProjectGroupScope,
 ): Promise<PlanningDashboard> {
   const existing = dashboardInflight.get(cacheKey);
   if (existing) return existing;
 
   const gen = dashboardCacheGen;
-  const promise = queryPlanningDashboard(effectiveToday, productScope)
+  const promise = queryPlanningDashboard(effectiveToday, productScope, projectGroupScope)
     .then((data) => {
       if (gen === dashboardCacheGen) {
         dashboardCache.set(cacheKey, { at: Date.now(), data });
@@ -226,13 +238,18 @@ function refreshPlanningDashboardCache(
 export async function getPlanningDashboard(
   today?: Date,
   productScope: ProductScope = 'goods',
+  projectGroupScope?: ProjectGroupScope,
 ): Promise<PlanningDashboard> {
   const effectiveToday = today ?? new Date();
   const todayDate = effectiveToday.toISOString().slice(0, 10);
-  const cacheKey = `${productScope}::${todayDate}`;
+  const scopeKey =
+    !projectGroupScope || projectGroupScope.mode === 'all'
+      ? 'all'
+      : `r:${[...projectGroupScope.groups].sort().join('|')}`;
+  const cacheKey = `${productScope}::${todayDate}::${scopeKey}`;
 
   if (today !== undefined) {
-    return queryPlanningDashboard(effectiveToday, productScope);
+    return queryPlanningDashboard(effectiveToday, productScope, projectGroupScope);
   }
 
   const hit = dashboardCache.get(cacheKey);
@@ -242,29 +259,58 @@ export async function getPlanningDashboard(
       return hit.data;
     }
     if (age < DASHBOARD_STALE_MS) {
-      void refreshPlanningDashboardCache(cacheKey, effectiveToday, productScope).catch((err) => {
+      void refreshPlanningDashboardCache(
+        cacheKey,
+        effectiveToday,
+        productScope,
+        projectGroupScope,
+      ).catch((err) => {
         console.warn('[planning-dashboard] background cache refresh failed:', err);
       });
       return hit.data;
     }
   }
 
-  return refreshPlanningDashboardCache(cacheKey, effectiveToday, productScope);
+  return refreshPlanningDashboardCache(
+    cacheKey,
+    effectiveToday,
+    productScope,
+    projectGroupScope,
+  );
 }
 
 async function queryPlanningDashboard(
   today: Date,
   productScope: ProductScope,
+  projectGroupScope?: ProjectGroupScope,
 ): Promise<PlanningDashboard> {
   const skuScopeSql = productScopeOnSkuAlias(productScope, 's');
+  const suggestionScope = projectGroupScope ? skuProjectGroupCondition(projectGroupScope) : undefined;
+  const pendingSuggestionQuery = suggestionScope
+    ? db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(reorderSuggestions)
+        .innerJoin(skus, eq(skus.id, reorderSuggestions.skuId))
+        .where(
+          and(
+            eq(reorderSuggestions.status, 'pending'),
+            isNull(reorderSuggestions.supersededAt),
+            suggestionScope,
+          ),
+        )
+    : db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(reorderSuggestions)
+        .where(
+          and(eq(reorderSuggestions.status, 'pending'), isNull(reorderSuggestions.supersededAt)),
+        );
   const [
     metricsResult,
     pendingSuggestionRows,
-    openDataIssueCount,
     openUnallocatedLotCount,
   ] = await Promise.all([
     db.execute(sql`
-      WITH ${planningEligibleCtes(skuScopeSql)},
+      WITH ${planningEligibleCtes(skuScopeSql, projectGroupScope)},
       forecast_covered AS (
         SELECT DISTINCT es.id
         FROM eligible_skus es
@@ -291,23 +337,24 @@ async function queryPlanningDashboard(
       ),
       alert_counts AS (
         SELECT
-          count(*) FILTER (WHERE alert_type = 'below_rop' AND is_resolved = false)::int AS below_rop,
-          count(DISTINCT sku_id) FILTER (
-            WHERE alert_type = 'stockout_horizon' AND horizon_days = 7 AND is_resolved = false
+          count(*) FILTER (WHERE a.alert_type = 'below_rop' AND a.is_resolved = false)::int AS below_rop,
+          count(DISTINCT a.sku_id) FILTER (
+            WHERE a.alert_type = 'stockout_horizon' AND a.horizon_days = 7 AND a.is_resolved = false
           )::int AS horizon7,
-          count(DISTINCT sku_id) FILTER (
-            WHERE alert_type = 'stockout_horizon' AND horizon_days = 15 AND is_resolved = false
+          count(DISTINCT a.sku_id) FILTER (
+            WHERE a.alert_type = 'stockout_horizon' AND a.horizon_days = 15 AND a.is_resolved = false
           )::int AS horizon15,
-          count(DISTINCT sku_id) FILTER (
-            WHERE alert_type = 'stockout_horizon' AND horizon_days = 30 AND is_resolved = false
+          count(DISTINCT a.sku_id) FILTER (
+            WHERE a.alert_type = 'stockout_horizon' AND a.horizon_days = 30 AND a.is_resolved = false
           )::int AS horizon30,
-          count(DISTINCT sku_id) FILTER (
-            WHERE alert_type = 'overstock' AND is_resolved = false
+          count(DISTINCT a.sku_id) FILTER (
+            WHERE a.alert_type = 'overstock' AND a.is_resolved = false
           )::int AS overstock,
-          count(DISTINCT sku_id) FILTER (
-            WHERE alert_type = 'uncoverable_by_new_po' AND is_resolved = false
+          count(DISTINCT a.sku_id) FILTER (
+            WHERE a.alert_type = 'uncoverable_by_new_po' AND a.is_resolved = false
           )::int AS uncoverable
-        FROM ${stockAlerts}
+        FROM ${stockAlerts} a
+        INNER JOIN eligible_skus es ON es.id = a.sku_id
       )
       SELECT
         (SELECT count(*)::int FROM active_skus) AS "skuActiveCount",
@@ -334,14 +381,8 @@ async function queryPlanningDashboard(
         (SELECT overstock FROM alert_counts) AS "overstockCount",
         (SELECT uncoverable FROM alert_counts) AS "uncoverableByNewPoCount"
     `),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(reorderSuggestions)
-      .where(
-        and(eq(reorderSuggestions.status, 'pending'), isNull(reorderSuggestions.supersededAt)),
-      ),
-    countOpenDataIssues(),
-    countOpenUnallocatedLots(),
+    pendingSuggestionQuery,
+    countOpenUnallocatedLots({ productScope, projectGroupScope }),
   ]);
 
   const metrics = Array.from(metricsResult as unknown as DashboardMetricsRow[])[0];
@@ -370,7 +411,6 @@ async function queryPlanningDashboard(
   );
   return {
     ...dashboard,
-    openDataIssueCount,
     openUnallocatedLotCount,
   };
 }

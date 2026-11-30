@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildMatrixRows } from './sales-analytics-matrix.js';
+import {
+  buildMatrixRows,
+  historyColumnsBesideForecast,
+  reconcileMatrixForecasts,
+  type MatrixRow,
+} from './sales-analytics-matrix.js';
 import type { SalesAnalyticsEntity } from './sales-analytics-types.js';
 
 function entity(partial: Partial<SalesAnalyticsEntity> & { v: number[] }): SalesAnalyticsEntity {
@@ -39,7 +44,7 @@ describe('buildMatrixRows', () => {
     });
     assert.equal(rows.length, 1);
     const row = rows[0]!;
-    assert.match(row.modelLabel, /锚定\+限幅季节|锚定\+衰减趋势/);
+    assert.match(row.modelLabel, /趋势\+限幅季节|锚定\+衰减趋势/);
     assert.doesNotMatch(row.modelLabel, /朴素法/);
     assert.equal(row.fc.length, 5);
     const uniq = new Set(row.fc.map((x) => x.val));
@@ -67,4 +72,60 @@ describe('buildMatrixRows', () => {
     assert.equal(rows[0]!.modelLabel.includes('锚定'), true);
     assert.doesNotMatch(rows[0]!.modelLabel, /限幅季节/);
   });
+
+  it('drops a history month once that month is also a forecast column', () => {
+    assert.deepEqual(
+      historyColumnsBesideForecast(['2026-09', '2026-11'], ['2026-10', '2026-11', '2026-12']),
+      [0],
+    );
+  });
+
+  it('reallocates each group so forecast columns sum to the shared forecast', () => {
+    const rows = reconcileMatrixForecasts(
+      [
+        stubRow('A', 30, [
+          { ym: '2026-10', val: 30 },
+          { ym: '2026-11', val: 10 },
+        ]),
+        stubRow('B', 70, [
+          { ym: '2026-10', val: 70 },
+          { ym: '2026-11', val: 90 },
+        ]),
+      ],
+      [
+        { ym: '2026-10', val: 200 },
+        { ym: '2026-11', val: 332 },
+        { ym: '2026-12', val: 50 },
+      ],
+    );
+    assert.deepEqual(
+      rows[0]!.fc.map((point) => point.ym),
+      ['2026-10', '2026-11', '2026-12'],
+    );
+    const targets = [200, 332, 50];
+    targets.forEach((target, month) => {
+      const sum = rows.reduce((total, row) => total + (row.fc[month]?.val ?? 0), 0);
+      assert.equal(sum, target);
+    });
+    assert.equal(rows[0]!.fc[2]!.val, 15);
+    assert.equal(rows[1]!.fc[2]!.val, 35);
+  });
 });
+
+function stubRow(key: string, cum: number, fc: MatrixRow['fc']): MatrixRow {
+  return {
+    key,
+    hist: [],
+    cum,
+    mom: null,
+    yoy: null,
+    peak: { period: '—', qty: 0 },
+    trough: { period: '—', qty: 0 },
+    modelLabel: '',
+    reason: '',
+    r2: 0,
+    confidence: '偏低',
+    fc,
+    series: [],
+  };
+}

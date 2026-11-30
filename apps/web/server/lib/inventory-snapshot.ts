@@ -16,8 +16,8 @@ export type InventorySnapshot = {
   qtyReserved: number;
 };
 
-/** SKU 级在产池（未分仓，发出后才计入目的仓在途） */
-export async function getLatestInProductionQty(skuId: string): Promise<number> {
+/** 仅读 inventory_records 的在产数量 */
+export async function getLatestInProductionQtyFromRecords(skuId: string): Promise<number> {
   const [record] = await db
     .select({ qtyInProduction: inventoryRecords.qtyInProduction })
     .from(inventoryRecords)
@@ -30,12 +30,13 @@ export async function getLatestInProductionQty(skuId: string): Promise<number> {
   return record?.qtyInProduction ?? 0;
 }
 
-export async function getLatestInventorySnapshot(
+/** 仅读 inventory_records 的仓快照 */
+export async function getLatestInventorySnapshotFromRecords(
   skuId: string,
   warehouseCode: string,
 ): Promise<InventorySnapshot> {
   if (warehouseCode === IN_PRODUCTION_WAREHOUSE) {
-    const qtyInProduction = await getLatestInProductionQty(skuId);
+    const qtyInProduction = await getLatestInProductionQtyFromRecords(skuId);
     return {
       warehouseCode,
       qtyAvailable: 0,
@@ -65,6 +66,21 @@ export async function getLatestInventorySnapshot(
   };
 }
 
+/** SKU 级在产池（统一入口） */
+export async function getLatestInProductionQty(skuId: string): Promise<number> {
+  const { getLatestInProductionQty: fromSource } = await import('./inventory-position-source.js');
+  return fromSource(skuId);
+}
+
+/** 单仓最新头寸（统一入口） */
+export async function getLatestInventorySnapshot(
+  skuId: string,
+  warehouseCode: string,
+): Promise<InventorySnapshot> {
+  const { getLatestInventorySnapshot: fromSource } = await import('./inventory-position-source.js');
+  return fromSource(skuId, warehouseCode);
+}
+
 export function emptyInventorySnapshot(warehouseCode: string): InventorySnapshot {
   return {
     warehouseCode,
@@ -77,8 +93,8 @@ export function emptyInventorySnapshot(warehouseCode: string): InventorySnapshot
 
 const RAW_SNAPSHOT_SKU_CHUNK = 2000;
 
-/** 各仓最新一行原始快照（不分摊）。键为 skuId::warehouseCode。 */
-export async function loadLatestRawSnapshotsBySkuIds(
+/** 仅读 inventory_records（不分摊）。供 position-source 回退与对比用。 */
+export async function loadLatestRawSnapshotsFromRecords(
   skuIds: string[],
 ): Promise<Map<string, InventorySnapshot>> {
   const result = new Map<string, InventorySnapshot>();
@@ -133,6 +149,14 @@ export async function loadLatestRawSnapshotsBySkuIds(
   }
 
   return result;
+}
+
+/** 各仓最新头寸（统一入口；可由 INVENTORY_POSITION_SOURCE 切到事实表）。 */
+export async function loadLatestRawSnapshotsBySkuIds(
+  skuIds: string[],
+): Promise<Map<string, InventorySnapshot>> {
+  const { loadPositionSnapshots } = await import('./inventory-position-source.js');
+  return loadPositionSnapshots(skuIds);
 }
 
 export async function getRegionPoolSnapshot(

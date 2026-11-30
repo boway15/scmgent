@@ -4,7 +4,8 @@ import type { PriceReason } from './alert-action.js';
 import { alertSupplyKey, loadAlertListSupply } from './alert-list-supply.js';
 import { resolveNetworkForecastCoverage } from './alert-network-coverage.js';
 import { loadWarehouseShippingLeadMap, shippingLeadFor } from './alert-ship-lead.js';
-import { DEFAULT_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
+import { SINGLE_REPLENISHMENT_COVER_DAYS } from './inventory-timeline.js';
+import { alertDecisionPolicy, loadPlanningRuleResolvers } from '../rules/runtime.js';
 
 export type RecommendYesNoFilter = boolean | undefined;
 
@@ -36,6 +37,7 @@ export type AlertRecommendFilterRow = {
   id: string;
   skuId: string;
   warehouseCode: string | null;
+  projectGroup?: string | null;
   action: AlertAction;
   daysToStockout: number | null;
   /** SKU 全网分档；有值时建议发货分档与 ship 数量按此计算。 */
@@ -74,7 +76,7 @@ export async function filterAlertsByRecommendation<T extends AlertRecommendFilte
     });
   }
 
-  const [supplyByKey, shippingLead] = await Promise.all([
+  const [supplyByKey, shippingLead, resolvers] = await Promise.all([
     loadAlertListSupply(
       rows.map((row) => ({
         skuId: row.skuId,
@@ -83,11 +85,16 @@ export async function filterAlertsByRecommendation<T extends AlertRecommendFilte
       })),
     ),
     loadWarehouseShippingLeadMap(),
+    loadPlanningRuleResolvers(),
   ]);
 
   return rows.filter((row) => {
     const supply = supplyByKey.get(alertSupplyKey(row.skuId, row.warehouseCode));
     if (!supply) return false;
+    const policy = alertDecisionPolicy(resolvers, {
+      projectGroup: row.projectGroup,
+      warehouse: row.warehouseCode,
+    });
 
     const network = resolveNetworkForecastCoverage({
       today: input.today,
@@ -100,7 +107,8 @@ export async function filterAlertsByRecommendation<T extends AlertRecommendFilte
       forecastP90Daily: supply.forecastP90Daily,
       inTransitWithin45: supply.networkInTransitWithin45 ?? 0,
       inTransitWithin60: supply.networkInTransitWithin60 ?? 0,
-      coverDays: orderCoverDays(supply.totalLeadDays, DEFAULT_SAFETY_STOCK_DAYS),
+      coverDays: orderCoverDays(supply.totalLeadDays, policy.safetyStockDays),
+      singleCoverDays: policy.singleCoverDays ?? SINGLE_REPLENISHMENT_COVER_DAYS,
     });
 
     const orderWindowCovered = network.horizons?.windowCovered ?? false;
@@ -110,7 +118,7 @@ export async function filterAlertsByRecommendation<T extends AlertRecommendFilte
       today: input.today,
       coverageDays: network.coverageDays,
       totalLeadDays: supply.totalLeadDays ?? null,
-      safetyStockDays: DEFAULT_SAFETY_STOCK_DAYS,
+      safetyStockDays: policy.safetyStockDays,
       horizons: network.horizons,
       networkAction: shipAction === 'none' ? null : shipAction,
       priceReason: row.networkPriceReason ?? null,

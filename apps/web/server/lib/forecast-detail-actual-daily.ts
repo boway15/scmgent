@@ -41,6 +41,27 @@ export function currentMonthActualDailyAvg(input: { qtySold: number; asOf: Date 
   return Math.round((qty / window.days) * 100) / 100;
 }
 
+/** 上海业务日所在自然月，格式 YYYY-MM */
+export function shanghaiYearMonthLabel(asOf: Date = new Date()): string {
+  const { year, month } = shanghaiCalendarParts(asOf);
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+/**
+ * 明细「实际日均」按绝对月展示：仅当前自然月有值；未来月 / 无销量 / 无窗口 → null（页面 `-`、导出空）。
+ */
+export function detailActualDailyForMonth(input: {
+  monthLabel: string;
+  currentMonthActualDailyAvg: number | null | undefined;
+  asOf?: Date;
+}): number | null {
+  const asOf = input.asOf ?? new Date();
+  if (input.monthLabel !== shanghaiYearMonthLabel(asOf)) return null;
+  const value = input.currentMonthActualDailyAvg;
+  if (value == null || !Number.isFinite(value) || value <= 0) return null;
+  return value;
+}
+
 export function qtyForSalesRegion(
   points: Array<{ qtySold: number; salesRegion?: string | null }>,
   salesRegion: string,

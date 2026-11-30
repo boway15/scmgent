@@ -1,15 +1,17 @@
+import { ALERT_DEFAULTS } from '../rules/alert/params.js';
+import { SHIPMENT_DEFAULTS } from '../rules/shipment/params.js';
 import { DEFAULT_SAFETY_STOCK_DAYS } from './replenishment-coverage.js';
 import { addDaysIso } from './inventory-iso-date.js';
 
 /** 库存概览分档。同一行只取最紧急的一档。发货档按确定供给的开船窗口，不要求本仓已经可发。 */
 
 export const ALERT_DEMAND_FLOOR = 0.1;
-export const SHIP_SLACK_URGENT_DAYS = 7;
-export const SHIP_SLACK_MAX_DAYS = 15;
-export const ORDER_TIGHT_MAX_DAYS = 90;
-export const ORDER_MAX_DAYS = 120;
-export const HEALTHY_MAX_DAYS = 150;
-export const MILD_OVERSTOCK_MAX_DAYS = 180;
+export const SHIP_SLACK_URGENT_DAYS = SHIPMENT_DEFAULTS.shipSlackUrgentDays;
+export const SHIP_SLACK_MAX_DAYS = SHIPMENT_DEFAULTS.shipSlackMaxDays;
+export const ORDER_TIGHT_MAX_DAYS = ALERT_DEFAULTS.orderTightMaxDays;
+export const ORDER_MAX_DAYS = ALERT_DEFAULTS.orderMaxDays;
+export const HEALTHY_MAX_DAYS = ALERT_DEFAULTS.healthyMaxDays;
+export const MILD_OVERSTOCK_MAX_DAYS = ALERT_DEFAULTS.mildOverstockMaxDays;
 
 export type AlertCoverageBands = {
   orderTightMax: number;
@@ -18,35 +20,45 @@ export type AlertCoverageBands = {
   mildOverstockMax: number;
 };
 
-/** 未传总提前期时保持 90/120/150/180。传入后按下单窗口上移，避免长交期仓在交期内仍显示健康。 */
+export type AlertBandFloors = AlertCoverageBands;
+
+/** 未传总提前期时保持规则中心分档（默认 90/120/150/180）。传入后按下单窗口上移，避免长交期仓在交期内仍显示健康。 */
 export function alertCoverageBands(input?: {
   totalLeadDays?: number | null;
   safetyStockDays?: number | null;
+  floors?: AlertBandFloors;
 }): AlertCoverageBands {
+  const floors = input?.floors ?? {
+    orderTightMax: ORDER_TIGHT_MAX_DAYS,
+    orderMax: ORDER_MAX_DAYS,
+    healthyMax: HEALTHY_MAX_DAYS,
+    mildOverstockMax: MILD_OVERSTOCK_MAX_DAYS,
+  };
   const total =
     input?.totalLeadDays != null && Number.isFinite(input.totalLeadDays) && input.totalLeadDays > 0
       ? input.totalLeadDays
       : null;
-  if (total == null) {
-    return {
-      orderTightMax: ORDER_TIGHT_MAX_DAYS,
-      orderMax: ORDER_MAX_DAYS,
-      healthyMax: HEALTHY_MAX_DAYS,
-      mildOverstockMax: MILD_OVERSTOCK_MAX_DAYS,
-    };
-  }
+  if (total == null) return floors;
   const safety =
     input?.safetyStockDays != null && input.safetyStockDays > 0
       ? input.safetyStockDays
       : DEFAULT_SAFETY_STOCK_DAYS;
-  const orderTightMax = Math.max(ORDER_TIGHT_MAX_DAYS, total);
-  const orderMax = Math.max(ORDER_MAX_DAYS, total + safety);
-  const healthyMax = Math.max(HEALTHY_MAX_DAYS, orderMax + 30);
-  const mildOverstockMax = Math.max(MILD_OVERSTOCK_MAX_DAYS, healthyMax + 30);
+  const orderTightMax = Math.max(floors.orderTightMax, total);
+  const orderMax = Math.max(floors.orderMax, total + safety);
+  const healthyMax = Math.max(floors.healthyMax, orderMax + 30);
+  const mildOverstockMax = Math.max(floors.mildOverstockMax, healthyMax + 30);
   return { orderTightMax, orderMax, healthyMax, mildOverstockMax };
 }
-export const OVERSTOCK_MAX_DAYS = 300;
-export const NEAR_STOCKOUT_GUARD_DAYS = 120;
+export const OVERSTOCK_MAX_DAYS = ALERT_DEFAULTS.overstockMaxDays;
+export const NEAR_STOCKOUT_GUARD_DAYS = ALERT_DEFAULTS.nearStockoutGuardDays;
+
+export type AlertActionPolicy = {
+  shipSlackUrgentDays?: number;
+  shipSlackMaxDays?: number;
+  overstockMaxDays?: number;
+  nearStockoutGuardDays?: number;
+  bandFloors?: AlertBandFloors;
+};
 
 export type AlertAction =
   | 'price'
@@ -158,12 +170,17 @@ export function resolveAlertAction(input: {
   noise: boolean;
   totalLeadDays?: number | null;
   safetyStockDays?: number | null;
+  policy?: AlertActionPolicy;
 }): { action: AlertAction; priceReason: PriceReason | null } {
   if (input.noise) return { action: 'none', priceReason: null };
 
   const ship = finiteDays(input.shipDays);
   const full = finiteDays(input.fullDays) ?? ship;
   const lead = input.shippingLeadDays;
+  const urgentSlack = input.policy?.shipSlackUrgentDays ?? SHIP_SLACK_URGENT_DAYS;
+  const maxSlack = input.policy?.shipSlackMaxDays ?? SHIP_SLACK_MAX_DAYS;
+  const overstockMax = input.policy?.overstockMaxDays ?? OVERSTOCK_MAX_DAYS;
+  const nearGuard = input.policy?.nearStockoutGuardDays ?? NEAR_STOCKOUT_GUARD_DAYS;
 
   if (ship != null && ship < lead) {
     if (ship <= 0) return { action: 'price', priceReason: 'already_out' };
@@ -173,9 +190,9 @@ export function resolveAlertAction(input: {
 
   if (ship != null) {
     const slack = ship - lead;
-    if (slack >= 0 && slack <= SHIP_SLACK_MAX_DAYS) {
+    if (slack >= 0 && slack <= maxSlack) {
       return {
-        action: slack <= SHIP_SLACK_URGENT_DAYS ? 'ship_urgent' : 'ship',
+        action: slack <= urgentSlack ? 'ship_urgent' : 'ship',
         priceReason: null,
       };
     }
@@ -186,9 +203,10 @@ export function resolveAlertAction(input: {
   const bands = alertCoverageBands({
     totalLeadDays: input.totalLeadDays,
     safetyStockDays: input.safetyStockDays,
+    floors: input.policy?.bandFloors,
   });
-  const nearStockout = ship != null && ship <= NEAR_STOCKOUT_GUARD_DAYS;
-  if (full > OVERSTOCK_MAX_DAYS && !nearStockout) {
+  const nearStockout = ship != null && ship <= nearGuard;
+  if (full > overstockMax && !nearStockout) {
     return { action: 'confirmed_slow', priceReason: null };
   }
   if (full > bands.mildOverstockMax && !nearStockout) {
@@ -223,6 +241,7 @@ export function resolveAlertLevel(input: {
   profileClass: string | null;
   fullDays?: number | null;
   totalLeadDays?: number | null;
+  urgentSlackDays?: number | null;
 }): AlertLevel | null {
   if (input.action === 'none' || input.action === 'healthy') return null;
   const klass = input.profileClass?.trim().toUpperCase() ?? '';
@@ -237,7 +256,7 @@ export function resolveAlertLevel(input: {
   if (
     input.action === 'price' ||
     input.action === 'ship_urgent' ||
-    (ship != null && ship <= 7)
+    (ship != null && ship <= (input.urgentSlackDays ?? SHIP_SLACK_URGENT_DAYS))
   ) {
     return 'l2';
   }

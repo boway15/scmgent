@@ -13,6 +13,7 @@ import {
 import type { OverviewTableDensity } from '@/lib/inventory-overview-density';
 import { rowHeightForDensity } from '@/lib/inventory-overview-density';
 import { isTurnoverDateColumn } from '@/lib/turnover-date-format';
+import { inventoryTableFrameClass } from '@/components/InventoryTabShell';
 import { cn } from '@/lib/utils';
 
 export const FROZEN_COLUMN_IDS = LEADING_FROZEN_COLUMN_IDS;
@@ -65,7 +66,7 @@ function frozenStyle(
 }
 
 const headerCellClass =
-  'relative border-b border-border bg-muted p-0 font-normal shadow-[0_1px_0_0_hsl(var(--border))]';
+  'relative border-b border-border bg-muted p-0 text-sm font-normal text-text-sub shadow-[0_1px_0_0_hsl(var(--border))]';
 
 export function InventoryOverviewTable({
   items,
@@ -172,7 +173,7 @@ export function InventoryOverviewTable({
     const frozenIdx = frozenIndexById.get(col.id) ?? 0;
     const isLastFrozen = isFrozen && frozenIdx === frozenOffsets.size - 1;
     const baseClass = cn(
-      'overflow-hidden p-2 align-middle bg-card',
+      'overflow-hidden p-2 align-middle bg-card text-sm text-text-main',
       isLastFrozen && 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)]',
     );
     const style: CSSProperties = isFrozen
@@ -219,7 +220,7 @@ export function InventoryOverviewTable({
   return (
     <div
       ref={parentRef}
-      className="max-h-[calc(100vh-280px)] overflow-auto rounded-md border border-border bg-card"
+      className={cn(inventoryTableFrameClass, 'max-h-[calc(100vh-280px)] overflow-auto')}
     >
       <table className="w-max min-w-full table-fixed border-separate border-spacing-0 text-sm">
         <colgroup>

@@ -16,11 +16,14 @@ export function TabbedPage({ tabs }: { tabs: PageTab[] }) {
 
   const selectTab = (id: string) => {
     if (id === active.id) return;
-    setSearchParams(id === tabs[0]!.id ? {} : { tab: id });
+    const next = new URLSearchParams(searchParams);
+    if (id === tabs[0]!.id) next.delete('tab');
+    else next.set('tab', id);
+    setSearchParams(next, { replace: false });
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="flex flex-wrap gap-1 border-b border-border" role="tablist">
         {tabs.map((tab) => {
           const selected = tab.id === active.id;

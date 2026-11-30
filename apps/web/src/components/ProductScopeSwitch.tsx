@@ -26,7 +26,7 @@ export function ProductScopeSwitch({
   const showExtra = productScope === 'goods' && extra;
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <SegmentedControl
         label="商品范围"
         aria-label="商品范围"
@@ -35,9 +35,9 @@ export function ProductScopeSwitch({
         onChange={setProductScope}
       />
       {showExtra ? (
-        <span className="text-xs text-text-sub">{extra}</span>
+        <span className="text-sm text-text-sub">{extra}</span>
       ) : (
-        <p className="max-w-xl text-xs leading-5 text-text-hint">{PRODUCT_SCOPE_HINT}</p>
+        <p className="max-w-2xl text-sm leading-5 text-text-hint">{PRODUCT_SCOPE_HINT}</p>
       )}
     </div>
   );

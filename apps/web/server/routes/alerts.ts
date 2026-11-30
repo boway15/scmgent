@@ -4,28 +4,37 @@ import { db, stockAlerts, skus } from '@scm/db';
 import {
   inventoryRiskViewLabel,
   isAlertActionView,
-  stockoutDateFromBandDays,
+  resolveAlertAction,
   type AlertLevel,
   type PriceReason,
 } from '../lib/alert-action.js';
 import {
-  getInventoryRiskCounts,
+  getInventoryRiskCountsForScope,
   invalidateAlertActionCache,
   listClassifiedAlerts,
   listSkuNetworkAlerts,
 } from '../lib/alert-action-index.js';
 import {
-  coverageDaysFromQty,
   orderCoverDays,
   recommendOrderForNetworkAlert,
   recommendShip,
 } from '../lib/alert-horizon-demand.js';
 import { loadWarehouseShippingLeadMap, shippingLeadFor } from '../lib/alert-ship-lead.js';
 import { resolveNetworkForecastCoverage } from '../lib/alert-network-coverage.js';
-import { DEFAULT_SAFETY_STOCK_DAYS } from '../lib/replenishment-coverage.js';
+import { alertActionOverrides, alertDecisionPolicy, loadPlanningRuleResolvers } from '../rules/runtime.js';
 import { getShanghaiBusinessDate } from '../lib/inventory-daily-snapshot.js';
 import { getCurrentUser } from '../lib/auth-context.js';
 import { alertSupplyKey, loadAlertListSupply } from '../lib/alert-list-supply.js';
+import {
+  effectiveShipDaysWithOpenTransit,
+  resolveUnitAvgDaily,
+  resolveUnitSupplyCoverage,
+} from '../lib/alert-unit-supply-coverage.js';
+import {
+  loadAlertSalesWindows,
+  pickAlertSalesWindow,
+  type AlertSalesWindow,
+} from '../lib/alert-sales-windows.js';
 import { requireMenu } from '../lib/rbac.js';
 import { writeAuditLog } from '../lib/audit-log.js';
 import { parseListPagination } from '../lib/list-pagination.js';
@@ -34,16 +43,66 @@ import {
   filterAlertsByRecommendation,
   parseRecommendYesNoQuery,
 } from '../lib/alert-recommendation-filter.js';
+import { loadAlertPlanningEnrichmentBySkuIds } from '../lib/alert-planning-enrichment.js';
 import {
+  filterRowsByProjectGroupScope,
+  resolveLogicalProjectGroupCategoryFilter,
   resolveRequestProjectGroupScope,
+  skuCategoryKeysInCondition,
   skuInProjectGroupScope,
   skuProjectGroupCondition,
   type ProjectGroupScope,
 } from '../lib/data-scope.js';
-import { countSkuNetworkRisk } from '../lib/alert-sku-network-classify.js';
+import { readProjectGroupsFromHono } from '../lib/project-group-query.js';
 import type { ClassifiedAlert } from '../lib/alert-action-index.js';
 
 export const alertRoutes = new Hono();
+
+/** 列表销量优先 sales_history（区域×渠道 / SKU 合计，截止日业务日−2）。 */
+function alertListSalesFields(
+  salesMaps: Awaited<ReturnType<typeof loadAlertSalesWindows>> | null,
+  unit: {
+    skuId: string;
+    fulfillmentRegion?: string | null;
+    platform?: string | null;
+  },
+  fallback?: {
+    turnoverSales7d?: number | null;
+    turnoverSales14d?: number | null;
+    turnoverSales30d?: number | null;
+  } | null,
+): {
+  turnoverSales7d: number | null;
+  turnoverSales14d: number | null;
+  turnoverSales30d: number | null;
+} {
+  const region = unit.fulfillmentRegion ?? null;
+  const platform = unit.platform ?? null;
+  const sliced = Boolean(region || platform);
+  const hit: AlertSalesWindow | null = salesMaps
+    ? pickAlertSalesWindow(salesMaps, {
+        skuId: unit.skuId,
+        fulfillmentRegion: region,
+        platform,
+      })
+    : null;
+  if (hit) {
+    return {
+      turnoverSales7d: hit.sales7d,
+      turnoverSales14d: hit.sales14d,
+      turnoverSales30d: hit.sales30d,
+    };
+  }
+  // 区域×渠道切片无命中时不回退 SKU 全网周转，避免各渠道显示同一合计。
+  if (sliced) {
+    return { turnoverSales7d: 0, turnoverSales14d: 0, turnoverSales30d: 0 };
+  }
+  return {
+    turnoverSales7d: fallback?.turnoverSales7d ?? null,
+    turnoverSales14d: fallback?.turnoverSales14d ?? null,
+    turnoverSales30d: fallback?.turnoverSales30d ?? null,
+  };
+}
 
 function filterClassifiedByProjectGroupScope(
   rows: ClassifiedAlert[],
@@ -53,11 +112,19 @@ function filterClassifiedByProjectGroupScope(
   return rows.filter((row) => skuInProjectGroupScope(row.projectGroup, scope));
 }
 
-async function filterSkuRowsByProjectGroupScope<T extends { skuId: string }>(
+function filterSkuRowsByProjectGroupScope<T extends { skuId: string }>(
   rows: T[],
   scope: ProjectGroupScope,
 ): Promise<T[]> {
-  if (scope.mode === 'all') return rows;
+  return filterRowsByProjectGroupScope(rows, scope);
+}
+
+/** 页面「项目组」多选：按逻辑组展开类目后过滤 SKU */
+async function filterSkuRowsByCategoryKeys<T extends { skuId: string }>(
+  rows: T[],
+  categoryKeys: string[],
+): Promise<T[]> {
+  if (!categoryKeys.length) return rows;
   const skuIds = [...new Set(rows.map((row) => row.skuId))];
   if (!skuIds.length) return [];
   const allowed = new Set(
@@ -65,7 +132,7 @@ async function filterSkuRowsByProjectGroupScope<T extends { skuId: string }>(
       await db
         .select({ id: skus.id })
         .from(skus)
-        .where(and(inArray(skus.id, skuIds), skuProjectGroupCondition(scope)!))
+        .where(and(inArray(skus.id, skuIds), skuCategoryKeysInCondition(categoryKeys)))
     ).map((row) => row.id),
   );
   return rows.filter((row) => allowed.has(row.skuId));
@@ -79,14 +146,13 @@ function finiteDays(value: number | null | undefined): number | null {
 alertRoutes.get('/alerts/summary', requireMenu('inventory.alert'), async (c) => {
   const productScope = parseProductScope(c.req.query('productScope'));
   const scope = await resolveRequestProjectGroupScope(c);
-  if (scope.mode === 'all') {
-    return c.json(await getInventoryRiskCounts(productScope));
-  }
-  const listed = await filterSkuRowsByProjectGroupScope(
-    await listSkuNetworkAlerts({ productScope, action: 'all' }),
-    scope,
-  );
-  return c.json(countSkuNetworkRisk(listed));
+  return c.json(await getInventoryRiskCountsForScope(productScope, scope));
+});
+
+alertRoutes.get('/alerts/fulfillment-regions', requireMenu('inventory.alert'), async (c) => {
+  const { listInventoryFulfillmentRegionFilters } = await import('../lib/region-mapping.js');
+  const items = await listInventoryFulfillmentRegionFilters(db);
+  return c.json({ items });
 });
 
 alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
@@ -114,8 +180,24 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
 
   const productScope = parseProductScope(c.req.query('productScope'));
   const projectGroupScope = await resolveRequestProjectGroupScope(c);
+  const logicalCodes = readProjectGroupsFromHono(c);
+  const { categoryKeys: projectGroupCategoryKeys, empty: projectGroupFilterEmpty } =
+    await resolveLogicalProjectGroupCategoryFilter({
+      scope: projectGroupScope,
+      logicalCodes,
+    });
+  if (projectGroupFilterEmpty) {
+    return c.json({ items: [], total: 0, page, pageSize, openCount: 0, grain });
+  }
   const scopeCond = skuProjectGroupCondition(projectGroupScope);
-  const conditions = [productScopeSql(productScope), ...(scopeCond ? [scopeCond] : [])];
+  const categoryCond = projectGroupCategoryKeys.length
+    ? skuCategoryKeysInCondition(projectGroupCategoryKeys)
+    : undefined;
+  const conditions = [
+    productScopeSql(productScope),
+    ...(scopeCond ? [scopeCond] : []),
+    ...(categoryCond ? [categoryCond] : []),
+  ];
   if (q) {
     const pattern = `%${q}%`;
     conditions.push(or(ilike(skus.code, pattern), ilike(skus.name, pattern))!);
@@ -151,18 +233,24 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
     isResolved: stockAlerts.isResolved,
     resolvedAt: stockAlerts.resolvedAt,
     resolvedBy: stockAlerts.resolvedBy,
+    projectGroup: skus.projectGroup,
   };
+
+  const ruleResolvers = await loadPlanningRuleResolvers();
 
   if (view === 'all' || isAlertActionView(view)) {
     if (grain === 'sku') {
-      let listed = await filterSkuRowsByProjectGroupScope(
-        await listSkuNetworkAlerts({
-          productScope,
-          action: view === 'all' ? 'all' : view,
-          level,
-          q,
-        }),
-        projectGroupScope,
+      let listed = await filterSkuRowsByCategoryKeys(
+        await filterSkuRowsByProjectGroupScope(
+          await listSkuNetworkAlerts({
+            productScope,
+            action: view === 'all' ? 'all' : view,
+            level,
+            q,
+          }),
+          projectGroupScope,
+        ),
+        projectGroupCategoryKeys,
       );
       const today = getShanghaiBusinessDate();
       if (suggestOrder !== undefined || suggestShip !== undefined) {
@@ -179,25 +267,47 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       }
       const pageRows = listed.slice(offset, offset + pageSize);
       const missingSupplyRows = pageRows.filter((row) => !row.supply);
-      const [fallbackSupplyByKey, shippingLead] = missingSupplyRows.length
-        ? await Promise.all([
-            loadAlertListSupply(
+      const pageSkuIds = [...new Set(pageRows.map((row) => row.skuId))];
+      const [fallbackSupplyByKey, shippingLead, salesMaps] = await Promise.all([
+        missingSupplyRows.length
+          ? loadAlertListSupply(
               missingSupplyRows.map((row) => ({
                 skuId: row.skuId,
                 warehouseCode: row.warehouseCode,
                 projectedStockoutDate: null,
+                fulfillmentRegion: row.fulfillmentRegion,
+                platform: row.platform,
               })),
-            ),
-            loadWarehouseShippingLeadMap(),
-          ])
-        : [null, null];
+            )
+          : Promise.resolve(null),
+        missingSupplyRows.length
+          ? loadWarehouseShippingLeadMap()
+          : Promise.resolve(null),
+        pageSkuIds.length ? loadAlertSalesWindows({ skuIds: pageSkuIds, businessDate: today }) : Promise.resolve(null),
+      ]);
       const items = pageRows.map((row) => {
         const supply =
-          row.supply ?? fallbackSupplyByKey?.get(alertSupplyKey(row.skuId, row.warehouseCode));
+          row.supply ??
+          fallbackSupplyByKey?.get(
+            alertSupplyKey(row.skuId, row.warehouseCode, row.fulfillmentRegion, row.platform),
+          );
+        const salesFields = alertListSalesFields(
+          salesMaps,
+          {
+            skuId: row.skuId,
+            fulfillmentRegion: row.fulfillmentRegion,
+            platform: row.platform,
+          },
+          supply,
+        );
         const hasPrecomputed =
           row.supply !== undefined &&
           row.orderRecommendation !== undefined &&
           row.shipRecommendation !== undefined;
+        const networkPolicy = alertDecisionPolicy(ruleResolvers, {
+          projectGroup: row.projectGroup,
+          warehouse: row.warehouseCode,
+        });
         const network = hasPrecomputed
           ? {
               coverageDays: row.networkCoverageDays ?? null,
@@ -216,7 +326,8 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
               forecastP90Daily: supply?.forecastP90Daily,
               inTransitWithin45: supply?.networkInTransitWithin45 ?? 0,
               inTransitWithin60: supply?.networkInTransitWithin60 ?? 0,
-              coverDays: orderCoverDays(supply?.totalLeadDays, DEFAULT_SAFETY_STOCK_DAYS),
+              coverDays: orderCoverDays(supply?.totalLeadDays, networkPolicy.safetyStockDays),
+              singleCoverDays: networkPolicy.singleCoverDays,
             });
         const networkAction = row.networkAction === 'none' ? null : row.networkAction;
         const order =
@@ -225,7 +336,7 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
             today,
             coverageDays: network.coverageDays,
             totalLeadDays: supply?.totalLeadDays ?? null,
-            safetyStockDays: DEFAULT_SAFETY_STOCK_DAYS,
+            safetyStockDays: networkPolicy.safetyStockDays,
             horizons: network.horizons,
             networkAction,
             priceReason: row.networkPriceReason,
@@ -278,9 +389,8 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
           networkInTransitQty: supply?.networkInTransitQty ?? null,
           networkFutureNeedQty: supply?.networkFutureNeedQty ?? null,
           networkAvgDaily: supply?.networkAvgDaily ?? null,
-          turnoverSales7d: supply?.turnoverSales7d ?? null,
-          turnoverSales14d: supply?.turnoverSales14d ?? null,
-          turnoverSales30d: supply?.turnoverSales30d ?? null,
+          coverageBasis: supply?.coverageBasis ?? null,
+          ...salesFields,
           networkBandDays: network.coverageDays,
           networkOnHandTransitDays: network.onHandTransitCoverageDays,
           networkStockoutDate: network.stockoutDate,
@@ -326,17 +436,20 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       });
     }
 
-    let listed = filterClassifiedByProjectGroupScope(
-      await listClassifiedAlerts({
-        productScope,
-        action: view === 'all' ? 'all' : view,
-        level,
-        priceReason,
-        q,
-        fulfillmentRegion,
-        platform,
-      }),
-      projectGroupScope,
+    let listed = await filterSkuRowsByCategoryKeys(
+      filterClassifiedByProjectGroupScope(
+        await listClassifiedAlerts({
+          productScope,
+          action: view === 'all' ? 'all' : view,
+          level,
+          priceReason,
+          q,
+          fulfillmentRegion,
+          platform,
+        }),
+        projectGroupScope,
+      ),
+      projectGroupCategoryKeys,
     );
     const today = getShanghaiBusinessDate();
     if (suggestOrder !== undefined || suggestShip !== undefined) {
@@ -357,27 +470,43 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       return found ? [found] : [];
     });
     const classById = new Map(pageRows.map((row) => [row.id, row]));
-    const [supplyByKey, warehouseShippingLead] = await Promise.all([
+    const pageSkuIds = [...new Set(ordered.map((row) => row.skuId))];
+    const [supplyByKey, warehouseShippingLead, salesMaps] = await Promise.all([
       loadAlertListSupply(
         ordered.map((row) => ({
           skuId: row.skuId,
           warehouseCode: row.warehouseCode,
           projectedStockoutDate: row.projectedStockoutDate,
+          fulfillmentRegion: row.fulfillmentRegion,
+          platform: row.platform,
         })),
       ),
       loadWarehouseShippingLeadMap(),
+      pageSkuIds.length ? loadAlertSalesWindows({ skuIds: pageSkuIds, businessDate: today }) : Promise.resolve(null),
     ]);
     const items = ordered.map((row) => {
-      const supply = supplyByKey.get(alertSupplyKey(row.skuId, row.warehouseCode));
+      const supply = supplyByKey.get(
+        alertSupplyKey(
+          row.skuId,
+          row.warehouseCode,
+          row.fulfillmentRegion ?? classById.get(row.id)?.fulfillmentRegion,
+          row.platform ?? classById.get(row.id)?.platform,
+        ),
+      );
       const classifiedRow = classById.get(row.id);
-      const action =
-        (classifiedRow
-          ? inventoryRiskViewLabel({
-              action: classifiedRow.action,
-              priceReason: classifiedRow.priceReason,
-            })
-          : null) ?? (view === 'all' ? null : view);
-      const warehouseDays = finiteDays(classifiedRow?.bandDays);
+      const salesFields = alertListSalesFields(
+        salesMaps,
+        {
+          skuId: row.skuId,
+          fulfillmentRegion: row.fulfillmentRegion ?? classifiedRow?.fulfillmentRegion,
+          platform: row.platform ?? classifiedRow?.platform,
+        },
+        supply,
+      );
+      const listPolicy = alertDecisionPolicy(ruleResolvers, {
+        projectGroup: row.projectGroup ?? classifiedRow?.projectGroup,
+        warehouse: row.warehouseCode,
+      });
       const network = resolveNetworkForecastCoverage({
         today,
         localQty: supply?.networkLocalQty,
@@ -389,23 +518,73 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         forecastP90Daily: supply?.forecastP90Daily,
         inTransitWithin45: supply?.networkInTransitWithin45 ?? 0,
         inTransitWithin60: supply?.networkInTransitWithin60 ?? 0,
-        coverDays: orderCoverDays(supply?.totalLeadDays, DEFAULT_SAFETY_STOCK_DAYS),
+        coverDays: orderCoverDays(supply?.totalLeadDays, listPolicy.safetyStockDays),
+        singleCoverDays: listPolicy.singleCoverDays,
       });
-      const inTransitCoverageDays = coverageDaysFromQty(
-        supply?.inTransitQty ?? 0,
-        supply?.warehouseAvgDaily,
-      );
-      const warehouseOnHandTransitDays = coverageDaysFromQty(
-        (supply?.overseasQty ?? 0) + (supply?.inTransitQty ?? 0),
-        supply?.warehouseAvgDaily,
-      );
-      const shipAction =
-        classifiedRow?.action === 'none' || classifiedRow?.action == null ? null : classifiedRow.action;
+      const unitAvgDaily = resolveUnitAvgDaily({
+        unitForecastAvgDaily: supply?.unitForecastAvgDaily,
+        sales30d: salesFields.turnoverSales30d,
+        warehouseAvgDaily: supply?.warehouseAvgDaily,
+      });
+      const unitCoverage = resolveUnitSupplyCoverage({
+        localQty: supply?.localQty ?? null,
+        overseasQty: supply?.overseasQty ?? null,
+        inTransitQty: supply?.inTransitQty ?? null,
+        avgDaily: unitAvgDaily,
+        today,
+      });
+      const inTransitCoverageDays = unitCoverage.inTransitDays;
+      const warehouseOnHandTransitDays = unitCoverage.onHandTransitDays;
+
+      // 列表用本单元分摊海外+在途再判一次：有可售则不展示「已断货」
+      let listAction = classifiedRow?.action ?? null;
+      let listPriceReason = classifiedRow?.priceReason ?? null;
+      let onHandAlreadyOut = Boolean(classifiedRow?.onHandAlreadyOut);
+      const confirmedShipDays = classifiedRow?.daysToStockout ?? null;
+      const unitOpen = effectiveShipDaysWithOpenTransit({
+        confirmedShipDays:
+          confirmedShipDays != null && confirmedShipDays <= 0
+            ? confirmedShipDays
+            : listPriceReason === 'already_out'
+              ? 0
+              : confirmedShipDays,
+        overseasQty: supply?.overseasQty ?? 0,
+        inTransitQty: supply?.inTransitQty ?? 0,
+        avgDaily: unitAvgDaily,
+      });
+      if (
+        unitOpen.onHandAlreadyOut &&
+        unitOpen.shipDays != null &&
+        unitOpen.shipDays > 0 &&
+        listAction === 'price' &&
+        listPriceReason === 'already_out'
+      ) {
+        onHandAlreadyOut = true;
+        const remapped = resolveAlertAction({
+          shipDays: unitOpen.shipDays,
+          fullDays: unitCoverage.bandDays ?? unitOpen.shipDays,
+          shippingLeadDays: shippingLeadFor(row.warehouseCode ?? '', warehouseShippingLead),
+          hasShippableLots: classifiedRow?.hasShippableLots ?? false,
+          noise: false,
+          totalLeadDays: supply?.totalLeadDays ?? null,
+          ...alertActionOverrides(listPolicy),
+        });
+        listAction = remapped.action;
+        listPriceReason = remapped.priceReason;
+      }
+      const action =
+        (listAction
+          ? inventoryRiskViewLabel({
+              action: listAction,
+              priceReason: listPriceReason,
+            })
+          : null) ?? (view === 'all' ? null : view);
+      const shipAction = listAction === 'none' || listAction == null ? null : listAction;
       const order = recommendOrderForNetworkAlert({
         today,
         coverageDays: network.coverageDays,
         totalLeadDays: supply?.totalLeadDays ?? null,
-        safetyStockDays: DEFAULT_SAFETY_STOCK_DAYS,
+        safetyStockDays: listPolicy.safetyStockDays,
         horizons: network.horizons,
         networkAction: shipAction,
         priceReason: classifiedRow?.priceReason ?? null,
@@ -426,12 +605,16 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       return {
         ...row,
         grain,
-        localQty: supply?.localQty ?? 0,
-        overseasQty: supply?.overseasQty ?? 0,
-        inTransitQty: supply?.inTransitQty ?? 0,
-        futureNeedQty: supply?.futureNeedQty ?? null,
+        localQty: supply?.localQty ?? null,
+        overseasQty: supply?.overseasQty ?? null,
+        inTransitQty: supply?.inTransitQty ?? null,
+        futureNeedQty:
+          supply?.futureNeedQty ??
+          (unitAvgDaily != null && unitAvgDaily > 0
+            ? Math.round(unitAvgDaily * (supply?.totalLeadDays && supply.totalLeadDays > 0 ? supply.totalLeadDays : 90))
+            : null),
         projectedStockoutDate:
-          stockoutDateFromBandDays(today, warehouseDays) ??
+          unitCoverage.stockoutDate ??
           supply?.projectedStockoutDate ??
           row.projectedStockoutDate,
         networkLocalQty: supply?.networkLocalQty ?? null,
@@ -439,9 +622,8 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         networkInTransitQty: supply?.networkInTransitQty ?? null,
         networkFutureNeedQty: supply?.networkFutureNeedQty ?? null,
         networkAvgDaily: supply?.networkAvgDaily ?? null,
-        turnoverSales7d: supply?.turnoverSales7d ?? null,
-        turnoverSales14d: supply?.turnoverSales14d ?? null,
-        turnoverSales30d: supply?.turnoverSales30d ?? null,
+        coverageBasis: supply?.coverageBasis ?? null,
+        ...salesFields,
         networkBandDays: network.coverageDays,
         networkOnHandTransitDays: network.onHandTransitCoverageDays,
         networkStockoutDate: network.stockoutDate,
@@ -463,18 +645,25 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         orderWindowCovered: network.horizons?.windowCovered ?? false,
         shipWindowCovered: network.horizons?.shipWindowCovered ?? false,
         onHandCoverageDays: classifiedRow?.onHandCoverageDays ?? null,
-        inTransitCoverageDays: Number.isFinite(inTransitCoverageDays) ? inTransitCoverageDays : null,
-        warehouseOnHandTransitDays: Number.isFinite(warehouseOnHandTransitDays) ? warehouseOnHandTransitDays : null,
-        inTransitUndatedQty: supply?.inTransitUndatedQty ?? 0,
+        inTransitCoverageDays:
+          inTransitCoverageDays != null && Number.isFinite(inTransitCoverageDays)
+            ? inTransitCoverageDays
+            : null,
+        warehouseOnHandTransitDays:
+          warehouseOnHandTransitDays != null && Number.isFinite(warehouseOnHandTransitDays)
+            ? warehouseOnHandTransitDays
+            : null,
+        inTransitUndatedQty: supply?.inTransitUndatedQty ?? null,
         action,
-        priceReason: classifiedRow?.priceReason ?? null,
+        priceReason: listPriceReason,
+        onHandAlreadyOut,
         level: classifiedRow?.level ?? null,
         ownerLabel: classifiedRow?.ownerLabel ?? '',
         hasShippableLots: classifiedRow?.hasShippableLots ?? false,
         hasUnallocatedLocal: classifiedRow?.hasUnallocatedLocal ?? false,
         daysToStockout: classifiedRow?.daysToStockout ?? null,
         coverageDays: classifiedRow?.coverageDays ?? null,
-        bandDays: classifiedRow?.bandDays ?? null,
+        bandDays: unitCoverage.bandDays,
       };
     });
     return c.json({
@@ -528,6 +717,7 @@ function dedupeAlertsBySku<T extends { skuId: string; level: string | null }>(ro
           eq(stockAlerts.isResolved, false),
           productScopeSql(productScope),
           ...(scopeCond ? [scopeCond] : []),
+          ...(categoryCond ? [categoryCond] : []),
         ),
       ),
   ]);
@@ -537,15 +727,19 @@ function dedupeAlertsBySku<T extends { skuId: string; level: string | null }>(ro
       skuId: row.skuId,
       warehouseCode: row.warehouseCode,
       projectedStockoutDate: row.projectedStockoutDate,
+      fulfillmentRegion: row.fulfillmentRegion,
+      platform: row.platform,
     })),
   );
   const items = rows.map((row) => {
-    const supply = supplyByKey.get(alertSupplyKey(row.skuId, row.warehouseCode));
+    const supply = supplyByKey.get(
+      alertSupplyKey(row.skuId, row.warehouseCode, row.fulfillmentRegion, row.platform),
+    );
     return {
       ...row,
-      localQty: supply?.localQty ?? 0,
-      overseasQty: supply?.overseasQty ?? 0,
-      inTransitQty: supply?.inTransitQty ?? 0,
+      localQty: supply?.localQty ?? null,
+      overseasQty: supply?.overseasQty ?? null,
+      inTransitQty: supply?.inTransitQty ?? null,
       futureNeedQty: supply?.futureNeedQty ?? null,
       projectedStockoutDate: supply?.projectedStockoutDate ?? row.projectedStockoutDate,
       networkLocalQty: supply?.networkLocalQty ?? null,
@@ -572,6 +766,34 @@ function dedupeAlertsBySku<T extends { skuId: string; level: string | null }>(ro
     pageSize,
     openCount: openCountRow[0]?.count ?? 0,
   });
+});
+
+/** 按 SKU 异步补齐规划列，避免拖慢主列表 */
+alertRoutes.get('/alerts/planning-metrics', requireMenu('inventory.alert'), async (c) => {
+  const raw = c.req.query('skuIds')?.trim() ?? '';
+  const skuIds = [
+    ...new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, 40);
+  if (!skuIds.length) return c.json({ items: [] });
+  const bySku = await loadAlertPlanningEnrichmentBySkuIds(skuIds);
+  const items = skuIds.map((skuId) => {
+    const row = bySku.get(skuId);
+    return {
+      skuId,
+      forecastAvgDaily: row?.forecastAvgDaily ?? null,
+      planningAvgDaily: row?.planningAvgDaily ?? null,
+      planningDemandSource: row?.planningDemandSource ?? null,
+      suggestedQty: row?.suggestedQty ?? null,
+      suggestedDate: row?.suggestedDate ?? null,
+      suggestedTransfer: null as null,
+    };
+  });
+  return c.json({ items });
 });
 
 alertRoutes.patch('/alerts/:id/resolve', requireMenu('inventory.alert'), async (c) => {

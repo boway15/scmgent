@@ -22,12 +22,16 @@ import {
 } from './forecast-station-scope.js';
 import { loadSeasonalityLookup, resolveSeasonalityFactors } from './forecast-collaboration.js';
 import { getForecastVersionById } from './forecast-version.js';
-import { categoriesMatchFilterCondition, resolveCategoryFilters } from './sku-category.js';
+import { resolveProjectGroupFilters } from './sku-category.js';
 import { loadMonthlySalesBySkuIds } from './sales-history-query.js';
 import {
   applyCurrentMonthActual,
   loadCurrentMonthActualByIdentity,
 } from './forecast-detail-actual-daily.js';
+import {
+  paginateForecastDetailWindow,
+  sliceHorizonItemsForDetailPage,
+} from './forecast-horizon-detail-pagination.js';
 import { MAX_FORECAST_MONTH_COUNT } from './forecast-limits.js';
 import { resolveForecastStartMonthAsOf } from './forecast-start-month.js';
 import { parseProductScope, productScopeSql, type ProductScope } from './planning-accessory-filter.js';
@@ -62,10 +66,10 @@ export function isPersistedProfileSegment(segment: string | null | undefined): b
   return Boolean(normalized && normalized !== 'AI');
 }
 
-function forecastCategoryFilterSql(categories?: string[]) {
-  const filters = resolveCategoryFilters({ categories });
+function forecastProjectGroupFilterSql(projectGroups?: string[]) {
+  const filters = resolveProjectGroupFilters({ projectGroups });
   if (!filters.length) return undefined;
-  return categoriesMatchFilterCondition(sql<string | null>`null`, skus.category, filters);
+  return inArray(skus.projectGroup, filters);
 }
 
 /** 商品分层列表排序权重（越小越靠前） */
@@ -1147,17 +1151,51 @@ async function withCurrentMonthActual(
   return applyCurrentMonthActual(items, values);
 }
 
+function resolveHorizonIdentityPage(input: {
+  paginateBy: 'identity' | 'detail';
+  page: number;
+  pageSize: number;
+  identityCount: number;
+  monthCount: number;
+}): {
+  total: number;
+  identityOffset: number;
+  identityLimit: number;
+  detailWindow: ReturnType<typeof paginateForecastDetailWindow> | null;
+} {
+  if (input.paginateBy === 'detail') {
+    const detailWindow = paginateForecastDetailWindow({
+      identityCount: input.identityCount,
+      monthCount: input.monthCount,
+      page: input.page,
+      pageSize: input.pageSize,
+    });
+    return {
+      total: detailWindow.total,
+      identityOffset: detailWindow.identityOffset,
+      identityLimit: detailWindow.identityLimit,
+      detailWindow,
+    };
+  }
+  const identityOffset = (input.page - 1) * input.pageSize;
+  return {
+    total: input.identityCount,
+    identityOffset,
+    identityLimit: input.pageSize,
+    detailWindow: null,
+  };
+}
+
 async function listForecastHorizonAggregated(input: {
   versionId: string;
   station?: string;
   skuId?: string;
   skuCode?: string;
-  categories?: string[];
+  projectGroups?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
   page: number;
   pageSize: number;
-  offset: number;
   monthCount?: number;
   historyMonthCount: number;
   asOf: Date;
@@ -1167,6 +1205,7 @@ async function listForecastHorizonAggregated(input: {
   regionScope: ForecastRegionScope;
   splitByRegion: boolean;
   includeCurrentMonthActual?: boolean;
+  paginateBy?: 'identity' | 'detail';
 }): Promise<ForecastHorizonResult> {
   const stationFilter = normalizeForecastStation(input.station);
   const conditions = [
@@ -1182,8 +1221,8 @@ async function listForecastHorizonAggregated(input: {
   } else {
     pushSkuCodeFilter(conditions, input.skuCode);
   }
-  const categoryCondition = forecastCategoryFilterSql(input.categories);
-  if (categoryCondition) conditions.push(categoryCondition);
+  const projectGroupCondition = forecastProjectGroupFilterSql(input.projectGroups);
+  if (projectGroupCondition) conditions.push(projectGroupCondition);
 
   const tierSkuIds = await loadAnchorTierFilteredSkuIds({
     versionId: input.versionId,
@@ -1225,6 +1264,66 @@ async function listForecastHorizonAggregated(input: {
 
   const where = and(...conditions);
 
+  const [countRow, monthLabelRows, seasonalityLookup] = await Promise.all([
+    db
+      .select({
+        count: input.splitByRegion
+          ? sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.salesRegion}))::int`
+          : sql<number>`count(distinct ${salesForecastMonthly.skuId})::int`,
+      })
+      .from(salesForecastMonthly)
+      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+      .where(where),
+    db
+      .selectDistinct({
+        forecastYear: salesForecastMonthly.forecastYear,
+        month: salesForecastMonthly.month,
+      })
+      .from(salesForecastMonthly)
+      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+      .where(where)
+      .orderBy(asc(salesForecastMonthly.forecastYear), asc(salesForecastMonthly.month)),
+    loadSeasonalityLookup(),
+  ]);
+
+  const horizon = await resolveHorizonForVersionView({
+    dataHorizon: buildHorizonLabels(monthLabelRows),
+    versionId: input.versionId,
+    station: stationFilter,
+    monthCount: input.monthCount,
+    asOf: input.asOf,
+    startMonth: input.version?.startMonth,
+  });
+  const historyHorizon = buildHistoryMonthLabels(input.historyMonthCount, input.asOf);
+  const identityCount = countRow[0]?.count ?? 0;
+  const pageFetch = resolveHorizonIdentityPage({
+    paginateBy: input.paginateBy === 'detail' ? 'detail' : 'identity',
+    page: input.page,
+    pageSize: input.pageSize,
+    identityCount,
+    monthCount: horizon.length,
+  });
+
+  if (pageFetch.identityLimit <= 0) {
+    return {
+      horizon,
+      historyHorizon,
+      items: [],
+      total: pageFetch.total,
+      page: input.page,
+      pageSize: input.pageSize,
+      version: input.version
+        ? {
+            id: input.version.id,
+            versionName: input.version.versionName,
+            status: input.version.status,
+            station: input.version.station,
+          }
+        : null,
+      ...horizonAccessoryMeta(input.version, input.productScope, identityCount),
+    };
+  }
+
   const identityResult = await db.execute<{
     skuId: string;
     skuCode: string;
@@ -1259,49 +1358,17 @@ async function listForecastHorizonAggregated(input: {
       )} ASC,
       matched.sku_code ASC,
       matched.sales_region ASC
-    LIMIT ${input.pageSize}
-    OFFSET ${input.offset}
+    LIMIT ${pageFetch.identityLimit}
+    OFFSET ${pageFetch.identityOffset}
   `);
   const identityRows = Array.from(identityResult);
-
-  const [countRow, monthLabelRows, seasonalityLookup] = await Promise.all([
-    db
-      .select({
-        count: input.splitByRegion
-          ? sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.salesRegion}))::int`
-          : sql<number>`count(distinct ${salesForecastMonthly.skuId})::int`,
-      })
-      .from(salesForecastMonthly)
-      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-      .where(where),
-    db
-      .selectDistinct({
-        forecastYear: salesForecastMonthly.forecastYear,
-        month: salesForecastMonthly.month,
-      })
-      .from(salesForecastMonthly)
-      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-      .where(where)
-      .orderBy(asc(salesForecastMonthly.forecastYear), asc(salesForecastMonthly.month)),
-    loadSeasonalityLookup(),
-  ]);
-
-  const horizon = await resolveHorizonForVersionView({
-    dataHorizon: buildHorizonLabels(monthLabelRows),
-    versionId: input.versionId,
-    station: stationFilter,
-    monthCount: input.monthCount,
-    asOf: input.asOf,
-    startMonth: input.version?.startMonth,
-  });
-  const historyHorizon = buildHistoryMonthLabels(input.historyMonthCount, input.asOf);
 
   if (!identityRows.length) {
     return {
       horizon,
       historyHorizon,
       items: [],
-      total: countRow[0]?.count ?? 0,
+      total: pageFetch.total,
       page: input.page,
       pageSize: input.pageSize,
       version: input.version
@@ -1312,7 +1379,7 @@ async function listForecastHorizonAggregated(input: {
             station: input.version.station,
           }
         : null,
-      ...horizonAccessoryMeta(input.version, input.productScope, countRow[0]?.count ?? 0),
+      ...horizonAccessoryMeta(input.version, input.productScope, identityCount),
     };
   }
 
@@ -1445,8 +1512,11 @@ async function listForecastHorizonAggregated(input: {
     };
   });
 
+  const slicedItems = pageFetch.detailWindow
+    ? sliceHorizonItemsForDetailPage(items, pageFetch.detailWindow)
+    : items;
   const itemsWithActual = await withCurrentMonthActual(
-    items,
+    slicedItems,
     input.asOf,
     input.includeCurrentMonthActual,
   );
@@ -1455,7 +1525,7 @@ async function listForecastHorizonAggregated(input: {
     horizon,
     historyHorizon,
     items: itemsWithActual,
-    total: countRow[0]?.count ?? 0,
+    total: pageFetch.total,
     page: input.page,
     pageSize: input.pageSize,
     version: input.version
@@ -1466,7 +1536,7 @@ async function listForecastHorizonAggregated(input: {
           station: input.version.station,
         }
       : null,
-    ...horizonAccessoryMeta(input.version, input.productScope, countRow[0]?.count ?? 0),
+    ...horizonAccessoryMeta(input.version, input.productScope, identityCount),
   };
 }
 
@@ -1480,8 +1550,8 @@ export async function listForecastHorizon(input: {
   channelView?: string;
   skuId?: string;
   skuCode?: string;
-  category?: string;
-  categories?: string[];
+  projectGroup?: string;
+  projectGroups?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
   page?: number;
@@ -1497,11 +1567,13 @@ export async function listForecastHorizon(input: {
   /** 分区域：每个销售区域一行；否则把区域叶子加总成一行 */
   splitByRegion?: boolean;
   includeCurrentMonthActual?: boolean;
+  /** identity：按 SKU×平台×区域计页（导出）；detail：按明细月行计页（页面长表） */
+  paginateBy?: 'identity' | 'detail';
 }): Promise<ForecastHorizonResult> {
   const productScope = parseProductScope(input.productScope);
   const page = Math.max(1, input.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, input.pageSize ?? 20));
-  const offset = (page - 1) * pageSize;
+  const paginateBy = input.paginateBy === 'detail' ? 'detail' : 'identity';
   const asOf = input.asOf ?? new Date();
   const monthCount =
     input.monthCount != null && Number.isFinite(input.monthCount)
@@ -1539,9 +1611,9 @@ export async function listForecastHorizon(input: {
   ]);
   const splitByRegion = input.splitByRegion === true;
 
-  const categoryFilters = resolveCategoryFilters({
-    category: input.category,
-    categories: input.categories,
+  const projectGroupFilters = resolveProjectGroupFilters({
+    projectGroup: input.projectGroup,
+    projectGroups: input.projectGroups,
   });
   const channelQuery = resolveForecastChannelQuery({
     channelView: input.channelView,
@@ -1554,12 +1626,11 @@ export async function listForecastHorizon(input: {
       station: stationFilter,
       skuId: input.skuId,
       skuCode: input.skuCode,
-      categories: categoryFilters,
+      projectGroups: projectGroupFilters,
       profileSegment: input.profileSegment,
       pendingCalibration: input.pendingCalibration,
       page,
       pageSize,
-      offset,
       monthCount,
       historyMonthCount,
       asOf,
@@ -1569,6 +1640,7 @@ export async function listForecastHorizon(input: {
       regionScope,
       splitByRegion,
       includeCurrentMonthActual: input.includeCurrentMonthActual,
+      paginateBy,
     });
   }
 
@@ -1606,8 +1678,8 @@ export async function listForecastHorizon(input: {
   } else {
     pushSkuCodeFilter(conditions, input.skuCode);
   }
-  const categoryCondition = forecastCategoryFilterSql(categoryFilters);
-  if (categoryCondition) conditions.push(categoryCondition);
+  const projectGroupCondition = forecastProjectGroupFilterSql(projectGroupFilters);
+  if (projectGroupCondition) conditions.push(projectGroupCondition);
   if (versionId) {
     appendHorizonPlatformTierFilter(conditions, {
       versionId,
@@ -1617,6 +1689,67 @@ export async function listForecastHorizon(input: {
   }
 
   const where = and(...conditions);
+
+  const [countRow, monthLabelRows, seasonalityLookup] = await Promise.all([
+    db
+      .select({
+        count: splitByRegion
+          ? sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.platform}, ${salesForecastMonthly.salesRegion}))::int`
+          : sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.platform}))::int`,
+      })
+      .from(salesForecastMonthly)
+      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+      .where(where),
+    db
+      .selectDistinct({
+        forecastYear: salesForecastMonthly.forecastYear,
+        month: salesForecastMonthly.month,
+      })
+      .from(salesForecastMonthly)
+      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+      .where(where)
+      .orderBy(asc(salesForecastMonthly.forecastYear), asc(salesForecastMonthly.month)),
+    loadSeasonalityLookup(),
+  ]);
+
+  const horizon = await resolveHorizonForVersionView({
+    dataHorizon: buildHorizonLabels(monthLabelRows),
+    versionId,
+    station: stationFilter,
+    platform: platforms.length === 1 ? platforms[0] : undefined,
+    monthCount,
+    asOf,
+    startMonth: version?.startMonth,
+  });
+  const historyHorizon = buildHistoryMonthLabels(historyMonthCount, asOf);
+  const identityCount = countRow[0]?.count ?? 0;
+  const pageFetch = resolveHorizonIdentityPage({
+    paginateBy,
+    page,
+    pageSize,
+    identityCount,
+    monthCount: horizon.length,
+  });
+
+  if (pageFetch.identityLimit <= 0) {
+    return {
+      horizon,
+      historyHorizon,
+      items: [],
+      total: pageFetch.total,
+      page,
+      pageSize,
+      version: version
+        ? {
+            id: version.id,
+            versionName: version.versionName,
+            status: version.status,
+            station: version.station,
+          }
+        : null,
+      ...horizonAccessoryMeta(version, productScope, identityCount),
+    };
+  }
 
   const identityResult = await db.execute<{
     skuId: string;
@@ -1657,50 +1790,17 @@ export async function listForecastHorizon(input: {
       matched.sku_code ASC,
       matched.sales_region ASC,
       matched.platform ASC
-    LIMIT ${pageSize}
-    OFFSET ${offset}
+    LIMIT ${pageFetch.identityLimit}
+    OFFSET ${pageFetch.identityOffset}
   `);
   const identityRows = Array.from(identityResult);
-
-  const [countRow, monthLabelRows, seasonalityLookup] = await Promise.all([
-    db
-      .select({
-        count: splitByRegion
-          ? sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.platform}, ${salesForecastMonthly.salesRegion}))::int`
-          : sql<number>`count(distinct (${salesForecastMonthly.skuId}, ${salesForecastMonthly.platform}))::int`,
-      })
-      .from(salesForecastMonthly)
-      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-      .where(where),
-    db
-      .selectDistinct({
-        forecastYear: salesForecastMonthly.forecastYear,
-        month: salesForecastMonthly.month,
-      })
-      .from(salesForecastMonthly)
-      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-      .where(where)
-      .orderBy(asc(salesForecastMonthly.forecastYear), asc(salesForecastMonthly.month)),
-    loadSeasonalityLookup(),
-  ]);
-
-  const horizon = await resolveHorizonForVersionView({
-    dataHorizon: buildHorizonLabels(monthLabelRows),
-    versionId,
-    station: stationFilter,
-    platform: platforms.length === 1 ? platforms[0] : undefined,
-    monthCount,
-    asOf,
-    startMonth: version?.startMonth,
-  });
-  const historyHorizon = buildHistoryMonthLabels(historyMonthCount, asOf);
 
   if (!identityRows.length) {
     return {
       horizon,
       historyHorizon,
       items: [],
-      total: countRow[0]?.count ?? 0,
+      total: pageFetch.total,
       page,
       pageSize,
       version: version
@@ -1711,7 +1811,7 @@ export async function listForecastHorizon(input: {
             station: version.station,
           }
         : null,
-      ...horizonAccessoryMeta(version, productScope, countRow[0]?.count ?? 0),
+      ...horizonAccessoryMeta(version, productScope, identityCount),
     };
   }
 
@@ -1827,8 +1927,11 @@ export async function listForecastHorizon(input: {
     };
   });
 
+  const slicedItems = pageFetch.detailWindow
+    ? sliceHorizonItemsForDetailPage(items, pageFetch.detailWindow)
+    : items;
   const itemsWithActual = await withCurrentMonthActual(
-    items,
+    slicedItems,
     asOf,
     input.includeCurrentMonthActual,
   );
@@ -1837,7 +1940,7 @@ export async function listForecastHorizon(input: {
     horizon,
     historyHorizon,
     items: itemsWithActual,
-    total: countRow[0]?.count ?? 0,
+    total: pageFetch.total,
     page,
     pageSize,
     version: version
@@ -1848,6 +1951,6 @@ export async function listForecastHorizon(input: {
           station: version.station,
         }
       : null,
-    ...horizonAccessoryMeta(version, productScope, countRow[0]?.count ?? 0),
+    ...horizonAccessoryMeta(version, productScope, identityCount),
   };
 }

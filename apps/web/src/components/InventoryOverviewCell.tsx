@@ -27,7 +27,7 @@ export function InventoryOverviewCell({ value, title, className = '', children, 
 
   return (
     <span
-      className={`group/cell relative block truncate ${isEmpty ? 'text-text-hint' : ''} ${className}`}
+      className={`group/cell relative block truncate text-sm ${isEmpty ? 'text-text-hint' : 'text-text-main'} ${className}`}
       title={tip}
     >
       {display}

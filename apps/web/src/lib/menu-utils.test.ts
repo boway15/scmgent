@@ -4,9 +4,10 @@ import { canAccessPath } from './menu-utils.js';
 
 describe('canAccessPath merged inventory menus', () => {
   it('lets legacy paths through when the merged menu is granted', () => {
-    const allowed = ['/inventory/overview', '/inventory/pools', '/inventory/safety'];
+    const allowed = ['/inventory/overview', '/inventory/safety'];
     assert.equal(canAccessPath('/inventory/query', allowed), true);
     assert.equal(canAccessPath('/inventory/procurement-ops', allowed), true);
+    assert.equal(canAccessPath('/inventory/pools', allowed), true);
     assert.equal(canAccessPath('/inventory/unallocated', allowed), true);
     assert.equal(canAccessPath('/inventory/lead-time', allowed), true);
   });
@@ -20,6 +21,7 @@ describe('canAccessPath merged inventory menus', () => {
   it('still denies legacy paths without the merged menu', () => {
     const allowed = ['/inventory/alerts'];
     assert.equal(canAccessPath('/inventory/query', allowed), false);
+    assert.equal(canAccessPath('/inventory/pools', allowed), false);
     assert.equal(canAccessPath('/inventory/unallocated', allowed), false);
     assert.equal(canAccessPath('/inventory/planning', allowed), false);
   });

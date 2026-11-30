@@ -42,6 +42,7 @@ const COLUMNS: StickyColumnDef[] = [
   { id: 'demandSource', label: '需求口径' },
   { id: 'explain', label: '口径', flexGrow: true },
   { id: 'status', label: '状态' },
+  { id: 'actions', label: '操作' },
 ];
 
 const FROZEN = ['fulfillmentRegion', 'skuCode'];
@@ -55,6 +56,7 @@ type Props = {
   ) => void;
   emptyLabel?: string;
   layoutKey?: string | number;
+  onEdit?: (row: ReorderSuggestionTableRow) => void;
 };
 
 export function ReorderSuggestionsTable({
@@ -63,6 +65,7 @@ export function ReorderSuggestionsTable({
   onResizeStart,
   emptyLabel = '暂无建议，点击上方「运行补货预测」生成',
   layoutKey,
+  onEdit,
 }: Props) {
   const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
 
@@ -204,6 +207,19 @@ export function ReorderSuggestionsTable({
                 ) : null}
               </span>
             );
+          case 'actions':
+            return onEdit ? (
+              <button
+                type="button"
+                className="text-sm text-primary hover:underline"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEdit(item);
+                }}
+              >
+                编辑迅捷字段
+              </button>
+            ) : null;
           default:
             return null;
         }

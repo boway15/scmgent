@@ -37,7 +37,7 @@ Allegro波兰,EU
 Amazon阿联酋,EU
 Amazon爱尔兰,EU
 Amazon澳大利亚,OTHER
-Amazon巴西,BR
+Amazon巴西,EU
 Amazon比利时,EU
 Amazon波兰,EU
 Amazon德国,EU
@@ -45,7 +45,7 @@ Amazon法国,EU
 Amazon荷兰,EU
 Amazon加拿大,CA
 Amazon美国,US
-Amazon墨西哥,US
+Amazon墨西哥,EU
 Amazon日本,OTHER
 Amazon瑞典,EU
 Amazon沙特,EU
@@ -58,7 +58,7 @@ Amazon英国,UK
 Auction,OTHER
 B2B线下,OTHER
 B2B小包,OTHER
-Brazil,BR
+Brazil,EU
 catch澳洲,OTHER
 CD法国,EU
 Chewy美国,US
@@ -95,7 +95,7 @@ Lazada印尼,OTHER
 Lazada越南,OTHER
 Linio哥伦比亚,OTHER
 Linio秘鲁,OTHER
-Linio墨西哥,MX
+Linio墨西哥,EU
 Linio智利,OTHER
 manomano-France,EU
 manomano-FRMF,OTHER
@@ -105,7 +105,7 @@ manomano-Spain,EU
 manomano-United Kingdom,UK
 Market英国,UK
 Meesho,OTHER
-Mexico,MX
+Mexico,EU
 MyMall,OTHER
 Newegg,OTHER
 NOON阿联酋,OTHER
@@ -119,21 +119,21 @@ Real德国,EU
 Shein美国,US
 Shein欧洲,EU
 Shein英国,UK
-shopee-巴西,OTHER
+shopee-巴西,EU
 shopee-哥伦比亚,OTHER
 shopee-智利,OTHER
 Shopee波兰,OTHER
 Shopee菲律宾,OTHER
 Shopee马来西亚,OTHER
-Shopee墨西哥,OTHER
+Shopee墨西哥,EU
 Shopee台湾,OTHER
 Shopee泰国,OTHER
 Shopee西班牙,OTHER
 Shopee新加坡,OTHER
 Shopee印尼,OTHER
 Shopee越南,OTHER
-shopeeSIP-巴西,OTHER
-shopeeSIP-巴西(TW),OTHER
+shopeeSIP-巴西,EU
+shopeeSIP-巴西(TW),EU
 shopeeSIP-波兰,OTHER
 ShopeeSIP-法国,OTHER
 shopeeSIP-菲律宾,OTHER
@@ -141,8 +141,8 @@ shopeeSIP-菲律宾(TW),OTHER
 shopeeSIP-哥伦比亚,OTHER
 shopeeSIP-哥伦比亚(TW),OTHER
 shopeeSIP-马来西亚(TW),OTHER
-shopeeSIP-墨西哥,OTHER
-shopeeSIP-墨西哥(TW),OTHER
+shopeeSIP-墨西哥,EU
+shopeeSIP-墨西哥(TW),EU
 shopeeSIP-台湾站点,OTHER
 shopeeSIP-泰国,OTHER
 shopeeSIP-泰国(TW),OTHER

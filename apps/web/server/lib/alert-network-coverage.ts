@@ -122,6 +122,7 @@ function sumMultipleForecastWindows(
   curve: PreparedForecastCurve,
   startYmd: string,
   coverDays: number,
+  singleCoverDays = SINGLE_REPLENISHMENT_COVER_DAYS,
 ): {
   d30: number;
   d45: number;
@@ -131,7 +132,7 @@ function sumMultipleForecastWindows(
   d150: number;
   dCover: number;
 } {
-  const maxDays = Math.max(150, coverDays);
+  const maxDays = Math.max(150, coverDays, singleCoverDays);
   const startDate = utcDateFromYmd(startYmd);
   if (!startDate || !curve.forecast.size) {
     return { d30: 0, d45: 0, d60: 0, d90: 0, d120: 0, d150: 0, dCover: 0 };
@@ -151,7 +152,7 @@ function sumMultipleForecastWindows(
     const ymd = d.toISOString().slice(0, 10);
     running += demandDailyOnPreparedDate(curve, ymd, d);
     const dayCount = offset + 1;
-    if (dayCount === SINGLE_REPLENISHMENT_COVER_DAYS) s30 = running;
+    if (dayCount === singleCoverDays) s30 = running;
     if (dayCount === 45) s45 = running;
     if (dayCount === 60) s60 = running;
     if (dayCount === 90) s90 = running;
@@ -284,6 +285,8 @@ export function resolveNetworkForecastCoverage(input: {
   inTransitWithin60?: number;
   /** 建议件数覆盖天数。缺省 150。 */
   coverDays?: number;
+  /** 单次补货覆盖天数，写入 horizons.demand30。缺省 30。 */
+  singleCoverDays?: number;
   /** 已发布预测的分层。需求计划曲线不要传，避免在共识需求上再乘缓冲。 */
   profileClass?: string | null;
   forecastP90Daily?: Record<string, number> | null;
@@ -315,10 +318,19 @@ export function resolveNetworkForecastCoverage(input: {
 
   const coverDays =
     input.coverDays != null && input.coverDays > 0 ? Math.ceil(input.coverDays) : 150;
+  const singleCoverDays =
+    input.singleCoverDays != null && input.singleCoverDays > 0
+      ? Math.ceil(input.singleCoverDays)
+      : SINGLE_REPLENISHMENT_COVER_DAYS;
   if (preparedCurve) {
     const walked = walkPreparedCoverage(qty, input.today, preparedCurve);
     const coverageDays = finiteCoverageDays(walked.coverageDays);
-    const demandQty = sumMultipleForecastWindows(preparedCurve, input.today, coverDays);
+    const demandQty = sumMultipleForecastWindows(
+      preparedCurve,
+      input.today,
+      coverDays,
+      singleCoverDays,
+    );
     const horizons = horizonDemand({
       coverageDays: walked.coverageDays,
       avgDaily: null,
@@ -328,6 +340,7 @@ export function resolveNetworkForecastCoverage(input: {
       inTransitWithin45: input.inTransitWithin45 ?? 0,
       inTransitWithin60: input.inTransitWithin60 ?? 0,
       coverDays,
+      singleCoverDays,
       demandQty,
     });
     return {
@@ -363,6 +376,7 @@ export function resolveNetworkForecastCoverage(input: {
       inTransitWithin45: input.inTransitWithin45 ?? 0,
       inTransitWithin60: input.inTransitWithin60 ?? 0,
       coverDays,
+      singleCoverDays,
     }),
     onHandTransitCoverageDays: onHandTransit.coverageDays,
     onHandTransitStockoutDate: onHandTransit.stockoutDate,

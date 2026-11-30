@@ -11,7 +11,11 @@ import {
 import { inArray, or } from 'drizzle-orm';
 import { db, skus } from '@scm/db';
 import { matchesProductScope, type ProductScope } from './planning-accessory-filter.js';
-import { skuInProjectGroupScope, type ProjectGroupScope } from './data-scope.js';
+import {
+  normalizeCategoryKey,
+  skuInProjectGroupScope,
+  type ProjectGroupScope,
+} from './data-scope.js';
 
 export type InventoryQueryListItem = {
   skuId: string | null;
@@ -57,37 +61,67 @@ export function filterInventoryQueryItems(
   });
 }
 
-async function filterItemsByProjectGroupScope(
-  items: InventoryQueryListItem[],
-  scope?: ProjectGroupScope,
-): Promise<InventoryQueryListItem[]> {
-  if (!scope || scope.mode === 'all') return items;
+async function loadSkuProjectGroupMaps(items: InventoryQueryListItem[]) {
   const skuIds = [...new Set(items.map((item) => item.skuId).filter((id): id is string => !!id))];
   const skuCodes = [...new Set(items.map((item) => item.skuCode).filter(Boolean))];
-  if (!skuIds.length && !skuCodes.length) return [];
+  const pgById = new Map<string, string | null>();
+  const pgByCode = new Map<string, string | null>();
+  const catById = new Map<string, string | null>();
+  const catByCode = new Map<string, string | null>();
+  if (!skuIds.length && !skuCodes.length) return { pgById, pgByCode, catById, catByCode };
 
   const rowWhere = or(
     ...(skuIds.length ? [inArray(skus.id, skuIds)] : []),
     ...(skuCodes.length ? [inArray(skus.code, skuCodes)] : []),
   );
-  if (!rowWhere) return [];
+  if (!rowWhere) return { pgById, pgByCode, catById, catByCode };
 
-  const pgById = new Map<string, string | null>();
-  const pgByCode = new Map<string, string | null>();
   for (const row of await db
-    .select({ id: skus.id, code: skus.code, projectGroup: skus.projectGroup })
+    .select({
+      id: skus.id,
+      code: skus.code,
+      projectGroup: skus.projectGroup,
+      category: skus.category,
+    })
     .from(skus)
     .where(rowWhere)) {
     pgById.set(row.id, row.projectGroup);
     pgByCode.set(row.code, row.projectGroup);
+    const catKey = normalizeCategoryKey(row.category);
+    catById.set(row.id, catKey);
+    catByCode.set(row.code, catKey);
   }
+  return { pgById, pgByCode, catById, catByCode };
+}
 
+async function filterItemsByProjectGroupScope(
+  items: InventoryQueryListItem[],
+  scope?: ProjectGroupScope,
+): Promise<InventoryQueryListItem[]> {
+  if (!scope || scope.mode === 'all') return items;
+  const { pgById, pgByCode } = await loadSkuProjectGroupMaps(items);
   return items.filter((item) => {
     const pg =
       (item.skuId ? pgById.get(item.skuId) : undefined) ??
       pgByCode.get(item.skuCode) ??
       null;
     return skuInProjectGroupScope(pg, scope);
+  });
+}
+
+async function filterItemsByCategoryKeys(
+  items: InventoryQueryListItem[],
+  categoryKeys?: string[],
+): Promise<InventoryQueryListItem[]> {
+  const wanted = new Set(categoryKeys ?? []);
+  if (!wanted.size) return items;
+  const { catById, catByCode } = await loadSkuProjectGroupMaps(items);
+  return items.filter((item) => {
+    const key =
+      (item.skuId ? catById.get(item.skuId) : undefined) ??
+      catByCode.get(item.skuCode) ??
+      null;
+    return key != null && wanted.has(key);
   });
 }
 
@@ -111,6 +145,7 @@ export async function listInventoryQueryRows(input: {
   snapshotDate?: string;
   q?: string;
   category?: string;
+  categoryKeys?: string[];
   salesCountry?: string;
   lifecycle?: string;
   productScope?: ProductScope;
@@ -136,7 +171,7 @@ export async function listInventoryQueryRows(input: {
   const loaded = await loadInventoryQuerySnapshots({
     snapshotDate: meta.selectedSnapshotDate,
   });
-  const filtered = await filterItemsByProjectGroupScope(
+  const scoped = await filterItemsByProjectGroupScope(
     filterInventoryQueryItems(
       loaded.map((row) => ({
         skuId: row.skuId,
@@ -153,6 +188,7 @@ export async function listInventoryQueryRows(input: {
     ),
     input.projectGroupScope,
   );
+  const filtered = await filterItemsByCategoryKeys(scoped, input.categoryKeys);
 
   const total = filtered.length;
   const items = filtered.slice(input.offset, input.offset + input.pageSize);
@@ -174,10 +210,32 @@ export async function listInventoryQueryRows(input: {
   };
 }
 
+export async function buildEmptyInventoryQueryListResponse(input: {
+  page: number;
+  pageSize: number;
+  snapshotDate?: string;
+}) {
+  const meta = await getPublishedQuerySnapshotDate(input.snapshotDate);
+  return {
+    items: [] as InventoryQueryListItem[],
+    total: 0,
+    page: input.page,
+    pageSize: input.pageSize,
+    selectedSnapshotDate: meta.selectedSnapshotDate,
+    latestSnapshotDate: meta.latestSnapshotDate,
+    isLatestSnapshot: meta.isLatestSnapshot,
+    isStale: meta.isStale,
+    syncedAt: meta.syncedAt,
+    columns: [...INVENTORY_QUERY_HEADERS],
+    defaultVisibleColumns: [...INVENTORY_QUERY_DEFAULT_VISIBLE_HEADERS],
+  };
+}
+
 export async function buildInventoryQueryExportRows(input: {
   snapshotDate?: string;
   q?: string;
   category?: string;
+  categoryKeys?: string[];
   salesCountry?: string;
   lifecycle?: string;
   productScope?: ProductScope;

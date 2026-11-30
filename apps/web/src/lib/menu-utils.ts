@@ -71,9 +71,11 @@ const RELATED_PATH_ACCESS: Record<string, string> = {
   '/system/menus': '/system/roles',
   '/inventory/query': '/inventory/overview',
   '/inventory/procurement-ops': '/inventory/overview',
-  '/inventory/unallocated': '/inventory/pools',
+  '/inventory/pools': '/inventory/overview',
+  '/inventory/unallocated': '/inventory/overview',
   '/inventory/lead-time': '/inventory/safety',
   '/inventory/planning': '/inventory/planning-dashboard',
+  '/pmc/transfer-suggestions': '/pmc/suggestions',
 };
 
 const PLANNING_HOME_PATH = '/inventory/planning-dashboard';

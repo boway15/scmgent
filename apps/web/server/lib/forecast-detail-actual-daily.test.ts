@@ -5,7 +5,9 @@ import {
   currentMonthActualDailyAvg,
   currentMonthActualIdentityKey,
   currentMonthActualWindow,
+  detailActualDailyForMonth,
   qtyForSalesRegion,
+  shanghaiYearMonthLabel,
 } from './forecast-detail-actual-daily.js';
 
 describe('currentMonthActualWindow', () => {
@@ -89,5 +91,51 @@ describe('applyCurrentMonthActual', () => {
     const applied = applyCurrentMonthActual(items, values);
     assert.equal(applied[0]?.currentMonthActualDailyAvg, 10);
     assert.equal(applied[1]?.currentMonthActualDailyAvg, null);
+  });
+});
+
+describe('detailActualDailyForMonth', () => {
+  const asOf = new Date('2026-11-23T04:00:00.000Z');
+
+  it('keeps current-month actual only for the Shanghai business month', () => {
+    assert.equal(shanghaiYearMonthLabel(asOf), '2026-11');
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-11',
+        currentMonthActualDailyAvg: 19.16,
+        asOf,
+      }),
+      19.16,
+    );
+  });
+
+  it('returns null for future months even when the row carries a current-month value', () => {
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-12',
+        currentMonthActualDailyAvg: 19.16,
+        asOf,
+      }),
+      null,
+    );
+  });
+
+  it('returns null when current-month qty is zero or missing', () => {
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-11',
+        currentMonthActualDailyAvg: 0,
+        asOf,
+      }),
+      null,
+    );
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-11',
+        currentMonthActualDailyAvg: null,
+        asOf,
+      }),
+      null,
+    );
   });
 });

@@ -9,8 +9,12 @@ import {
   modelForecast,
   nextPeriodLabel,
   preprocessForecastSeries,
+  dashboardInheritedSeasonality,
+  projectRemainingPromoDays,
+  thanksgivingYmd,
   trendSeasonalForecast,
   trendSeasonalModelLabel,
+  trendSeasonalRowBasis,
 } from './sales-analytics-forecast.js';
 
 function months(fromY: number, fromM: number, n: number): string[] {
@@ -49,7 +53,7 @@ describe('sales-analytics-forecast', () => {
     const vals = new Set(panel.fc.map((x) => x.val));
     assert.ok(vals.size > 1, `expected varying forecast months, got ${[...vals]}`);
     for (const m of Object.values(panel.sIdx)) {
-      assert.ok(m >= 0.85 && m <= 1.15, `season factor ${m} out of clip range`);
+      assert.ok(m >= 0.7 && m <= 1.3, `season factor ${m} out of clip range`);
     }
   });
 
@@ -127,10 +131,59 @@ describe('sales-analytics-forecast', () => {
     assert.ok(panel.anchor > 0 && panel.anchor < partialCurrent / 6);
   });
 
-  it('clips dashboard seasonality to publish-aligned bounds', () => {
-    assert.equal(clipDashboardSeasonality(1.64), 1.15);
-    assert.equal(clipDashboardSeasonality(0.55), 0.85);
+  it('keeps a repeated November and December lift at full strength', () => {
+    const periods = months(2024, 1, 24);
+    const series = periods.map((p, i) => {
+      const mm = +p.split('-')[1]!;
+      const season = mm === 11 ? 1.23 : mm === 12 ? 1.3 : mm === 4 ? 0.82 : 1;
+      return Math.round((180_000 + i * 4_000) * season);
+    });
+    const inherited = dashboardInheritedSeasonality(series, periods, new Date(2026, 0, 15));
+    assert.ok(inherited);
+    assert.ok(
+      (inherited.sIdx[11] ?? 1) > 1.15,
+      `expected full November factor, got ${inherited.sIdx[11]}`,
+    );
+    assert.ok(
+      (inherited.sIdx[12] ?? 1) > 1.15,
+      `expected full December factor, got ${inherited.sIdx[12]}`,
+    );
+  });
+
+  it('still shrinks a two-year month when the two years disagree', () => {
+    const periods = months(2024, 1, 24);
+    const build = (nov: (year: number) => number) =>
+      periods.map((p, i) => {
+        const year = +p.split('-')[0]!;
+        const mm = +p.split('-')[1]!;
+        const season = mm === 11 ? nov(year) : 1;
+        return Math.round((180_000 + i * 4_000) * season);
+      });
+    const steady = dashboardInheritedSeasonality(
+      build(() => 1.4),
+      periods,
+      new Date(2026, 0, 15),
+    );
+    const jumpy = dashboardInheritedSeasonality(
+      build((year) => (year === 2024 ? 1.75 : 1.05)),
+      periods,
+      new Date(2026, 0, 15),
+    );
+    assert.ok(steady && jumpy);
+    const steadyNov = steady.sIdx[11] ?? 1;
+    const jumpyNov = jumpy.sIdx[11] ?? 1;
+    assert.ok(
+      jumpyNov < steadyNov,
+      `expected the disagreeing November (${jumpyNov}) to stay below the stable one (${steadyNov})`,
+    );
+  });
+
+  it('clips dashboard seasonality to 0.7–1.3', () => {
+    assert.equal(clipDashboardSeasonality(1.64), 1.3);
+    assert.equal(clipDashboardSeasonality(0.55), 0.7);
     assert.equal(clipDashboardSeasonality(1.05), 1.05);
+    assert.equal(clipDashboardSeasonality(1.15), 1.15);
+    assert.equal(clipDashboardSeasonality(0.85), 0.85);
   });
 
   it('keeps forecast above flat anchor for sustained monthly growth', () => {
@@ -164,5 +217,117 @@ describe('sales-analytics-forecast', () => {
     const hi = Math.max(...panel.fc.map((x) => x.val));
     const lo = Math.min(...panel.fc.map((x) => x.val));
     assert.ok(hi / lo < 2.2, `expected hi/lo ratio < 2.2, got ${(hi / lo).toFixed(2)}`);
+  });
+
+  it('keeps a short strong trend off the flat average', () => {
+    const periods = months(2025, 1, 10);
+    const series = periods.map((p, i) => {
+      const mm = +p.split('-')[1]!;
+      const season = mm === 12 ? 1.5 : mm === 6 ? 0.7 : 1;
+      return Math.round((800 + i * 80) * season);
+    });
+    const panel = trendSeasonalForecast(series, periods, 6, false, new Date(2026, 0, 15));
+    assert.notEqual(panel.path, 'avg');
+    const uniq = new Set(panel.fc.map((x) => x.val));
+    assert.ok(uniq.size > 1, `expected a non-flat short-history forecast, got ${[...uniq]}`);
+  });
+
+  it('borrows full-cube seasonality onto a flat local level and shrinks when history is short', () => {
+    const periods = months(2026, 5, 6);
+    const series = periods.map(() => 53_129);
+    const inherited = dashboardInheritedSeasonality(
+      months(2024, 1, 28).map((p, i) => {
+        const mm = +p.split('-')[1]!;
+        const season = mm === 11 ? 1.2 : mm === 4 ? 0.8 : 1;
+        return Math.round((200_000 + i * 1_000) * season);
+      }),
+      months(2024, 1, 28),
+      new Date(2026, 10, 30),
+    );
+    assert.ok(inherited, 'expected inherited seasonality from the long series');
+    const panel = trendSeasonalForecast(
+      series,
+      periods,
+      6,
+      false,
+      new Date(2026, 10, 30),
+      inherited,
+    );
+    assert.equal(panel.seasonalitySource, 'inherited');
+    assert.ok(panel.seasonalityWeight < 1);
+    assert.ok(panel.fc.every((p) => p.val > 40_000 && p.val < 70_000));
+    const uniq = new Set(panel.fc.map((x) => x.val));
+    assert.ok(uniq.size > 1, `expected borrowed seasonality to vary months, got ${[...uniq]}`);
+    const basis = trendSeasonalRowBasis(panel, panel.fc[0]!.ym, false);
+    assert.match(basis, /全量季节因子/);
+    assert.match(basis, /已向 1 收缩/);
+    assert.match(basis, /53129/);
+  });
+
+  it('keeps its own seasonality when the local series is long enough', () => {
+    const periods = months(2024, 1, 24);
+    const series = periods.map((p, i) => {
+      const mm = +p.split('-')[1]!;
+      const season = mm === 12 ? 1.4 : mm === 8 ? 0.85 : 1;
+      return Math.round((100 + i * 3) * season);
+    });
+    const inherited = {
+      sIdx: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, i === 0 ? 1.15 : 0.85])),
+      peakM: 1,
+      troughM: 2,
+      strength: 0.3,
+      monthsUsed: 36,
+    };
+    const panel = trendSeasonalForecast(series, periods, 5, false, new Date(2026, 0, 15), inherited);
+    assert.equal(panel.seasonalitySource, 'own');
+    assert.equal(panel.path, 'seasonal');
+    const vals = new Set(panel.fc.map((x) => x.val));
+    assert.ok(vals.size > 1);
+  });
+
+  it('fills the open November with Sunday and Cyber Monday, and removes that spike from December', () => {
+    assert.equal(thanksgivingYmd(2026), '2026-11-26');
+    assert.equal(thanksgivingYmd(2025), '2025-11-27');
+    const daily = Array.from({ length: 28 }, (_, i) => ({
+      date: `2026-11-${String(i + 1).padStart(2, '0')}`,
+      qty: 10_000,
+    }));
+    for (let day = 19; day <= 25; day++) {
+      daily[day - 1]!.qty = 11_000;
+    }
+    const actual = daily.reduce((s, d) => s + d.qty, 0);
+    const projected = projectRemainingPromoDays({
+      asOf: '2026-11-28',
+      actualToDate: actual,
+      daily,
+    });
+    assert.ok(projected);
+    assert.equal(projected.days.map((d) => d.date).join(','), '2026-11-29,2026-11-30');
+    assert.equal(projected.days[0]!.kind, 'promoWeekend');
+    assert.equal(projected.days[1]!.kind, 'cyberMonday');
+    assert.equal(projected.days[1]!.qty, Math.round(11_000 * 2.15));
+    assert.ok(projected.total > actual);
+    assert.ok(projected.cyberMondayExtra > 0);
+
+    const periods = [...months(2024, 1, 34), '2026-11'];
+    const series = periods.map((p, i) => (p === '2026-11' ? actual : 100_000 + i * 4_000));
+    const panel = trendSeasonalForecast(
+      series,
+      periods,
+      12,
+      false,
+      new Date(2026, 10, 30),
+      null,
+      { asOf: '2026-11-28', daily },
+    );
+    const nov = panel.fc.find((p) => p.ym === '2026-11');
+    const dec = panel.fc.find((p) => p.ym === '2026-12');
+    assert.equal(nov?.val, projected.total);
+    assert.ok(dec);
+    const novBasis = trendSeasonalRowBasis(panel, '2026-11', false);
+    const decBasis = trendSeasonalRowBasis(panel, '2026-12', false);
+    assert.match(novBasis, /趋势外推/);
+    assert.doesNotMatch(novBasis, /已售|周末|网一/);
+    assert.doesNotMatch(decBasis, /扣回|网一/);
   });
 });

@@ -23,4 +23,5 @@ pnpm exec tsx src/seed.ts || true
 echo "[entrypoint] Starting web server on port ${PORT:-8081}..."
 cd /app/apps/web
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=3584}"
-exec pnpm exec tsx server/index.ts
+# node 作为 PID 1，compose 重建时才能收到 SIGTERM，并把 running 任务立刻标成中断
+exec node --import tsx server/index.ts

@@ -4,22 +4,15 @@ import {
   saveStoredColumnWidths,
 } from '@/lib/column-width-storage';
 
-export const SAFETY_STOCK_COLUMN_WIDTHS_KEY = 'scm.safety-stock.column-widths-v2';
+export const SAFETY_STOCK_COLUMN_WIDTHS_KEY = 'scm.safety-stock.column-widths-v3';
 
 const DEFAULTS: Record<string, number> = {
-  skuCode: 120,
+  skuCode: 140,
+  skuName: 180,
   warehouse: 88,
-  configuredDays: 88,
-  safetyStockQty: 96,
-  reorderPoint: 96,
-  reorderQty: 96,
-  suggestedDays: 88,
-  suggestedQty: 88,
-  delta: 88,
-  confidence: 72,
-  method: 148,
-  serviceLevel: 96,
-  actions: 200,
+  safetyDays: 96,
+  note: 280,
+  actions: 88,
 };
 
 export function defaultSafetyStockColumnWidth(columnId: string): number {

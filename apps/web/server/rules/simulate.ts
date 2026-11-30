@@ -17,6 +17,13 @@ export type SimulationDiffRow = {
   after: Snapshot | null;
 };
 
+export type SimulationHealthRow = {
+  skuCode: string;
+  warehouseCode: string;
+  before: string | null;
+  after: string | null;
+};
+
 export function overlayDraft(active: ActiveParamSet[], draft: ActiveParamSet): ActiveParamSet[] {
   return [
     ...active.filter((s) => !(s.scopeType === draft.scopeType && s.scopeValue === draft.scopeValue)),
@@ -49,10 +56,35 @@ export function diffSuggestions(
   return out;
 }
 
+export function diffHealth(
+  before: Array<{ skuCode: string; warehouseCode: string; healthStatus: string }>,
+  after: Array<{ skuCode: string; warehouseCode: string; healthStatus: string }>,
+): SimulationHealthRow[] {
+  const key = (r: { skuCode: string; warehouseCode: string }) => `${r.skuCode}::${r.warehouseCode}`;
+  const b = new Map(before.map((r) => [key(r), r.healthStatus]));
+  const a = new Map(after.map((r) => [key(r), r.healthStatus]));
+  const keys = [...new Set([...b.keys(), ...a.keys()])].sort();
+  const out: SimulationHealthRow[] = [];
+  for (const k of keys) {
+    const beforeStatus = b.get(k) ?? null;
+    const afterStatus = a.get(k) ?? null;
+    if (beforeStatus === afterStatus) continue;
+    const [skuCode, warehouseCode] = k.split('::');
+    out.push({ skuCode: skuCode!, warehouseCode: warehouseCode!, before: beforeStatus, after: afterStatus });
+  }
+  return out;
+}
+
 export async function simulateReplenishment(input: {
   draft: ActiveParamSet;
   skuIds: string[];
-}): Promise<{ rows: SimulationDiffRow[]; changed: number; total: number }> {
+}): Promise<{
+  rows: SimulationDiffRow[];
+  healthRows: SimulationHealthRow[];
+  changed: number;
+  healthChanged: number;
+  total: number;
+}> {
   const skuIds = input.skuIds.slice(0, SIMULATION_MAX_SKUS);
   const active = await loadActiveParamSets(replenishmentRule.code);
   const [before, after] = await Promise.all([
@@ -67,5 +99,24 @@ export async function simulateReplenishment(input: {
   const beforeRows = before.dry?.suggestions ?? [];
   const afterRows = after.dry?.suggestions ?? [];
   const rows = diffSuggestions(beforeRows, afterRows);
-  return { rows, changed: rows.length, total: new Set([...beforeRows, ...afterRows].map((r) => r.skuCode)).size };
+  const healthOf = (run: typeof before) => [
+    ...(run.dry?.health ?? []).map((row) => ({
+      skuCode: row.skuCode,
+      warehouseCode: row.warehouseCode,
+      healthStatus: row.healthStatus,
+    })),
+    ...(run.dry?.regionChannelHealth ?? []).map((row) => ({
+      skuCode: row.skuCode,
+      warehouseCode: `${row.fulfillmentRegion}/${row.platform}`,
+      healthStatus: row.healthStatus,
+    })),
+  ];
+  const healthRows = diffHealth(healthOf(before), healthOf(after));
+  return {
+    rows,
+    healthRows,
+    changed: rows.length,
+    healthChanged: healthRows.length,
+    total: new Set([...beforeRows, ...afterRows].map((r) => r.skuCode)).size,
+  };
 }

@@ -5,6 +5,7 @@
 import { formatForecastChannelLabel } from './forecast-channel-view.js';
 import { buildCsv, excelKeepYmText } from './csv-export.js';
 import { formatAllCatV41TierLabel, ALLCAT_V41_MODEL } from './forecast-allcat-v41.js';
+import { detailActualDailyForMonth } from './forecast-detail-actual-daily.js';
 import {
   listForecastHorizon,
   type ForecastHorizonCell,
@@ -109,7 +110,7 @@ export function buildForecastHorizonWideCsv(dataset: HorizonExportDataset): {
   return { csv: buildCsv(headers, rows), rowCount: rows.length };
 }
 
-/** 明细表：仅预测月逐行，实际日均重复当月实际 */
+/** 明细表：仅预测月逐行；实际日均仅当前自然月有值，未来月为空 */
 export function buildForecastHorizonDetailCsv(dataset: HorizonExportDataset): {
   csv: string;
   rowCount: number;
@@ -182,7 +183,12 @@ function buildFutureDetailRow(
     formatDaily(cellEffective(cell)),
     formatDaily(cell.forecastDailyAvg),
     cell.manualDailyAvg != null ? formatDaily(cell.manualDailyAvg) : '',
-    formatDaily(row.currentMonthActualDailyAvg),
+    formatDaily(
+      detailActualDailyForMonth({
+        monthLabel: cell.monthLabel,
+        currentMonthActualDailyAvg: row.currentMonthActualDailyAvg,
+      }),
+    ),
     cell.adjustReason?.trim() ?? '',
   ];
 }
@@ -211,8 +217,8 @@ export async function loadForecastHorizonExportDataset(input: {
   salesRegions?: string[];
   splitByRegion?: boolean;
   skuCode?: string;
-  category?: string;
-  categories?: string[];
+  projectGroup?: string;
+  projectGroups?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
   monthCount?: number;
@@ -242,8 +248,8 @@ export async function loadForecastHorizonExportDataset(input: {
       salesRegions: input.salesRegions,
       splitByRegion: input.splitByRegion,
       skuCode: input.skuCode,
-      category: input.category,
-      categories: input.categories,
+      projectGroup: input.projectGroup,
+      projectGroups: input.projectGroups,
       profileSegment: input.profileSegment,
       pendingCalibration: input.pendingCalibration,
       page,
@@ -279,8 +285,8 @@ export async function buildForecastHorizonExportCsv(input: {
   salesRegions?: string[];
   splitByRegion?: boolean;
   skuCode?: string;
-  category?: string;
-  categories?: string[];
+  projectGroup?: string;
+  projectGroups?: string[];
   profileSegment?: string;
   pendingCalibration?: boolean;
   monthCount?: number;

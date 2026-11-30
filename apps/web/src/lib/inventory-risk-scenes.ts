@@ -2,7 +2,7 @@ export const INVENTORY_RISK_SCENES = [
   {
     view: 'stockout_now',
     label: '已断货',
-    hint: '在库+在途可售天数 ≤ 0：断货日已到或已无在库、在途供给（不含未发）。',
+    hint: '在库确定断货且无开放海外/在途供给。仍有海外或在途开放批次时不进本档，分类可附「在库已断」。',
     href: '/inventory/alerts?view=stockout_now',
   },
   {
@@ -74,3 +74,13 @@ export const ALERT_LEVEL_LABEL: Record<string, string> = {
   l2: 'L2',
   l1: 'L1',
 };
+
+/** 库存概览渠道筛选项（区域×渠道决策常用平台） */
+export const ALERT_PLATFORM_FILTERS = [
+  'AMAZON',
+  'WAYFAIR',
+  'WALMART',
+  'TIKTOK',
+  'SHOPIFY',
+  'OTHER',
+] as const;

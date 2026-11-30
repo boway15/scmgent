@@ -87,18 +87,18 @@ describe('detectInventoryDataIssues', () => {
     assert.equal(issues[0]?.fingerprint, `missing_available_at:${skuA}:US-WEST:snapshot:blank-date`);
   });
 
-  it('flags overseas stock without sales share as unallocated_warehouse', () => {
+  it('flags overseas stock without sales share as unassigned_stock', () => {
     const issues = detectInventoryDataIssues({
       lots: [],
       skus: [sku({ skuId: skuA, skuCode: 'US-AIR-01', overseasAvailable: 420 })],
     });
     assert.equal(issues.length, 1);
-    assert.equal(issues[0]?.issueType, 'unallocated_warehouse');
+    assert.equal(issues[0]?.issueType, 'unassigned_stock');
     assert.equal(issues[0]?.impactModule, 'horizon');
     assert.equal(issues[0]?.warehouseCode, 'OVERSEAS');
     assert.equal(issues[0]?.qty, 420);
-    assert.equal(issues[0]?.fingerprint, `unallocated_warehouse:${skuA}:OVERSEAS`);
-    assert.match(issues[0]?.example ?? '', /7\/15\/30/);
+    assert.equal(issues[0]?.fingerprint, `unassigned_stock:${skuA}:OVERSEAS`);
+    assert.match(issues[0]?.example ?? '', /网络视图/);
   });
 
   it('does not flag unallocated when overseas available is 0', () => {
@@ -147,7 +147,7 @@ describe('detectInventoryDataIssues', () => {
       skus: [sku({ skuId: skuA, skuCode: 'US-AIR-01', overseasAvailable: 50 })],
     });
     const types = issues.map((row) => row.issueType).sort();
-    assert.deepEqual(types, ['missing_available_at', 'unallocated_warehouse']);
+    assert.deepEqual(types, ['missing_available_at', 'unassigned_stock']);
   });
 
   it('uses none when lot sourceId is empty', () => {
@@ -252,7 +252,7 @@ describe('detectWarehouseFactDataIssues', () => {
       },
     ]);
     const types = issues.map((row) => row.issueType).sort();
-    assert.deepEqual(types, ['position_source_mismatch', 'unmapped_warehouse']);
+    assert.deepEqual(types, ['stage_source_mismatch', 'unmapped_warehouse']);
   });
 });
 

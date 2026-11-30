@@ -1,17 +1,38 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import {
   applyProjectGroupFilter,
+  filterLogicalProjectGroupOptions,
   filterProjectGroupOptions,
+  intersectCategoryKeysWithScope,
+  resolveLogicalProjectGroupCategoryFilter,
   resolveScopedProjectGroups,
+  skuCategoryInProjectGroupScope,
+  skuCategoryKeysOnAlias,
   skuInProjectGroupScope,
+  skuProjectGroupScopeClause,
   type ProjectGroupScope,
 } from './data-scope.js';
+
+function renderScopeClause(clause: SQL) {
+  return new PgDialect().sqlToQuery(clause);
+}
 
 const all: ProjectGroupScope = { mode: 'all' };
 const restricted: ProjectGroupScope = {
   mode: 'restricted',
-  groups: ['Amazon项目1组-第一曲线-US', 'Amazon项目2组-第一曲线-EU'],
+  groups: ['pg_g1'],
+  categoryKeys: [
+    'DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床',
+    'DJ02-家具事业1部/Amazon项目2组-第一曲线-EU/客厅-沙发',
+  ],
+  projectGroupKeys: ['Amazon项目1组-第一曲线-US', 'Amazon项目2组-第一曲线-EU'],
+  sourceKeys: [
+    'DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床',
+    'DJ02-家具事业1部/Amazon项目2组-第一曲线-EU/客厅-沙发',
+  ],
 };
 
 describe('applyProjectGroupFilter', () => {
@@ -21,12 +42,12 @@ describe('applyProjectGroupFilter', () => {
     assert.deepEqual(applyProjectGroupFilter(null, all), []);
   });
 
-  it('returns full allowed groups when restricted and no request filter', () => {
-    assert.deepEqual(applyProjectGroupFilter(null, restricted), restricted.groups);
-    assert.deepEqual(applyProjectGroupFilter([], restricted), restricted.groups);
+  it('returns derived project group keys when restricted and no request filter', () => {
+    assert.deepEqual(applyProjectGroupFilter(null, restricted), restricted.projectGroupKeys);
+    assert.deepEqual(applyProjectGroupFilter([], restricted), restricted.projectGroupKeys);
   });
 
-  it('intersects requested filters with allowed groups', () => {
+  it('intersects requested project groups with allowed derived keys', () => {
     assert.deepEqual(
       applyProjectGroupFilter(['Amazon项目1组-第一曲线-US', 'outside'], restricted),
       ['Amazon项目1组-第一曲线-US'],
@@ -56,43 +77,173 @@ describe('resolveScopedProjectGroups', () => {
     assert.equal(result.condition, undefined);
   });
 
-  it('forces condition when restricted without request filter', () => {
+  it('uses category permission when restricted without request filter', () => {
     const result = resolveScopedProjectGroups({ scope: restricted });
     assert.equal(result.empty, false);
-    assert.deepEqual(result.groups, restricted.groups);
+    assert.deepEqual(result.groups, restricted.projectGroupKeys);
     assert.ok(result.condition);
   });
 });
 
-describe('skuInProjectGroupScope', () => {
+describe('skuCategoryInProjectGroupScope', () => {
   it('allows everything when scope is all', () => {
-    assert.equal(skuInProjectGroupScope(null, all), true);
-    assert.equal(skuInProjectGroupScope('anything', all), true);
+    assert.equal(skuCategoryInProjectGroupScope(null, all), true);
+    assert.equal(skuCategoryInProjectGroupScope('anything', all), true);
   });
 
-  it('hides missing project group for restricted users', () => {
-    assert.equal(skuInProjectGroupScope(null, restricted), false);
-    assert.equal(skuInProjectGroupScope('  ', restricted), false);
+  it('hides missing category for restricted users', () => {
+    assert.equal(skuCategoryInProjectGroupScope(null, restricted), false);
+    assert.equal(skuCategoryInProjectGroupScope('  ', restricted), false);
   });
 
-  it('allows only configured groups', () => {
+  it('allows only mapped categories (normalized)', () => {
+    assert.equal(
+      skuCategoryInProjectGroupScope(
+        'DJ02-家具事业1部\\Amazon项目1组-第一曲线-US\\卧室-床',
+        restricted,
+      ),
+      true,
+    );
+    assert.equal(skuCategoryInProjectGroupScope('outside/path/leaf', restricted), false);
+  });
+});
+
+describe('skuInProjectGroupScope', () => {
+  it('matches category or derived project group key', () => {
+    assert.equal(
+      skuInProjectGroupScope(
+        'DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床',
+        restricted,
+      ),
+      true,
+    );
     assert.equal(skuInProjectGroupScope('Amazon项目1组-第一曲线-US', restricted), true);
     assert.equal(skuInProjectGroupScope('outside', restricted), false);
   });
 });
 
 describe('filterProjectGroupOptions', () => {
-  it('passes through when all', () => {
-    assert.deepEqual(filterProjectGroupOptions(['A', 'B'], all), ['A', 'B']);
-  });
-
-  it('keeps only allowed groups when restricted', () => {
+  it('keeps only allowed derived project group keys when restricted', () => {
     assert.deepEqual(
       filterProjectGroupOptions(
         ['Amazon项目1组-第一曲线-US', 'outside', 'Amazon项目2组-第一曲线-EU'],
         restricted,
       ),
       ['Amazon项目1组-第一曲线-US', 'Amazon项目2组-第一曲线-EU'],
+    );
+  });
+});
+
+describe('intersectCategoryKeysWithScope', () => {
+  it('returns normalized keys unchanged when scope is all', () => {
+    assert.deepEqual(
+      intersectCategoryKeysWithScope(
+        ['DJ02-家具事业1部\\Amazon项目1组-第一曲线-US\\卧室-床', 'outside/path'],
+        all,
+      ),
+      ['DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床', 'outside/path'],
+    );
+  });
+
+  it('returns empty for empty request', () => {
+    assert.deepEqual(intersectCategoryKeysWithScope([], restricted), []);
+    assert.deepEqual(intersectCategoryKeysWithScope(['', '  '], restricted), []);
+  });
+
+  it('keeps only allowed category keys when restricted', () => {
+    assert.deepEqual(
+      intersectCategoryKeysWithScope(
+        [
+          restricted.categoryKeys[0],
+          'DJ02-家具事业1部/Amazon项目9组-第一曲线-US/卧室-床',
+          restricted.categoryKeys[1],
+        ],
+        restricted,
+      ),
+      restricted.categoryKeys,
+    );
+  });
+
+  it('drops unauthorized keys', () => {
+    assert.deepEqual(
+      intersectCategoryKeysWithScope(['outside/path/leaf', 'another/outside'], restricted),
+      [],
+    );
+  });
+});
+
+describe('resolveLogicalProjectGroupCategoryFilter', () => {
+  it('all + no codes → empty false, categoryKeys []', async () => {
+    const r = await resolveLogicalProjectGroupCategoryFilter({ scope: all, logicalCodes: [] });
+    assert.equal(r.empty, false);
+    assert.deepEqual(r.categoryKeys, []);
+  });
+
+  it('all + null codes → empty false, categoryKeys []', async () => {
+    const r = await resolveLogicalProjectGroupCategoryFilter({ scope: all, logicalCodes: null });
+    assert.equal(r.empty, false);
+    assert.deepEqual(r.categoryKeys, []);
+  });
+});
+
+describe('filterLogicalProjectGroupOptions', () => {
+  it('restricted keeps only scope.groups codes', () => {
+    const opts = [
+      { code: 'pg_g1', name: '一组' },
+      { code: 'pg_other', name: '其他' },
+    ];
+    assert.deepEqual(
+      filterLogicalProjectGroupOptions(opts, restricted).map((o) => o.code),
+      ['pg_g1'],
+    );
+  });
+
+  it('all keeps all', () => {
+    const opts = [{ code: 'a', name: 'A' }];
+    assert.equal(filterLogicalProjectGroupOptions(opts, all).length, 1);
+  });
+});
+
+describe('skuProjectGroupScopeClause', () => {
+  it('adds no predicate when scope is all or missing', () => {
+    assert.equal(renderScopeClause(skuProjectGroupScopeClause(all, 's')).sql.trim(), '');
+    assert.equal(renderScopeClause(skuProjectGroupScopeClause(undefined, 's')).sql.trim(), '');
+  });
+
+  it('is false when restricted scope has no categories', () => {
+    const empty: ProjectGroupScope = {
+      mode: 'restricted',
+      groups: ['107'],
+      categoryKeys: [],
+      projectGroupKeys: [],
+      sourceKeys: [],
+    };
+    const rendered = renderScopeClause(skuProjectGroupScopeClause(empty, 's'));
+    assert.match(rendered.sql, /\bfalse\b/);
+    assert.equal(rendered.params.includes('107'), false);
+  });
+
+  it('filters the sku alias by normalized category keys', () => {
+    const rendered = renderScopeClause(skuProjectGroupScopeClause(restricted, 's'));
+    assert.match(rendered.sql, /s\.category/);
+    assert.match(rendered.sql, /replace/);
+    assert.equal(rendered.sql.includes('project_group'), false);
+    assert.equal(rendered.params.includes('pg_g1'), false);
+    assert.equal(rendered.params.includes(restricted.categoryKeys[0]), true);
+    assert.equal(rendered.params.includes(restricted.categoryKeys[1]), true);
+  });
+});
+
+describe('skuCategoryKeysOnAlias', () => {
+  it('filters the alias category instead of the skus table name', () => {
+    const rendered = renderScopeClause(
+      skuCategoryKeysOnAlias(['DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床'], 's'),
+    );
+    assert.match(rendered.sql, /s\.category/);
+    assert.equal(rendered.sql.includes('"skus"'), false);
+    assert.equal(
+      rendered.params.includes('DJ02-家具事业1部/Amazon项目1组-第一曲线-US/卧室-床'),
+      true,
     );
   });
 });

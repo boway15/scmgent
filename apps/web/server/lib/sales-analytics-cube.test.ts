@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   accumulateCubeRows,
+  attachDashboardSeasonality,
   bucketForDailySale,
   cubeHasProjectGroupDim,
   filterCubeByProjectGroupScope,
@@ -176,10 +177,13 @@ describe('filterCubeByProjectGroupScope', () => {
     if (result.ok) assert.equal(result.cube, sample);
   });
 
-  it('filters rows and recalculates meta for restricted scope', () => {
+  it('filters rows by category project-group keys, not logical codes', () => {
     const result = filterCubeByProjectGroupScope(sample, {
       mode: 'restricted',
-      groups: ['组A'],
+      groups: ['107'],
+      categoryKeys: ['DJ02-家具事业1部/组A/书桌'],
+      projectGroupKeys: ['组A'],
+      sourceKeys: ['DJ02-家具事业1部/组A/书桌'],
     });
     assert.equal(result.ok, true);
     if (!result.ok) return;
@@ -202,5 +206,67 @@ describe('filterCubeByProjectGroupScope', () => {
     });
     assert.equal(result.ok, false);
     if (!result.ok) assert.equal(result.error, 'CUBE_SCOPE_STALE');
+  });
+});
+
+describe('attachDashboardSeasonality', () => {
+  it('keeps full-cube seasonal ratios after project-group filtering drops other rows', () => {
+    const months: string[] = [];
+    let y = 2024;
+    let m = 1;
+    for (let i = 0; i < 28; i++) {
+      months.push(`${y}-${String(m).padStart(2, '0')}`);
+      m += 1;
+      if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+    }
+    const seasonal = months.map((label, i) => {
+      const month = +label.slice(5);
+      const factor = month === 11 ? 1.2 : month === 4 ? 0.8 : 1;
+      return Math.round((180_000 + i * 2_000) * factor);
+    });
+    const flat = months.map(() => 10_000);
+    const cube: SalesAnalyticsCubePayload = {
+      meta: {
+        generatedAt: '2026-11-30T00:00:00.000Z',
+        dateStart: '2024-01-01',
+        dateEnd: '2026-04-01',
+        weekStart: null,
+        weekEnd: null,
+        recordCount: 2,
+        totalSales: 1,
+        sites: ['US'],
+        depts: ['组A', '组B'],
+        categories: ['书桌'],
+        platforms: ['亚马逊'],
+        projectGroups: ['组A', '组B'],
+      },
+      months,
+      weeks: [],
+      data: [
+        { s: 'US', b: '组A', c: '书桌', p: '亚马逊', g: '组A', v: seasonal, vw: [] },
+        { s: 'US', b: '组B', c: '书桌', p: '亚马逊', g: '组B', v: flat, vw: [] },
+      ],
+    };
+
+    const attached = attachDashboardSeasonality(cube, new Date(2026, 10, 30));
+    assert.ok(attached.meta.seasonality);
+    assert.ok((attached.meta.seasonality?.strength ?? 0) > 0.05);
+
+    const filtered = filterCubeByProjectGroupScope(attached, {
+      mode: 'restricted',
+      groups: ['107'],
+      categoryKeys: ['DJ/组B/书桌'],
+      projectGroupKeys: ['组B'],
+      sourceKeys: ['DJ/组B/书桌'],
+    });
+    assert.equal(filtered.ok, true);
+    if (!filtered.ok) return;
+    assert.equal(filtered.cube.data.length, 1);
+    assert.equal(filtered.cube.data[0]?.g, '组B');
+    assert.equal(filtered.cube.meta.seasonality?.monthsUsed, attached.meta.seasonality?.monthsUsed);
+    assert.ok((filtered.cube.meta.seasonality?.sIdx[11] ?? 1) !== 1);
   });
 });

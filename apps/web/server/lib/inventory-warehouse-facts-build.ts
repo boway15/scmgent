@@ -143,13 +143,18 @@ function extractFromSource(params: {
   return { facts, unmatchedQtyColumns: [...unmatched].sort() };
 }
 
-/**
- * 从当日已发布的库存查询 / 全链库存快照重建影子长表。
- * 某源无快照则跳过该源；仅当至少有一个源产出事实时才替换当日行。
- */
-export async function buildWarehouseStockFacts(params?: {
+/** 只读抽取当日库存查询/全链拆列事实（不写 warehouse_stock_facts）。 */
+export async function loadWarehouseFactRows(params?: {
   snapshotDate?: string;
-}): Promise<WarehouseFactsBuildResult> {
+}): Promise<{
+  snapshotDate: string;
+  facts: WarehouseFactRow[];
+  queryRows: number;
+  chainRows: number;
+  unmatchedQueryColumns: string[];
+  unmatchedChainColumns: string[];
+  skippedSources: WarehouseFactSource[];
+}> {
   const snapshotDate = params?.snapshotDate ?? getShanghaiBusinessDate();
   const skippedSources: WarehouseFactSource[] = [];
   const allFacts: WarehouseFactRow[] = [];
@@ -187,6 +192,36 @@ export async function buildWarehouseStockFacts(params?: {
     allFacts.push(...extracted.facts);
     unmatchedChainColumns = extracted.unmatchedQtyColumns;
   }
+
+  return {
+    snapshotDate,
+    facts: allFacts,
+    queryRows,
+    chainRows,
+    unmatchedQueryColumns,
+    unmatchedChainColumns,
+    skippedSources,
+  };
+}
+
+/**
+ * 从当日已发布的库存查询 / 全链库存快照重建影子长表。
+ * Phase 3 起日常流水线不再调用；保留 30 天供只读回滚，到期用迁移删表。
+ * 某源无快照则跳过该源；仅当至少有一个源产出事实时才替换当日行。
+ */
+export async function buildWarehouseStockFacts(params?: {
+  snapshotDate?: string;
+}): Promise<WarehouseFactsBuildResult> {
+  const loaded = await loadWarehouseFactRows(params);
+  const {
+    snapshotDate,
+    facts: allFacts,
+    queryRows,
+    chainRows,
+    unmatchedQueryColumns,
+    unmatchedChainColumns,
+    skippedSources,
+  } = loaded;
 
   if (allFacts.length === 0) {
     return {

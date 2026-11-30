@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import {
   db,
   skus,
@@ -25,6 +25,11 @@ import {
   isFobInventoryFormat,
 } from '../fob-inventory-import.js';
 import { formatXlsxCellValue } from '../turnover-date-format.js';
+import {
+  planStaleZeroRows,
+  type LatestStockRow,
+  type WrittenStockBatch,
+} from '../inventory-stale-rows.js';
 import {
   importXiaoshouSalesHistory,
   type SalesXiaoshouWideInput,
@@ -325,6 +330,55 @@ export async function importInventoryRows(
   return { imported, errors, createdSkus, updatedSkus: enrichedSkus };
 }
 
+const STALE_ZERO_SKU_CHUNK = 2000;
+
+async function writeStaleWarehouseZeroRows(
+  written: WrittenStockBatch,
+  userId?: string,
+  batchId?: string,
+) {
+  const skuIds = [...written.keys()];
+  for (let offset = 0; offset < skuIds.length; offset += STALE_ZERO_SKU_CHUNK) {
+    const chunk = skuIds.slice(offset, offset + STALE_ZERO_SKU_CHUNK);
+    const result = await db.execute(sql`
+      SELECT DISTINCT ON (sku_id, warehouse)
+        sku_id AS "skuId",
+        warehouse,
+        recorded_date::text AS "recordedDate",
+        COALESCE(qty_available, 0)::int AS "qtyAvailable",
+        COALESCE(qty_in_transit, 0)::int AS "qtyInTransit",
+        COALESCE(qty_in_production, 0)::int AS "qtyInProduction",
+        COALESCE(qty_reserved, 0)::int AS "qtyReserved"
+      FROM ${inventoryRecords}
+      WHERE sku_id IN (${sql.join(
+        chunk.map((id) => sql`${id}::uuid`),
+        sql`, `,
+      )})
+        AND source <> 'manual'
+      ORDER BY sku_id, warehouse, recorded_date DESC, created_at DESC
+    `);
+    const zeros = planStaleZeroRows({
+      latest: Array.from(result as unknown as LatestStockRow[]),
+      written,
+    });
+    if (!zeros.length) continue;
+    await db.insert(inventoryRecords).values(
+      zeros.map((row) => ({
+        skuId: row.skuId,
+        warehouse: row.warehouse,
+        qtyAvailable: 0,
+        qtyInTransit: 0,
+        qtyInProduction: 0,
+        qtyReserved: 0,
+        recordedDate: row.recordedDate,
+        source: 'import' as const,
+        importBatchId: batchId,
+        createdBy: userId,
+      })),
+    );
+  }
+}
+
 async function importFobInventoryRows(
   rows: Array<Record<string, string>>,
   userId?: string,
@@ -353,10 +407,20 @@ async function importFobInventoryRows(
     source: 'erp_turnover';
   }> = [];
   const FLUSH_SIZE = 250;
+  const writtenBySku: WrittenStockBatch = new Map();
 
   async function flushInventory() {
     if (!pendingInventory.length) return;
     const chunk = pendingInventory.splice(0, pendingInventory.length);
+    for (const row of chunk) {
+      const batch = writtenBySku.get(row.skuId) ?? {
+        recordedDate: row.recordedDate,
+        warehouses: new Set<string>(),
+      };
+      batch.warehouses.add(row.warehouse);
+      if (row.recordedDate > batch.recordedDate) batch.recordedDate = row.recordedDate;
+      writtenBySku.set(row.skuId, batch);
+    }
     await db.insert(inventoryRecords).values(
       chunk.map((row) => ({
         skuId: row.skuId,
@@ -487,6 +551,13 @@ async function importFobInventoryRows(
   }
 
   await flushInventory();
+
+  try {
+    await writeStaleWarehouseZeroRows(writtenBySku, userId, batchId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    errors.push(`stale warehouse zeroing: ${message}`);
+  }
 
   if (commercialStatusRows.length > 0) {
     try {

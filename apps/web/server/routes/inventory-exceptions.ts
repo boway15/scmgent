@@ -2,6 +2,11 @@ import { eq, desc, and, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { db, inventoryExceptions, skus, users } from '@scm/db';
 import { getCurrentUser } from '../lib/auth-context.js';
+import {
+  isSkuIdInProjectGroupScope,
+  resolveRequestProjectGroupScope,
+  skuProjectGroupCondition,
+} from '../lib/data-scope.js';
 import { requireMenu } from '../lib/rbac.js';
 import { writeAuditLog } from '../lib/audit-log.js';
 
@@ -10,6 +15,7 @@ export const inventoryExceptionRoutes = new Hono();
 inventoryExceptionRoutes.get('/inventory/exceptions', requireMenu('inventory.overview'), async (c) => {
   const status = c.req.query('status');
   const exceptionType = c.req.query('type');
+  const projectGroupScope = await resolveRequestProjectGroupScope(c);
 
   const conditions = [];
   if (status) {
@@ -25,6 +31,8 @@ inventoryExceptionRoutes.get('/inventory/exceptions', requireMenu('inventory.ove
       ),
     );
   }
+  const scopeCond = skuProjectGroupCondition(projectGroupScope);
+  if (scopeCond) conditions.push(scopeCond);
 
   const rows = await db
     .select({
@@ -73,6 +81,10 @@ inventoryExceptionRoutes.patch(
       .limit(1);
 
     if (!existing) return c.json({ message: 'Exception not found' }, 404);
+    const projectGroupScope = await resolveRequestProjectGroupScope(c);
+    if (!(await isSkuIdInProjectGroupScope(existing.skuId, projectGroupScope))) {
+      return c.json({ message: 'Exception not found' }, 404);
+    }
 
     const isResolve = body.status === 'resolved' || body.status === 'dismissed';
 

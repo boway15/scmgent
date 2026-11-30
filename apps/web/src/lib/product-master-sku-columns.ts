@@ -14,6 +14,9 @@ export type ProductMasterSkuColumnDef = {
 /** 横向滚动时冻结的首列 */
 export const PRODUCT_MASTER_FROZEN_COLUMN_ID = 'code';
 
+/** 横向滚动时右侧冻结：亮灯 + 操作，避免宽表滚走后看不到红绿灯 */
+export const PRODUCT_MASTER_TRAILING_STICKY_COLUMN_IDS = ['replenishLight', 'actions'] as const;
+
 export const PRODUCT_MASTER_SKU_COLUMNS: ProductMasterSkuColumnDef[] = [
   { id: 'code', label: 'SKU', excelCol: 'B', kind: 'mono' },
   { id: 'name', label: 'SKU名称', excelCol: 'D', kind: 'text' },
@@ -37,7 +40,7 @@ export const PRODUCT_MASTER_SKU_COLUMNS: ProductMasterSkuColumnDef[] = [
   { id: 'actions', label: '操作', kind: 'actions' },
 ];
 
-export const PRODUCT_MASTER_SKU_COLUMN_WIDTHS_KEY = 'scm.product-master.sku-column-widths-v2';
+export const PRODUCT_MASTER_SKU_COLUMN_WIDTHS_KEY = 'scm.product-master.sku-column-widths-v3';
 
 export function defaultProductMasterSkuColumnWidth(columnId: string): number {
   switch (columnId) {
@@ -55,9 +58,10 @@ export function defaultProductMasterSkuColumnWidth(columnId: string): number {
       return 128;
     case 'updatedAt':
       return 156;
-    case 'replenishLight':
     case 'actions':
       return 72;
+    case 'replenishLight':
+      return 104;
     case 'leadTimeDays':
     case 'volumeM3':
     case 'grossWeightKg':

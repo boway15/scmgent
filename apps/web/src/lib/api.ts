@@ -50,7 +50,7 @@ export type InventorySalesAnalyticsRowItem = {
   salesCountry: string | null;
   qtyAvailable: number;
   qtyInTransit: number;
-  /** 国内未发（已下单供应商未发出）；不计入有效供给 */
+  /** 国内未发（跟单：待入库/部分入库/生产中）；不计入分仓有效供给 */
   qtyDomesticUnshipped: number;
   effectiveQty: number;
   shareMethod: string;
@@ -218,71 +218,6 @@ export type PurchaseDraftStatus =
 
 export type ProcurementListType = 'bulk_stock_request' | 'purchase_follow_up';
 
-export type CostingProjectStatus =
-  | 'draft'
-  | 'extracting'
-  | 'bom_draft'
-  | 'bom_ready'
-  | 'costed'
-  | 'extract_failed';
-
-export type CostingBomConfidence = 'high' | 'medium' | 'low';
-
-export type CostingProject = {
-  id: string;
-  projectNo: string;
-  name: string;
-  category: string | null;
-  skuId: string | null;
-  status: CostingProjectStatus;
-  extractError: string | null;
-  confirmedBomAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type CostingBomLine = {
-  id: string;
-  projectId: string;
-  lineNo: number;
-  category: string;
-  materialName: string;
-  spec: string | null;
-  unit: string;
-  qtyNet: string;
-  lossRate: string;
-  qtyGross: string;
-  sourceRef: string | null;
-  confidence: CostingBomConfidence;
-  notes: string | null;
-  isManual: boolean;
-};
-
-export type CostingExtractRun = {
-  id: string;
-  projectId: string;
-  status: 'pending' | 'running' | 'succeeded' | 'failed';
-  pageFrom: number | null;
-  pageTo: number | null;
-  errorMessage: string | null;
-  startedAt: string | null;
-  finishedAt: string | null;
-  createdAt: string;
-};
-
-export type CostingProjectDetail = CostingProject & {
-  attachments: Array<{
-    id: string;
-    kind: 'source' | 'page_image' | 'page_text';
-    pageNo: number | null;
-    fileName: string;
-    contentType: string;
-  }>;
-  lines: CostingBomLine[];
-  pageCount: number;
-  hasSource: boolean;
-};
-
 export type ProcurementListConfig = {
   listType: ProcurementListType;
   label: string;
@@ -314,271 +249,6 @@ export type ProcurementListRow = {
   bitableRecordId?: string | null;
   rowData: Record<string, string>;
   createdAt: string;
-};
-
-export type CostingProvenanceTag =
-  | '设计明示'
-  | '规则开料'
-  | '模板补全'
-  | '库价'
-  | '本单补价'
-  | '人工修改';
-
-export type CostingExtractSnapshot = {
-  materialName: string;
-  spec: string | null;
-  qtyNet: number;
-  origin: string;
-  sourceRef: string | null;
-};
-
-export type CostingReviewIssue = {
-  lineId?: string;
-  materialName: string;
-  code:
-    | 'missing_price'
-    | 'missing_qty'
-    | 'missing_thickness'
-    | 'unmatched'
-    | 'template_pending'
-    | 'low_confidence'
-    | 'inferred_cut'
-    | 'front_rail_qty_conflict';
-  severity: 'block' | 'warn';
-  message: string;
-};
-
-export type CostingPriceBookItem = {
-  id: string;
-  category: string;
-  materialName: string;
-  spec: string;
-  standard: string;
-  unit: string;
-  unitPrice: string;
-  notes: string | null;
-  regionId: string | null;
-  factoryId: string | null;
-  effectiveFrom: string | null;
-  effectiveTo: string | null;
-  isActive: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type CostingProjectListItem = {
-  id: string;
-  projectNo: string;
-  name: string;
-  category: string | null;
-  regionName: string | null;
-  factoryName: string | null;
-  status: string;
-  updatedAt: string;
-};
-
-export type CostingMatchScope = 'factory' | 'region' | 'global';
-
-export type CostingBomLineInput = {
-  category: string;
-  materialName: string;
-  spec?: string | null;
-  unit: string;
-  qtyNet: number;
-  lossRate?: number;
-  sourceRef?: string | null;
-  confidence?: 'high' | 'medium' | 'low';
-  notes?: string | null;
-  unitPriceOverride?: number | null;
-  processOverrides?: Record<string, number | null>;
-  substrate?: string | null;
-  isManual?: boolean;
-};
-
-export type CostingBomLine = {
-  id: string;
-  lineNo: number;
-  category: string;
-  materialName: string;
-  spec: string | null;
-  unit: string;
-  qtyNet: string;
-  lossRate: string;
-  qtyGross: string;
-  sourceRef: string | null;
-  confidence: 'high' | 'medium' | 'low';
-  notes: string | null;
-  isManual: boolean;
-  origin: string;
-  substrate?: string | null;
-  priceBookId: string | null;
-  unitPriceOverride: string | null;
-  processOverrides?: Record<string, number | null>;
-  matchStatus: 'exact' | 'name_only' | 'unmatched';
-  matchScope?: CostingMatchScope | null;
-  effectiveUnitPrice: number | null;
-  lineAmount: number;
-  provenanceTags?: CostingProvenanceTag[];
-  extractSnapshot?: CostingExtractSnapshot | null;
-  extractDiff?: string | null;
-};
-
-export type CostingFeeItem = {
-  name: string;
-  rate: number;
-  amount: number;
-  scope: CostingMatchScope;
-};
-
-export type CostingBoardSheetRow = {
-  lineId?: string;
-  materialName: string;
-  substrate: string;
-  thicknessMm: number | null;
-  lengthMm: number;
-  widthMm: number;
-  usableWidthMm: number;
-  usableLengthMm: number;
-  qty: number;
-  sheetPrice: number;
-  piecesPerSheet: number;
-  boardCost: number;
-  cutMeters: number;
-  cutRate: number;
-  cutAmount: number;
-  bandMeters: number;
-  bandRate: number;
-  bandAmount: number;
-  drillCount: number;
-  drillRate: number;
-  drillAmount: number;
-  grooveMeters: number;
-  grooveRate: number;
-  grooveAmount: number;
-  paintAreaM2: number;
-  paintRate: number;
-  paintAmount: number;
-  subtotal: number;
-  pricingMode: 'sheet' | 'area';
-};
-
-export type CostingSummary = {
-  materialAmount: number;
-  processAmount: number;
-  feeAmount: number;
-  totalAmount: number;
-  byCategory: Array<{ category: string; amount: number; share: number }>;
-  feeItems: CostingFeeItem[];
-  missingPriceCount: number;
-  missingQtyCount: number;
-  lines: Array<{ qtyGross: number; effectiveUnitPrice: number | null; lineAmount: number }>;
-  boardSheet?: CostingBoardSheetRow[];
-};
-
-export type CostingHardwareFact = { name: string; spec: string; qty: number };
-
-export type CostingComputeBlocker = {
-  lineId?: string;
-  materialName: string;
-  reason: 'missing_price' | 'missing_qty' | 'missing_thickness';
-};
-
-export type CostingProjectDetail = {
-  id: string;
-  projectNo: string;
-  name: string;
-  category: string | null;
-  constructionType: string | null;
-  drawerCount: number | null;
-  defaultSubstrate: string | null;
-  carcassThicknessMm: number | null;
-  drawerBottomThicknessMm: number | null;
-  sideThicknessMm: number | null;
-  backThicknessMm: number | null;
-  bottomThicknessMm: number | null;
-  structureSummary: string | null;
-  designPrinciples: string | null;
-  hardwareFacts: CostingHardwareFact[];
-  otherHardwarePct: number | null;
-  regionId: string | null;
-  factoryId: string | null;
-  status: string;
-  extractError: string | null;
-  lines: CostingBomLine[];
-  summary: CostingSummary;
-  costComputedAt: string | null;
-  costStale: boolean;
-  applyFactsStale?: boolean;
-  computeBlockers: CostingComputeBlocker[];
-  reviewIssues: CostingReviewIssue[];
-  priceAsOf: string;
-  hasSourceAttachment: boolean;
-  pageCount: number;
-  structureBrief: {
-    title: string;
-    summary: string;
-    items: string[];
-    slots: string[];
-  };
-  latestExtractRun: Pick<
-    CostingExtractRun,
-    'id' | 'status' | 'errorMessage' | 'rawResponse'
-  > | null;
-};
-
-export type CostingExtractRun = {
-  id: string;
-  status: 'pending' | 'running' | 'succeeded' | 'failed';
-  pageFrom: number | null;
-  pageTo: number | null;
-  errorMessage: string | null;
-  rawResponse: unknown;
-  batchCurrent: number;
-  batchTotal: number;
-  startedAt: string | null;
-  finishedAt: string | null;
-};
-
-export type CostingRegion = {
-  id: string;
-  code: string;
-  name: string;
-  sortOrder: number;
-  isActive: boolean;
-};
-
-export type CostingFactory = {
-  id: string;
-  code: string;
-  name: string;
-  regionId: string | null;
-  sortOrder: number;
-  isActive: boolean;
-  packProfile?: {
-    cornerAllowanceMm?: number;
-    foamThicknessMm?: number;
-    foamYuanPerM3?: number;
-    cartonYuanPerM2?: number;
-    cornerYuanEach?: number;
-  } | null;
-};
-
-export type CostingPackProfileInput = {
-  cornerAllowanceMm?: number;
-  foamThicknessMm?: number;
-  foamYuanPerM3?: number;
-  cartonYuanPerM2?: number;
-  cornerYuanEach?: number;
-};
-
-export type CostingFeeRate = {
-  id: string;
-  name: string;
-  rate: string;
-  regionId: string;
-  factoryId: string;
-  isActive: boolean;
-  sortOrder: number;
 };
 
 export type ReplenishLight = 'red' | 'yellow' | 'green';
@@ -834,6 +504,14 @@ export type SkuPlanningView = {
     days?: number;
   }>;
   isAccessory?: boolean;
+  demandEvidence?: {
+    recentAvgDaily7: number | null;
+    recentAvgDaily14: number | null;
+    recentAvgDaily30: number | null;
+    recentDailySeries: Array<{ date: string; qty: number }>;
+    planningDemandSeries: Array<{ date: string; qty: number }>;
+    recentWmape?: number | null;
+  };
 };
 
 export type DemandPlanChampionForecastVersion = {
@@ -1097,7 +775,6 @@ export type PlanningDashboard = {
   pendingShipOut: number;
   pendingTransfer: number;
   calculatedAt: string;
-  openDataIssueCount?: number;
   openUnallocatedLotCount?: number;
 };
 
@@ -1114,32 +791,6 @@ export type InventoryRiskCounts = {
   mild_overstock: number;
   overstock: number;
   confirmed_slow: number;
-};
-
-export type InventoryDataIssueRow = {
-  id: string;
-  fingerprint: string;
-  skuId: string;
-  skuCode: string;
-  skuName: string;
-  warehouseCode: string;
-  issueType:
-    | 'missing_available_at'
-    | 'unallocated_warehouse'
-    | 'share_sum_mismatch'
-    | 'unmapped_warehouse'
-    | 'unmapped_station'
-    | 'position_source_mismatch'
-    | 'position_share_gap';
-  impactModule: string;
-  example: string;
-  qty: number;
-  status: 'open' | 'in_progress' | 'resolved' | 'dismissed';
-  ownerId: string | null;
-  resolutionNote: string | null;
-  lastSeenAt: string;
-  createdAt: string;
-  updatedAt: string;
 };
 
 export type SupplyLotRow = {
@@ -1160,6 +811,8 @@ export type SupplyLotRow = {
   status: string;
   etaEstimated: boolean;
   dateUnknown: boolean;
+  zoneCode: string | null;
+  sourceDocNo: string | null;
   updatedAt: string;
 };
 
@@ -1186,6 +839,7 @@ export type SupplyLotSummaryRow = {
 
 export type SupplyLotSummaryFilters = {
   q?: string;
+  projectGroups?: string[];
   warehouse?: string;
   hasOverseas?: boolean;
   hasInTransit?: boolean;
@@ -1193,6 +847,7 @@ export type SupplyLotSummaryFilters = {
   hasUndatedTransit?: boolean;
   multiTransitBatch?: boolean;
   productScope?: ProductScope;
+  groupBy?: 'sku' | 'sku_warehouse';
 };
 
 export type SupplyLotBatchFilters = {
@@ -1200,6 +855,7 @@ export type SupplyLotBatchFilters = {
   warehouse?: string;
   skuId?: string;
   q?: string;
+  projectGroups?: string[];
   dateUnknown?: boolean;
   productScope?: ProductScope;
 };
@@ -1698,30 +1354,42 @@ export type RuleSimulationRow = {
   after: { suggestedQty: number; suggestedDate: string; healthStatus: string } | null;
 };
 
+export type RuleSimulationHealthRow = {
+  skuCode: string;
+  warehouseCode: string;
+  before: string | null;
+  after: string | null;
+};
+
+export type RuleResolvedView = {
+  values: Record<string, number | boolean | string>;
+  sources: Record<string, 'default' | { scopeType: string; scopeValue: string; paramSetId: string }>;
+  paramSetIds: string[];
+  projectGroup: string | null;
+  warehouse: string | null;
+  skuCode: string | null;
+};
+
+/** 网络层失败：面向业务用户，不暴露 Docker / IPv6 / 框架细节 */
+function toNetworkError(_err: unknown): Error {
+  return new Error('网络连接失败，请稍后重试');
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = apiUrl(path);
   let res: Response;
   try {
     res = await apiFetch(url, init);
   } catch (err) {
-    const hint =
-      typeof window !== 'undefined' && window.location.hostname === 'localhost'
-        ? '（Windows Docker 请改用 http://127.0.0.1:8081 访问，localhost 可能走 IPv6 导致请求失败）'
-        : '';
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`${msg}${hint}`);
+    throw toNetworkError(err);
   }
   if (!res.ok) {
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.includes('text/html')) {
       if (res.status === 524 || res.status === 504 || res.status === 502) {
-        throw new Error(
-          `HTTP ${res.status}: 网关超时（收到 HTML 错误页，${url}）。多为后台处理过久；请稍后重试或改用异步任务接口。`,
-        );
+        throw new Error(`HTTP ${res.status}: 网关超时，请稍后重试`);
       }
-      throw new Error(
-        `HTTP ${res.status}: 收到 HTML 而非 JSON（${url}）。Hono 可能未挂载，请运行 miaoda-sync 并重新构建。`,
-      );
+      throw new Error(`HTTP ${res.status}: 服务暂时不可用，请稍后重试`);
     }
     const text = await res.text();
     let message = res.statusText;
@@ -1732,7 +1400,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       if (text) message = text.slice(0, 200);
     }
     if (res.status === 403 && /csrf/i.test(message)) {
-      throw new Error(`HTTP 403: ${message}（需 x-suda-csrf-token 请求头）`);
+      throw new Error('登录状态已失效，请刷新页面后重试');
     }
     throw new Error(message ? `HTTP ${res.status}: ${message}` : `HTTP ${res.status}`);
   }
@@ -1789,6 +1457,56 @@ export type QcReinspectionListItem = {
   syncedAt: string;
 };
 
+export type EffectiveForecastRow = {
+  skuId: string;
+  skuCode: string;
+  skuName: string | null;
+  salesRegion: string | null;
+  platform: string | null;
+  versionId: string | null;
+  versionNo: string | null;
+  publishedAt: string | null;
+  currentDaily: number | null;
+  tailDaily: number | null;
+  values: Array<number | null>;
+};
+
+export type EffectiveForecastList = {
+  businessDate: string;
+  months: string[];
+  grain: 'network' | 'leaf';
+  items: EffectiveForecastRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+export type EffectiveForecastOptions = {
+  regions: string[];
+  platforms: Array<{ code: string; name: string }>;
+};
+
+function effectiveForecastQuery(params?: {
+  grain?: 'network' | 'leaf';
+  q?: string;
+  versionNo?: string;
+  region?: string;
+  platform?: string;
+  projectGroups?: string[];
+  productScope?: ProductScope;
+}): URLSearchParams {
+  const qs = new URLSearchParams();
+  if (params?.grain) qs.set('grain', params.grain);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.versionNo) qs.set('versionNo', params.versionNo);
+  if (params?.region) qs.set('region', params.region);
+  if (params?.platform) qs.set('platform', params.platform);
+  for (const group of params?.projectGroups ?? []) qs.append('projectGroups', group);
+  appendProductScopeQuery(qs, params?.productScope);
+  if (params?.productScope === 'goods') qs.set('productScope', 'goods');
+  return qs;
+}
+
 export const api = {
   getAuthConfig: () =>
     request<{
@@ -1842,8 +1560,100 @@ export const api = {
     const qs = new URLSearchParams();
     if (q?.trim()) qs.set('q', q.trim());
     const query = qs.toString();
-    return request<{ items: string[] }>(`/api/users/project-groups${query ? `?${query}` : ''}`);
+    return request<{
+      items: string[];
+      options?: Array<{ code: string; name: string }>;
+    }>(`/api/users/project-groups${query ? `?${query}` : ''}`);
   },
+  getMyProjectGroups: (q?: string) => {
+    const qs = new URLSearchParams();
+    if (q?.trim()) qs.set('q', q.trim());
+    const query = qs.toString();
+    return request<{ items: Array<{ code: string; name: string }> }>(
+      `/api/me/project-groups${query ? `?${query}` : ''}`,
+    );
+  },
+  getLogicalProjectGroups: (params?: {
+    status?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const query = qs.toString();
+    return request<{
+      items: Array<{
+        id: string;
+        code: string;
+        name: string;
+        status: string;
+        mergedIntoId: string | null;
+        sourceKeyCount: number;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(`/api/project-groups${query ? `?${query}` : ''}`);
+  },
+  createLogicalProjectGroup: (data: { name: string }) =>
+    request<{ item: { id: string; code: string; name: string; status: string } }>(
+      '/api/project-groups',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+  updateLogicalProjectGroup: (id: string, data: { name?: string }) =>
+    request<{ item: { id: string; code: string; name: string; status: string } }>(
+      `/api/project-groups/${id}`,
+      { method: 'PATCH', body: JSON.stringify(data) },
+    ),
+  deleteLogicalProjectGroup: (id: string) =>
+    request<{ ok: boolean; releasedCategories: number }>(`/api/project-groups/${id}`, {
+      method: 'DELETE',
+    }),
+  getUnmappedProjectGroupSourceKeys: () =>
+    request<{ items: string[] }>('/api/project-groups/unmapped-source-keys'),
+  getProjectGroupCategoryOptions: (id: string, q?: string) => {
+    const qs = new URLSearchParams();
+    if (q?.trim()) qs.set('q', q.trim());
+    const query = qs.toString();
+    return request<{ items: string[] }>(
+      `/api/project-groups/${id}/category-options${query ? `?${query}` : ''}`,
+    );
+  },
+  getProjectGroupSourceMaps: (projectGroupId?: string) => {
+    const qs = new URLSearchParams();
+    if (projectGroupId) qs.set('projectGroupId', projectGroupId);
+    const query = qs.toString();
+    return request<{
+      items: Array<{
+        id: string;
+        sourceKey: string;
+        projectGroupId: string;
+        note: string | null;
+        groupCode: string;
+        groupName: string;
+        groupStatus: string;
+      }>;
+    }>(`/api/project-groups/source-maps${query ? `?${query}` : ''}`);
+  },
+  replaceProjectGroupSourceMaps: (id: string, sourceKeys: string[]) =>
+    request<{ ok: boolean; written: number; removed: number }>(
+      `/api/project-groups/${id}/source-maps`,
+      { method: 'PUT', body: JSON.stringify({ sourceKeys }) },
+    ),
+  syncProjectGroupIdentityMaps: () =>
+    request<{
+      createdGroups: number;
+      createdMaps: number;
+      removedLegacyMaps?: number;
+      unmappedCount?: number;
+      unmatchedCount?: number;
+    }>('/api/project-groups/sync-identity', { method: 'POST' }),
   getUserDataScopes: (id: string) =>
     request<{
       dimension: string;
@@ -1905,12 +1715,7 @@ export const api = {
     try {
       res = await apiFetch(url, { method: 'POST' });
     } catch (err) {
-      const hint =
-        typeof window !== 'undefined' && window.location.hostname === 'localhost'
-          ? '（Windows Docker 请改用 http://127.0.0.1:8081 访问，localhost 可能走 IPv6 导致请求失败）'
-          : '';
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`${msg}${hint}`);
+      throw toNetworkError(err);
     }
     const text = await res.text();
     let body: Record<string, unknown> & { skipped?: boolean; message?: string } = {};
@@ -2324,11 +2129,17 @@ export const api = {
   createSpu: (data: Partial<Spu>) => request<Spu>('/api/spus', { method: 'POST', body: JSON.stringify(data) }),
   updateSpu: (id: string, data: Partial<Spu>) =>
     request<Spu>(`/api/spus/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
-  getMerchantsMaster: (params?: { q?: string; page?: number; pageSize?: number }) => {
+  getMerchantsMaster: (params?: {
+    q?: string;
+    page?: number;
+    pageSize?: number;
+    onProduct?: boolean;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params?.onProduct) qs.set('onProduct', '1');
     const query = qs.toString();
     return request<{ items: Merchant[]; total: number; page: number; pageSize: number }>(
       `/api/merchants/master${query ? `?${query}` : ''}`,
@@ -2338,6 +2149,11 @@ export const api = {
     request<Merchant>('/api/merchants', { method: 'POST', body: JSON.stringify(data) }),
   updateMerchant: (id: string, data: Partial<Merchant>) =>
     request<Merchant>(`/api/merchants/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  updateFactoryLeadDays: (id: string, productionLeadDays: number) =>
+    request<Merchant>(`/api/merchants/${id}/factory-lead`, {
+      method: 'PUT',
+      body: JSON.stringify({ productionLeadDays }),
+    }),
   getSkuOverview: (params?: {
     q?: string;
     category?: string;
@@ -2347,6 +2163,8 @@ export const api = {
     merchantCode?: string;
     ownerName?: string;
     developerName?: string;
+    /** '1' = 疑似停售；'0' = 非疑似停售 */
+    planningExcluded?: string;
     page?: number;
     pageSize?: number;
   }) => {
@@ -2359,11 +2177,42 @@ export const api = {
     if (params?.merchantCode) qs.set('merchantCode', params.merchantCode);
     if (params?.ownerName) qs.set('ownerName', params.ownerName);
     if (params?.developerName) qs.set('developerName', params.developerName);
+    if (params?.planningExcluded) qs.set('planningExcluded', params.planningExcluded);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     const query = qs.toString();
     return request<{ items: SkuOverview[]; total: number; page: number; pageSize: number }>(
       `/api/products/sku-overview${query ? `?${query}` : ''}`,
+    );
+  },
+  exportSkuOverviewCsv: async (params?: {
+    q?: string;
+    category?: string;
+    projectGroup?: string;
+    lifecycle?: string;
+    salesCountry?: string;
+    merchantCode?: string;
+    ownerName?: string;
+    developerName?: string;
+    planningExcluded?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.category) qs.set('category', params.category);
+    if (params?.projectGroup) qs.set('projectGroup', params.projectGroup);
+    if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
+    if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
+    if (params?.merchantCode) qs.set('merchantCode', params.merchantCode);
+    if (params?.ownerName) qs.set('ownerName', params.ownerName);
+    if (params?.developerName) qs.set('developerName', params.developerName);
+    if (params?.planningExcluded) qs.set('planningExcluded', params.planningExcluded);
+    const query = qs.toString();
+    const res = await apiFetch(
+      apiUrl(`/api/products/sku-overview/export${query ? `?${query}` : ''}`),
+    );
+    return handleExportResponse(
+      res,
+      `product-master-sku-${new Date().toISOString().slice(0, 10)}.csv`,
     );
   },
   getDashboard: () =>
@@ -2423,7 +2272,7 @@ export const api = {
     channel?: string;
     warehouse?: string;
     station?: string;
-    category?: string;
+    projectGroups?: string[];
     page?: number;
     pageSize?: number;
     productScope?: ProductScope;
@@ -2435,7 +2284,7 @@ export const api = {
     if (params?.channel) qs.set('channel', params.channel);
     if (params?.warehouse) qs.set('warehouse', params.warehouse);
     if (params?.station) qs.set('station', params.station);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     appendProductScopeQuery(qs, params?.productScope);
@@ -2468,7 +2317,7 @@ export const api = {
     channel?: string;
     warehouse?: string;
     station?: string;
-    category?: string;
+    projectGroups?: string[];
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -2478,7 +2327,7 @@ export const api = {
     if (params?.channel) qs.set('channel', params.channel);
     if (params?.warehouse) qs.set('warehouse', params.warehouse);
     if (params?.station) qs.set('station', params.station);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     const res = await apiFetch(apiUrl(`/api/sales/history/export${query ? `?${query}` : ''}`));
@@ -2496,7 +2345,7 @@ export const api = {
     from?: string;
     to?: string;
     channel?: string;
-    category?: string;
+    projectGroups?: string[];
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -2504,7 +2353,7 @@ export const api = {
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     if (params?.channel) qs.set('channel', params.channel);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     const res = await apiFetch(apiUrl(`/api/sales/history/monthly/export${query ? `?${query}` : ''}`));
@@ -2647,7 +2496,7 @@ export const api = {
     request(`/api/sku-suppliers/${supplierId}/default`, { method: 'PUT' }),
   getInventoryOverview: (params?: {
     q?: string;
-    category?: string;
+    projectGroups?: string[];
     lifecycle?: string;
     salesCountry?: string;
     merchantCode?: string;
@@ -2663,7 +2512,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
     if (params?.merchantCode) qs.set('merchantCode', params.merchantCode);
@@ -2705,15 +2554,119 @@ export const api = {
     request<{
       items: Array<{ snapshotDate: string; syncedAt: string; rowCount: number }>;
     }>('/api/inventory/overview/dates'),
-  getInventoryOverviewDetail: (skuId: string, snapshotDate?: string) => {
-    const qs = snapshotDate ? `?snapshotDate=${encodeURIComponent(snapshotDate)}` : '';
-    return request<InventoryOverview>(`/api/inventory/overview/${skuId}${qs}`);
+  getInventoryOverviewDetail: (
+    skuId: string,
+    opts?: { snapshotDate?: string; projectGroups?: string[] },
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.snapshotDate) qs.set('snapshotDate', opts.snapshotDate);
+    appendRepeatedQuery(qs, 'projectGroups', opts?.projectGroups);
+    const query = qs.toString();
+    return request<InventoryOverview>(
+      `/api/inventory/overview/${skuId}${query ? `?${query}` : ''}`,
+    );
   },
   getInventoryQueryDates: () =>
-    request<{ items: string[] }>('/api/inventory/query/dates'),
+    request<{
+      items: Array<{ snapshotDate: string; syncedAt: string; rowCount: number }>;
+    }>('/api/inventory/query/dates'),
+  getCurrentStockDates: () =>
+    request<{
+      items: Array<{ snapshotDate: string; status: string; rowCount: number }>;
+    }>('/api/inventory/current-stock/dates'),
+  getCurrentStock: (params?: {
+    date?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const query = qs.toString();
+    return request<{
+      snapshotDate: string | null;
+      status: string | null;
+      items: Array<{
+        skuCode: string;
+        /** 海外库存 = 海外仓 + 平台仓 */
+        qtyOverseasStock: number;
+        qtyOverseas: number;
+        qtyPlatform: number;
+        qtyInTransit: number;
+        qtyDomesticUnshipped: number;
+        qtyFactory: number;
+        qtyCurrent: number;
+        unassignedTransit: number;
+        unknownExcluded: number;
+      }>;
+      summary: {
+        qtyOverseasStock: number;
+        qtyOverseas: number;
+        qtyPlatform: number;
+        qtyInTransit: number;
+        qtyDomesticUnshipped: number;
+        qtyFactory: number;
+        qtyCurrent: number;
+        rowCount: number;
+      };
+      page: number;
+      pageSize: number;
+      total?: number;
+    }>(`/api/inventory/current-stock${query ? `?${query}` : ''}`);
+  },
+  getTransferDetailDates: () =>
+    request<{
+      items: Array<{ snapshotDate: string; status: string; rowCount: number }>;
+    }>('/api/inventory/transfer-detail/dates'),
+  getTransferDetail: (params?: {
+    date?: string;
+    q?: string;
+    projectGroups?: string[];
+    page?: number;
+    pageSize?: number;
+    shelf?: 'open' | 'shelved' | 'all';
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params?.shelf) qs.set('shelf', params.shelf);
+    const query = qs.toString();
+    return request<{
+      snapshotDate: string | null;
+      columns: string[];
+      items: Array<{
+        skuCode: string;
+        skuId: string | null;
+        payload: Record<string, string>;
+        transportStatus: string;
+        shelved: boolean;
+      }>;
+      total: number;
+      page: number;
+      pageSize: number;
+      summary: { openQtyRows: number; shelvedQtyRows: number };
+    }>(`/api/inventory/transfer-detail${query ? `?${query}` : ''}`);
+  },
+  getCurrentStockCompare: (params?: { date?: string; q?: string; page?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.page) qs.set('page', String(params.page));
+    const query = qs.toString();
+    return request<{
+      items: Array<Record<string, unknown>>;
+      total: number;
+    }>(`/api/inventory/current-stock/compare${query ? `?${query}` : ''}`);
+  },
   getInventoryQuery: (params?: {
     q?: string;
-    category?: string;
+    projectGroups?: string[];
     salesCountry?: string;
     lifecycle?: string;
     page?: number;
@@ -2723,7 +2676,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
     if (params?.page) qs.set('page', String(params.page));
@@ -2751,6 +2704,7 @@ export const api = {
   },
   exportInventoryQueryCsv: async (params?: {
     q?: string;
+    projectGroups?: string[];
     category?: string;
     salesCountry?: string;
     lifecycle?: string;
@@ -2760,6 +2714,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.category) qs.set('category', params.category);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
@@ -2778,6 +2733,7 @@ export const api = {
     }>('/api/inventory/procurement-ops/dates'),
   getProcurementOps: (params?: {
     q?: string;
+    projectGroups?: string[];
     category?: string;
     salesCountry?: string;
     lifecycle?: string;
@@ -2788,6 +2744,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.category) qs.set('category', params.category);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
@@ -2816,6 +2773,7 @@ export const api = {
   },
   exportProcurementOpsCsv: async (params?: {
     q?: string;
+    projectGroups?: string[];
     category?: string;
     salesCountry?: string;
     lifecycle?: string;
@@ -2825,6 +2783,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.category) qs.set('category', params.category);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
@@ -2856,6 +2815,7 @@ export const api = {
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.warehouse) qs.set('warehouse', params.warehouse);
     if (params?.hasOverseas) qs.set('hasOverseas', 'true');
     if (params?.hasInTransit) qs.set('hasInTransit', 'true');
@@ -2863,6 +2823,7 @@ export const api = {
     if (params?.hasUndatedTransit) qs.set('hasUndatedTransit', 'true');
     if (params?.multiTransitBatch) qs.set('multiTransitBatch', 'true');
     appendProductScopeQuery(qs, params?.productScope);
+    if (params?.groupBy) qs.set('groupBy', params.groupBy);
     const query = qs.toString();
     return request<PaginatedResult<SupplyLotSummaryRow>>(
       `/api/inventory/pools/summary${query ? `?${query}` : ''}`,
@@ -2871,6 +2832,7 @@ export const api = {
   exportSupplyLotSummariesCsv: async (params?: SupplyLotSummaryFilters) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.warehouse) qs.set('warehouse', params.warehouse);
     if (params?.hasOverseas) qs.set('hasOverseas', 'true');
     if (params?.hasInTransit) qs.set('hasInTransit', 'true');
@@ -2878,6 +2840,7 @@ export const api = {
     if (params?.hasUndatedTransit) qs.set('hasUndatedTransit', 'true');
     if (params?.multiTransitBatch) qs.set('multiTransitBatch', 'true');
     appendProductScopeQuery(qs, params?.productScope);
+    if (params?.groupBy) qs.set('groupBy', params.groupBy);
     const query = qs.toString();
     const res = await apiFetch(
       apiUrl(`/api/inventory/pools/summary/export${query ? `?${query}` : ''}`),
@@ -2894,6 +2857,7 @@ export const api = {
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.dateUnknown) qs.set('dateUnknown', 'true');
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
@@ -2906,6 +2870,7 @@ export const api = {
     if (params?.pool) qs.set('pool', params.pool);
     if (params?.warehouse) qs.set('warehouse', params.warehouse);
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.dateUnknown) qs.set('dateUnknown', 'true');
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
@@ -2913,9 +2878,10 @@ export const api = {
     return handleExportResponse(res, 'inventory-pools.csv');
   },
   syncSupplyLots: () =>
-    request<{ lotCount: number; eligibleCount: number }>('/api/inventory/pools/sync', {
-      method: 'POST',
-    }),
+    request<{ lotCount: number; eligibleCount: number; snapshotDate?: string | null }>(
+      '/api/inventory/pools/sync',
+      { method: 'POST' },
+    ),
   getPlanningDashboard: (params?: { productScope?: ProductScope }) => {
     const qs = new URLSearchParams();
     appendProductScopeQuery(qs, params?.productScope);
@@ -2957,80 +2923,19 @@ export const api = {
       };
       salesHistoryMaxDate: string | null;
     }>('/api/planning/demand-source'),
-  getInventoryDataIssues: (params?: {
-    status?: string;
-    type?: string;
-    page?: number;
-    pageSize?: number;
-    q?: string;
-    productScope?: ProductScope;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.status) qs.set('status', params.status);
-    if (params?.type) qs.set('type', params.type);
-    if (params?.page) qs.set('page', String(params.page));
-    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
-    if (params?.q) qs.set('q', params.q);
-    appendProductScopeQuery(qs, params?.productScope);
-    const query = qs.toString();
-    return request<
-      PaginatedResult<InventoryDataIssueRow> & {
-        count: number;
-        openByType: Record<string, number>;
-        accessoryOpenCount?: number;
-      }
-    >(`/api/inventory/data-issues${query ? `?${query}` : ''}`);
-  },
-  updateInventoryDataIssue: (
-    id: string,
-    data: {
-      status?: InventoryDataIssueRow['status'];
-      ownerId?: string | null;
-      resolutionNote?: string;
-    },
-  ) =>
-    request(`/api/inventory/data-issues/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  scanInventoryDataIssues: () =>
-    request<{
-      scannedLots: number;
-      scannedSkus: number;
-      detected: number;
-      inserted: number;
-      refreshed: number;
-      autoResolved: number;
-    }>('/api/tasks/inventory-data-issue-scan', { method: 'POST' }),
-  exportInventoryDataIssues: async (params?: {
-    status?: string;
-    type?: string;
-    q?: string;
-    productScope?: ProductScope;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.status) qs.set('status', params.status);
-    if (params?.type) qs.set('type', params.type);
-    if (params?.q) qs.set('q', params.q);
-    appendProductScopeQuery(qs, params?.productScope);
-    const query = qs.toString();
-    const res = await apiFetch(apiUrl(`/api/inventory/data-issues/export${query ? `?${query}` : ''}`));
-    return handleExportResponse(
-      res,
-      `inventory-data-issues-${new Date().toISOString().slice(0, 10)}.csv`,
-    );
-  },
   getUnallocatedSupply: (params?: {
     skuId?: string;
     pool?: string;
     page?: number;
     pageSize?: number;
     q?: string;
+    projectGroups?: string[];
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
     if (params?.skuId) qs.set('skuId', params.skuId);
     if (params?.pool) qs.set('pool', params.pool);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.q) qs.set('q', params.q);
@@ -3046,6 +2951,7 @@ export const api = {
   },
   exportInventoryOverviewCsv: async (params?: {
     q?: string;
+    projectGroups?: string[];
     category?: string;
     lifecycle?: string;
     salesCountry?: string;
@@ -3060,6 +2966,7 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.category) qs.set('category', params.category);
     if (params?.lifecycle) qs.set('lifecycle', params.lifecycle);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
@@ -3214,6 +3121,8 @@ export const api = {
       safetyStockDays?: number | null;
       safetyStockMethod: SafetyStockMethod;
       serviceLevel: number | null;
+      /** eoq：按天数自动算件数；manual：锁死件数 */
+      calcMethod?: 'manual' | 'eoq' | 'dify_ai';
     },
     warehouseCode?: string,
   ) => {
@@ -3245,6 +3154,7 @@ export const api = {
     suggestShip?: 'yes' | 'no';
     fulfillmentRegion?: string;
     platform?: string;
+    projectGroups?: string[];
   }) => {
     const qs = new URLSearchParams();
     if (params?.page) qs.set('page', String(params.page));
@@ -3259,6 +3169,7 @@ export const api = {
     if (params?.suggestShip) qs.set('suggestShip', params.suggestShip);
     if (params?.fulfillmentRegion?.trim()) qs.set('fulfillmentRegion', params.fulfillmentRegion.trim());
     if (params?.platform?.trim()) qs.set('platform', params.platform.trim());
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     return request<{
@@ -3276,9 +3187,9 @@ export const api = {
         horizonDays?: number | null;
         projectedQty?: number | null;
         projectedStockoutDate?: string | null;
-        localQty: number;
-        overseasQty: number;
-        inTransitQty: number;
+        localQty: number | null;
+        overseasQty: number | null;
+        inTransitQty: number | null;
         futureNeedQty: number | null;
         networkLocalQty: number | null;
         networkOverseasQty: number | null;
@@ -3287,6 +3198,7 @@ export const api = {
         networkStockoutDate: string | null;
         action?: string | null;
         priceReason?: string | null;
+        onHandAlreadyOut?: boolean;
         level?: string | null;
         ownerLabel?: string | null;
         hasShippableLots?: boolean;
@@ -3298,6 +3210,7 @@ export const api = {
         coverageDays?: number | null;
         bandDays?: number | null;
         networkAvgDaily?: number | null;
+        coverageBasis?: 'demand_plan' | 'forecast' | 'turnover' | null;
         turnoverSales7d?: number | null;
         turnoverSales14d?: number | null;
         turnoverSales30d?: number | null;
@@ -3322,6 +3235,12 @@ export const api = {
         orderWindowCovered?: boolean;
         shipWindowCovered?: boolean;
         isResolved: boolean;
+        forecastAvgDaily?: number | null;
+        planningAvgDaily?: number | null;
+        planningDemandSource?: 'demand_plan' | 'forecast' | null;
+        suggestedQty?: number | null;
+        suggestedDate?: string | null;
+        suggestedTransfer?: null;
       }>;
       total: number;
       page: number;
@@ -3335,7 +3254,38 @@ export const api = {
     const query = qs.toString();
     return request<InventoryRiskCounts>(`/api/alerts/summary${query ? `?${query}` : ''}`);
   },
+  getAlertFulfillmentRegions: () =>
+    request<{ items: string[] }>('/api/alerts/fulfillment-regions'),
   resolveAlert: (id: string) => request(`/api/alerts/${id}/resolve`, { method: 'PATCH' }),
+  getAlertPlanningMetrics: (skuIds: string[]) => {
+    const unique = [...new Set(skuIds.filter(Boolean))].slice(0, 40);
+    if (!unique.length) {
+      return Promise.resolve({
+        items: [] as Array<{
+          skuId: string;
+          forecastAvgDaily: number | null;
+          planningAvgDaily: number | null;
+          planningDemandSource: 'demand_plan' | 'forecast' | null;
+          suggestedQty: number | null;
+          suggestedDate: string | null;
+          suggestedTransfer: null;
+        }>,
+      });
+    }
+    const qs = new URLSearchParams();
+    qs.set('skuIds', unique.join(','));
+    return request<{
+      items: Array<{
+        skuId: string;
+        forecastAvgDaily: number | null;
+        planningAvgDaily: number | null;
+        planningDemandSource: 'demand_plan' | 'forecast' | null;
+        suggestedQty: number | null;
+        suggestedDate: string | null;
+        suggestedTransfer: null;
+      }>;
+    }>(`/api/alerts/planning-metrics?${qs.toString()}`);
+  },
   getReorderSuggestions: (params?: {
     q?: string;
     sku?: string;
@@ -3383,6 +3333,136 @@ export const api = {
         planId?: string | null;
       }>
     >(`/api/reorder/suggestions${query ? `?${query}` : ''}`);
+  },
+  getTransferSuggestions: (params?: { page?: number; pageSize?: number; q?: string; productScope?: ProductScope }) => {
+    const qs = new URLSearchParams();
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    appendProductScopeQuery(qs, params?.productScope);
+    const query = qs.toString();
+    return request<{
+      items: Array<{
+        id: string;
+        skuId: string;
+        skuCode: string;
+        skuName: string;
+        qty: number;
+        sourceWarehouse: string | null;
+        destWarehouse: string | null;
+        shipMethod: string;
+        fulfillmentRegion: string | null;
+        platform: string | null;
+        remark: string | null;
+        status: string;
+        generatedAt: string;
+      }>;
+      total: number;
+      page: number;
+      pageSize: number;
+    }>(`/api/transfer/suggestions${query ? `?${query}` : ''}`);
+  },
+  createTransferSuggestionFromAlert: (body: {
+    skuId: string;
+    qty: number;
+    fulfillmentRegion?: string | null;
+    platform?: string | null;
+    warehouseCode?: string | null;
+  }) =>
+    request<{ id: string; created: boolean; qty: number }>('/api/transfer/suggestions/from-alert', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateTransferSuggestion: (
+    id: string,
+    body: {
+      qty?: number;
+      sourceWarehouse?: string | null;
+      destWarehouse?: string | null;
+      shipMethod?: string | null;
+      remark?: string | null;
+    },
+  ) =>
+    request(`/api/transfer/suggestions/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  exportTransferSuggestionsXunjie: async (params?: { q?: string; productScope?: ProductScope }) => {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    appendProductScopeQuery(qs, params?.productScope);
+    const query = qs.toString();
+    const res = await apiFetch(apiUrl(`/api/transfer/suggestions/export-xunjie${query ? `?${query}` : ''}`));
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        errors?: Array<{ skuCode: string; fields: string[] }>;
+      };
+      const detail =
+        Array.isArray(body.errors) && body.errors.length
+          ? body.errors
+              .slice(0, 8)
+              .map((e) => `${e.skuCode}: ${e.fields.join('、')}`)
+              .join('；')
+          : '';
+      throw new Error(
+        `${body.message ?? '导出失败'}${detail ? `（${detail}${body.errors && body.errors.length > 8 ? '…' : ''}）` : ''}`,
+      );
+    }
+    return handleExportResponse(res, 'xunjie-transfer.xlsx');
+  },
+  createReorderSuggestionFromAlert: (body: { skuId: string }) =>
+    request<{ id: string; created: boolean; suggestedQty: number }>(
+      '/api/reorder/suggestions/from-alert',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  updateReorderSuggestion: (
+    id: string,
+    body: {
+      suggestedQty?: number;
+      warehouseCode?: string | null;
+      xunjie?: Record<string, unknown>;
+    },
+  ) =>
+    request<{
+      id: string;
+      suggestedQty: number;
+      warehouseCode?: string | null;
+      metrics?: Record<string, unknown> | null;
+      status: string;
+    }>(`/api/reorder/suggestions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  exportReorderSuggestionsXunjie: async (params?: {
+    ids?: string[];
+    q?: string;
+    sku?: string;
+    productScope?: ProductScope;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.ids?.length) qs.set('ids', params.ids.join(','));
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.sku?.trim()) qs.set('sku', params.sku.trim());
+    appendProductScopeQuery(qs, params?.productScope);
+    const query = qs.toString();
+    const res = await apiFetch(
+      apiUrl(`/api/reorder/suggestions/export-xunjie${query ? `?${query}` : ''}`),
+    );
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        errors?: Array<{ skuCode: string; fields: string[] }>;
+      };
+      const detail =
+        Array.isArray(body.errors) && body.errors.length
+          ? body.errors
+              .slice(0, 8)
+              .map((e) => `${e.skuCode}: ${e.fields.join('、')}`)
+              .join('；')
+          : '';
+      throw new Error(
+        `${body.message ?? '导出失败'}${detail ? `（${detail}${body.errors && body.errors.length > 8 ? '…' : ''}）` : ''}`,
+      );
+    }
+    return handleExportResponse(res, 'xunjie-reorder.xlsx');
   },
   getPurchaseTracking: (params?: {
     status?: PurchaseDraftStatus;
@@ -3598,253 +3678,6 @@ export const api = {
       source: 'upload';
     };
   },
-  listCostingPriceBook: (params?: {
-    q?: string;
-    category?: string;
-    regionId?: string;
-    factoryId?: string;
-    activeOnly?: boolean;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.q) qs.set('q', params.q);
-    if (params?.category) qs.set('category', params.category);
-    if (params?.regionId) qs.set('regionId', params.regionId);
-    if (params?.factoryId) qs.set('factoryId', params.factoryId);
-    if (params?.activeOnly) qs.set('activeOnly', 'true');
-    const query = qs.toString();
-    return request<{ items: CostingPriceBookItem[] }>(
-      `/api/procurement/costing/price-book${query ? `?${query}` : ''}`,
-    );
-  },
-  createCostingPriceBookItem: (
-    data: Omit<CostingBomLineInput, 'qtyNet' | 'lossRate' | 'sourceRef' | 'confidence' | 'unitPriceOverride' | 'isManual'> & {
-      unitPrice: number;
-      standard?: string;
-      regionId?: string | null;
-      factoryId?: string | null;
-      effectiveFrom?: string | null;
-      effectiveTo?: string | null;
-    },
-  ) =>
-    request<CostingPriceBookItem>('/api/procurement/costing/price-book', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  updateCostingPriceBookItem: (
-    id: string,
-    data: Partial<{
-      category: string;
-      materialName: string;
-      spec: string;
-      standard: string;
-      unit: string;
-      unitPrice: number;
-      notes: string;
-      regionId: string | null;
-      factoryId: string | null;
-      effectiveFrom: string | null;
-      effectiveTo: string | null;
-    }>,
-  ) =>
-    request<CostingPriceBookItem>(`/api/procurement/costing/price-book/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  disableCostingPriceBookItem: (id: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/price-book/${id}/disable`, {
-      method: 'POST',
-    }),
-  importCostingPriceBook: async (file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    const res = await apiFetch(apiUrl('/api/procurement/costing/price-book/import'), {
-      method: 'POST',
-      body: form,
-    });
-    const payload = await res.json().catch(() => ({ message: res.statusText }));
-    if (!res.ok) throw new Error(payload.message ?? '导入失败');
-    return payload as { imported: number; errors: number };
-  },
-  listCostingProjects: (params?: { page?: number; pageSize?: number; q?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.page) qs.set('page', String(params.page));
-    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
-    if (params?.q) qs.set('q', params.q);
-    const query = qs.toString();
-    return request<PaginatedResult<CostingProjectListItem>>(
-      `/api/procurement/costing/projects${query ? `?${query}` : ''}`,
-    );
-  },
-  createCostingProject: (data: { name?: string } = {}) =>
-    request<{ id: string; projectNo: string; name: string; status: string }>(
-      '/api/procurement/costing/projects',
-      { method: 'POST', body: JSON.stringify(data) },
-    ),
-  getCostingProject: (id: string) =>
-    request<CostingProjectDetail>(`/api/procurement/costing/projects/${id}`),
-  downloadCostingProject: async (id: string) => {
-    const res = await apiFetch(apiUrl(`/api/procurement/costing/projects/${id}/export`));
-    if (!res.ok) {
-      const payload = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(payload.message ?? '导出失败');
-    }
-    const blob = await res.blob();
-    const disposition = res.headers.get('Content-Disposition') ?? '';
-    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] ?? `costing-${id}.xlsx`;
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  },
-  patchCostingProject: (
-    id: string,
-    data: {
-      name?: string;
-      category?: string | null;
-      constructionType?: string | null;
-      drawerCount?: number | null;
-      defaultSubstrate?: string | null;
-      carcassThicknessMm?: number | null;
-      drawerBottomThicknessMm?: number | null;
-      sideThicknessMm?: number | null;
-      backThicknessMm?: number | null;
-      bottomThicknessMm?: number | null;
-      structureSummary?: string | null;
-      designPrinciples?: string | null;
-      hardwareFacts?: CostingHardwareFact[];
-      otherHardwarePct?: number | null;
-      regionId?: string | null;
-      factoryId?: string | null;
-      priceAsOf?: string | null;
-    },
-  ) =>
-    request<CostingProjectDetail>(`/api/procurement/costing/projects/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  deleteCostingProject: (id: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/projects/${id}`, {
-      method: 'DELETE',
-    }),
-  uploadCostingAttachment: async (id: string, file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    const res = await apiFetch(apiUrl(`/api/procurement/costing/projects/${id}/attachments`), {
-      method: 'POST',
-      body: form,
-    });
-    const payload = await res.json().catch(() => ({ message: res.statusText }));
-    if (!res.ok) throw new Error(payload.message ?? '上传失败');
-    return payload as { ok: boolean };
-  },
-  analyzeCostingFacts: (id: string) =>
-    request<{ started: true }>(`/api/procurement/costing/projects/${id}/analyze-facts`, {
-      method: 'POST',
-    }),
-  confirmCostingDesignForApply: (id: string) =>
-    request<CostingProjectDetail>(`/api/procurement/costing/projects/${id}/confirm-design`, {
-      method: 'POST',
-    }),
-  startCostingExtract: (id: string, range?: { pageFrom?: number; pageTo?: number }) =>
-    request<{ runId: string }>(`/api/procurement/costing/projects/${id}/extract`, {
-      method: 'POST',
-      body: JSON.stringify(range ?? {}),
-    }),
-  applyCostingFacts: (id: string) =>
-    request<CostingProjectDetail>(`/api/procurement/costing/projects/${id}/apply-facts`, {
-      method: 'POST',
-    }),
-  computeCostingProject: (id: string) =>
-    request<CostingProjectDetail>(`/api/procurement/costing/projects/${id}/compute`, {
-      method: 'POST',
-    }),
-  getCostingExtractRun: (id: string, runId: string) =>
-    request<CostingExtractRun>(
-      `/api/procurement/costing/projects/${id}/extract/runs/${runId}`,
-    ),
-  saveCostingBomLines: (id: string, lines: CostingBomLineInput[]) =>
-    request<{ items: CostingBomLine[] }>(`/api/procurement/costing/projects/${id}/bom-lines`, {
-      method: 'PUT',
-      body: JSON.stringify({ lines }),
-    }),
-  createCostingBomLine: (id: string, line: CostingBomLineInput) =>
-    request<CostingBomLine>(`/api/procurement/costing/projects/${id}/bom-lines`, {
-      method: 'POST',
-      body: JSON.stringify(line),
-    }),
-  patchCostingBomLine: (id: string, lineId: string, patch: Partial<CostingBomLineInput>) =>
-    request<CostingBomLine>(`/api/procurement/costing/projects/${id}/bom-lines/${lineId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
-  bindCostingBomLinePriceBook: (id: string, lineId: string, priceBookId: string) =>
-    request<CostingBomLine>(
-      `/api/procurement/costing/projects/${id}/bom-lines/${lineId}/bind-price-book`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ priceBookId }),
-      },
-    ),
-  deleteCostingBomLine: (id: string, lineId: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/projects/${id}/bom-lines/${lineId}`, {
-      method: 'DELETE',
-    }),
-  getCostingStatus: () =>
-    request<{
-      difyEnabled: boolean;
-      preprocessMode: string;
-      productCategories: string[];
-      categoryFamilies: Array<{ category: string; familyId: string }>;
-      bomLineCategories?: string[];
-    }>('/api/procurement/costing/status'),
-  listCostingRegions: (activeOnly = false) =>
-    request<{ items: CostingRegion[] }>(
-      `/api/procurement/costing/regions${activeOnly ? '?activeOnly=true' : ''}`,
-    ),
-  createCostingRegion: (data: { name: string; code?: string }) =>
-    request<CostingRegion>('/api/procurement/costing/regions', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  listCostingFactories: (activeOnly = false) =>
-    request<{ items: CostingFactory[] }>(
-      `/api/procurement/costing/factories${activeOnly ? '?activeOnly=true' : ''}`,
-    ),
-  createCostingFactory: (data: { name: string; code?: string; regionId?: string | null }) =>
-    request<CostingFactory>('/api/procurement/costing/factories', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  patchCostingFactoryPackProfile: (id: string, packProfile: CostingPackProfileInput | null) =>
-    request<CostingFactory>(`/api/procurement/costing/factories/${id}/pack-profile`, {
-      method: 'PATCH',
-      body: JSON.stringify({ packProfile }),
-    }),
-  listCostingFeeRates: (params?: { regionId?: string; factoryId?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.regionId) qs.set('regionId', params.regionId);
-    if (params?.factoryId) qs.set('factoryId', params.factoryId);
-    const query = qs.toString();
-    return request<{ items: CostingFeeRate[] }>(
-      `/api/procurement/costing/fee-rates${query ? `?${query}` : ''}`,
-    );
-  },
-  upsertCostingFeeRate: (data: {
-    name: string;
-    regionId: string;
-    factoryId: string;
-    rate: number;
-  }) =>
-    request<CostingFeeRate>('/api/procurement/costing/fee-rates', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  disableCostingFeeRate: (id: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/fee-rates/${id}/disable`, {
-      method: 'POST',
-    }),
   clearProcurementList: (type: ProcurementListType) =>
     request<{ deleted: number }>(`/api/procurement/lists/${type}/clear`, { method: 'POST' }),
   getPmcPlans: (params?: { page?: number; pageSize?: number; q?: string; status?: string }) => {
@@ -4531,7 +4364,7 @@ export const api = {
     from?: string;
     to?: string;
     channel?: string;
-    category?: string;
+    projectGroups?: string[];
     page?: number;
     pageSize?: number;
     productScope?: ProductScope;
@@ -4541,7 +4374,7 @@ export const api = {
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     if (params?.channel) qs.set('channel', params.channel);
-    if (params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     appendProductScopeQuery(qs, params?.productScope);
@@ -4942,8 +4775,8 @@ export const api = {
     splitByRegion?: boolean;
     skuId?: string;
     skuCode?: string;
-    category?: string;
-    categories?: string[];
+    projectGroup?: string;
+    projectGroups?: string[];
     profileSegment?: string;
     pendingCalibration?: boolean;
     page?: number;
@@ -4951,6 +4784,8 @@ export const api = {
     monthCount?: number;
     historyMonthCount?: number;
     includeCurrentMonthActual?: boolean;
+    /** detail：按明细月行分页（页面长表）；缺省按身份行 */
+    paginateBy?: 'identity' | 'detail';
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -4964,8 +4799,10 @@ export const api = {
     appendRepeatedQuery(qs, 'platforms', params?.platforms);
     if (params?.skuId) qs.set('skuId', params.skuId);
     if (params?.skuCode) qs.set('skuCode', params.skuCode);
-    appendRepeatedQuery(qs, 'categories', params?.categories);
-    if (!params?.categories?.length && params?.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
+    if (!params?.projectGroups?.length && params?.projectGroup) {
+      qs.set('projectGroup', params.projectGroup);
+    }
     if (params?.profileSegment) qs.set('profileSegment', params.profileSegment);
     if (params?.pendingCalibration) qs.set('pendingCalibration', 'true');
     if (params?.page) qs.set('page', String(params.page));
@@ -4973,6 +4810,7 @@ export const api = {
     if (params?.monthCount != null) qs.set('monthCount', String(params.monthCount));
     if (params?.historyMonthCount != null) qs.set('historyMonthCount', String(params.historyMonthCount));
     if (params?.includeCurrentMonthActual) qs.set('includeCurrentMonthActual', '1');
+    if (params?.paginateBy) qs.set('paginateBy', params.paginateBy);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     return request<{
@@ -5051,8 +4889,8 @@ export const api = {
     salesRegions?: string[];
     splitByRegion?: boolean;
     skuCode?: string;
-    category?: string;
-    categories?: string[];
+    projectGroup?: string;
+    projectGroups?: string[];
     profileSegment?: string;
     pendingCalibration?: boolean;
     monthCount?: number;
@@ -5070,8 +4908,10 @@ export const api = {
     if (params.splitByRegion) qs.set('splitByRegion', '1');
     appendRepeatedQuery(qs, 'platforms', params.platforms);
     if (params.skuCode) qs.set('skuCode', params.skuCode);
-    appendRepeatedQuery(qs, 'categories', params.categories);
-    if (!params.categories?.length && params.category) qs.set('category', params.category);
+    appendRepeatedQuery(qs, 'projectGroups', params.projectGroups);
+    if (!params.projectGroups?.length && params.projectGroup) {
+      qs.set('projectGroup', params.projectGroup);
+    }
     if (params.profileSegment) qs.set('profileSegment', params.profileSegment);
     if (params.pendingCalibration) qs.set('pendingCalibration', 'true');
     if (params.monthCount != null) qs.set('monthCount', String(params.monthCount));
@@ -5175,6 +5015,49 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ confirmAll: true }),
     }),
+  getEffectiveForecasts: (params?: {
+    grain?: 'network' | 'leaf';
+    q?: string;
+    versionNo?: string;
+    region?: string;
+    platform?: string;
+    projectGroups?: string[];
+    productScope?: ProductScope;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = effectiveForecastQuery(params);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const query = qs.toString();
+    return request<EffectiveForecastList>(`/api/sales-forecasts/effective${query ? `?${query}` : ''}`);
+  },
+  getEffectiveForecastOptions: (params?: {
+    projectGroups?: string[];
+    productScope?: ProductScope;
+  }) => {
+    const qs = new URLSearchParams();
+    for (const group of params?.projectGroups ?? []) qs.append('projectGroups', group);
+    appendProductScopeQuery(qs, params?.productScope);
+    if (params?.productScope === 'goods') qs.set('productScope', 'goods');
+    const query = qs.toString();
+    return request<EffectiveForecastOptions>(
+      `/api/sales-forecasts/effective/options${query ? `?${query}` : ''}`,
+    );
+  },
+  exportEffectiveForecasts: async (params?: {
+    grain?: 'network' | 'leaf';
+    q?: string;
+    versionNo?: string;
+    region?: string;
+    platform?: string;
+    projectGroups?: string[];
+    productScope?: ProductScope;
+  }) => {
+    const qs = effectiveForecastQuery(params);
+    const res = await apiFetch(apiUrl(`/api/sales-forecasts/effective/export?${qs}`));
+    return handleExportResponse(res, 'effective-forecast.csv');
+  },
   getSalesForecastVersions: (params?: {
     status?: 'draft' | 'published' | 'archived';
     includeStats?: boolean;
@@ -5244,12 +5127,7 @@ export const api = {
         body: JSON.stringify(body ?? {}),
       });
     } catch (err) {
-      const hint =
-        typeof window !== 'undefined' && window.location.hostname === 'localhost'
-          ? '（Windows Docker 请改用 http://127.0.0.1:8081 访问，localhost 可能走 IPv6 导致请求失败）'
-          : '';
-      const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`${msg}${hint}`);
+      throw toNetworkError(err);
     }
     if (!res.ok) {
       const text = await res.text();
@@ -5882,7 +5760,7 @@ export const api = {
       platforms?: string[];
       profileSegment?: string;
       pendingCalibration?: boolean;
-      categories?: string[];
+      projectGroups?: string[];
       productScope?: ProductScope;
     },
   ) => {
@@ -5895,7 +5773,7 @@ export const api = {
     appendRepeatedQuery(search, 'platforms', params?.platforms);
     if (params?.profileSegment) search.set('profileSegment', params.profileSegment);
     if (params?.pendingCalibration) search.set('pendingCalibration', 'true');
-    appendRepeatedQuery(search, 'categories', params?.categories);
+    appendRepeatedQuery(search, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(search, params?.productScope);
     const query = search.toString();
     return request<DemandPlanDetail>(`/api/demand-plans/${id}${query ? `?${query}` : ''}`);
@@ -5908,7 +5786,7 @@ export const api = {
     platforms?: string[];
     profileSegment?: string;
     pendingCalibration?: boolean;
-    categories?: string[];
+    projectGroups?: string[];
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -5919,7 +5797,7 @@ export const api = {
     appendRepeatedQuery(qs, 'platforms', params.platforms);
     if (params.profileSegment) qs.set('profileSegment', params.profileSegment);
     if (params.pendingCalibration) qs.set('pendingCalibration', 'true');
-    appendRepeatedQuery(qs, 'categories', params.categories);
+    appendRepeatedQuery(qs, 'projectGroups', params.projectGroups);
     appendProductScopeQuery(qs, params.productScope);
     const res = await apiFetch(apiUrl(`/api/demand-plans/horizon/export?${qs}`));
     return handleExportResponse(
@@ -5938,7 +5816,7 @@ export const api = {
     platforms?: string[];
     profileSegment?: string;
     pendingCalibration?: boolean;
-    categories?: string[];
+    projectGroups?: string[];
     productScope?: ProductScope;
   }) => {
     const qs = new URLSearchParams();
@@ -5947,7 +5825,7 @@ export const api = {
     appendRepeatedQuery(qs, 'platforms', params.platforms);
     if (params.profileSegment) qs.set('profileSegment', params.profileSegment);
     if (params.pendingCalibration) qs.set('pendingCalibration', 'true');
-    appendRepeatedQuery(qs, 'categories', params.categories);
+    appendRepeatedQuery(qs, 'projectGroups', params.projectGroups);
     appendProductScopeQuery(qs, params.productScope);
     const query = qs.toString();
     const res = await apiFetch(
@@ -5962,7 +5840,7 @@ export const api = {
       pageSize?: number;
       skuCode?: string;
       profileSegment?: string;
-      categories?: string[];
+      projectGroups?: string[];
       productScope?: ProductScope;
     },
   ) => {
@@ -5971,7 +5849,7 @@ export const api = {
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.skuCode) qs.set('skuCode', params.skuCode);
     if (params?.profileSegment) qs.set('profileSegment', params.profileSegment);
-    appendRepeatedQuery(qs, 'categories', params?.categories);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     return request<{
@@ -6156,6 +6034,22 @@ export const api = {
       body: csvText,
     }),
   getRuleModules: () => request<{ items: RuleModuleView[] }>('/api/rules'),
+  getRuleScopeOptions: () =>
+    request<{
+      projectGroups: Array<{ code: string; name: string }>;
+      warehouses: Array<{ code: string; name: string }>;
+    }>('/api/rules/scope-options'),
+  getRuleResolved: (
+    module: string,
+    query: { projectGroup?: string; warehouse?: string; skuCode?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    if (query.projectGroup) qs.set('projectGroup', query.projectGroup);
+    if (query.warehouse) qs.set('warehouse', query.warehouse);
+    if (query.skuCode) qs.set('skuCode', query.skuCode);
+    const text = qs.toString();
+    return request<RuleResolvedView>(`/api/rules/${module}/resolved${text ? `?${text}` : ''}`);
+  },
   getRuleParamSets: (module: string) =>
     request<{ items: RuleParamSetView[] }>(`/api/rules/${module}/param-sets`),
   createRuleParamSet: (
@@ -6172,7 +6066,17 @@ export const api = {
       body: JSON.stringify(data),
     }),
   simulateRuleParamSet: (module: string, id: string, data: { skuCodes?: string[]; projectGroup?: string }) =>
-    request<{ rows: RuleSimulationRow[]; changed: number; total: number; skuCount: number; maxSkus: number }>(
+    request<{
+      rows: RuleSimulationRow[];
+      healthRows: RuleSimulationHealthRow[];
+      changed: number;
+      healthChanged: number;
+      total: number;
+      skuCount: number;
+      matchedCount: number;
+      truncated: boolean;
+      maxSkus: number;
+    }>(
       `/api/rules/${module}/param-sets/${id}/simulate`,
       { method: 'POST', body: JSON.stringify(data) },
     ),
@@ -6192,10 +6096,11 @@ export const api = {
   getInventorySalesAnalyticsOverview: (params?: {
     q?: string;
     warehouseCodes?: string[];
-    categories?: string[];
+    projectGroups?: string[];
     lifecycles?: string[];
     primaryRisk?: string;
     salesCountry?: string;
+    fulfillmentRegion?: string;
     coverBand?: string;
     /** true=包含无库存且无近30d销量行；默认不传即隐藏 */
     includeIdle?: boolean;
@@ -6204,10 +6109,11 @@ export const api = {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     appendRepeatedQuery(qs, 'warehouseCodes', params?.warehouseCodes);
-    appendRepeatedQuery(qs, 'categories', params?.categories);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendRepeatedQuery(qs, 'lifecycles', params?.lifecycles);
     if (params?.primaryRisk) qs.set('primaryRisk', params.primaryRisk);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
+    if (params?.fulfillmentRegion) qs.set('fulfillmentRegion', params.fulfillmentRegion);
     if (params?.coverBand) qs.set('coverBand', params.coverBand);
     if (params?.includeIdle) qs.set('includeIdle', '1');
     appendProductScopeQuery(qs, params?.productScope);
@@ -6219,10 +6125,11 @@ export const api = {
   getInventorySalesAnalyticsRows: (params?: {
     q?: string;
     warehouseCodes?: string[];
-    categories?: string[];
+    projectGroups?: string[];
     lifecycles?: string[];
     primaryRisk?: string;
     salesCountry?: string;
+    fulfillmentRegion?: string;
     coverBand?: string;
     includeIdle?: boolean;
     productScope?: ProductScope;
@@ -6232,10 +6139,11 @@ export const api = {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
     appendRepeatedQuery(qs, 'warehouseCodes', params?.warehouseCodes);
-    appendRepeatedQuery(qs, 'categories', params?.categories);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendRepeatedQuery(qs, 'lifecycles', params?.lifecycles);
     if (params?.primaryRisk) qs.set('primaryRisk', params.primaryRisk);
     if (params?.salesCountry) qs.set('salesCountry', params.salesCountry);
+    if (params?.fulfillmentRegion) qs.set('fulfillmentRegion', params.fulfillmentRegion);
     if (params?.coverBand) qs.set('coverBand', params.coverBand);
     if (params?.includeIdle) qs.set('includeIdle', '1');
     if (params?.page) qs.set('page', String(params.page));
@@ -6295,12 +6203,28 @@ export const api = {
     ),
   getWarehouseRegionMappings: () =>
     request<{
-      items: Array<{ warehouseCode: string; fulfillmentRegion: string }>;
+      items: Array<{
+        warehouseCode: string;
+        fulfillmentRegion: string;
+        zoneCode: string | null;
+        stockRole: string | null;
+        zoneLabel: string | null;
+      }>;
       unmappedWarehouses: string[];
       regions: string[];
+      zones: Array<{ code: string; label: string; stockRole: string; turnoverColumn: string | null }>;
     }>('/api/region-mapping/warehouses'),
-  saveWarehouseRegionMapping: (body: { warehouseCode: string; fulfillmentRegion: string }) =>
-    request<{ warehouseCode: string; fulfillmentRegion: string }>('/api/region-mapping/warehouses', {
+  saveWarehouseRegionMapping: (body: {
+    warehouseCode: string;
+    fulfillmentRegion: string;
+    zoneCode?: string | null;
+  }) =>
+    request<{
+      warehouseCode: string;
+      fulfillmentRegion: string;
+      zoneCode: string | null;
+      zoneLabel: string | null;
+    }>('/api/region-mapping/warehouses', {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
@@ -6384,136 +6308,6 @@ export const api = {
       });
       return res;
     }),
-
-  getProductCostingStatus: () =>
-    request<{ difyEnabled: boolean; preprocessMode: string }>('/api/procurement/costing/status'),
-  listProductCosting: (params?: { page?: number; pageSize?: number; status?: string; keyword?: string }) => {
-    const q = new URLSearchParams();
-    if (params?.page) q.set('page', String(params.page));
-    if (params?.pageSize) q.set('pageSize', String(params.pageSize));
-    if (params?.status) q.set('status', params.status);
-    if (params?.keyword) q.set('keyword', params.keyword);
-    const suffix = q.toString() ? `?${q}` : '';
-    return request<{
-      items: CostingProject[];
-      total: number;
-      page: number;
-      pageSize: number;
-    }>(`/api/procurement/costing${suffix}`);
-  },
-  createProductCosting: (data: { name: string; category?: string; skuId?: string | null }) =>
-    request<CostingProject>('/api/procurement/costing', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  getProductCosting: (id: string) => request<CostingProjectDetail>(`/api/procurement/costing/${id}`),
-  updateProductCosting: (
-    id: string,
-    data: { name?: string; category?: string | null; skuId?: string | null },
-  ) =>
-    request<CostingProject>(`/api/procurement/costing/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  deleteProductCosting: (id: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/${id}`, { method: 'DELETE' }),
-  uploadProductCostingAttachment: async (id: string, file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    const res = await apiFetch(apiUrl(`/api/procurement/costing/${id}/attachments`), {
-      method: 'POST',
-      body: form,
-    });
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ message: res.statusText }));
-      throw new Error(body.message ?? '上传失败');
-    }
-    return res.json();
-  },
-  startProductCostingExtract: (id: string, body?: { pageFrom?: number; pageTo?: number }) =>
-    request<{ runId: string }>(`/api/procurement/costing/${id}/extract`, {
-      method: 'POST',
-      body: JSON.stringify(body ?? {}),
-    }),
-  getProductCostingExtractRun: (id: string, runId: string) =>
-    request<CostingExtractRun>(`/api/procurement/costing/${id}/extract/runs/${runId}`),
-  listProductCostingExtractRuns: (id: string) =>
-    request<{ items: CostingExtractRun[] }>(`/api/procurement/costing/${id}/extract/runs`),
-  listProductCostingBomLines: (id: string) =>
-    request<{ items: CostingBomLine[] }>(`/api/procurement/costing/${id}/bom-lines`),
-  replaceProductCostingBomLines: (
-    id: string,
-    lines: Array<{
-      category: string;
-      materialName: string;
-      spec?: string | null;
-      unit: string;
-      qtyNet: number;
-      lossRate?: number;
-      sourceRef?: string | null;
-      confidence?: CostingBomConfidence;
-      notes?: string | null;
-      isManual?: boolean;
-    }>,
-  ) =>
-    request<{ items: CostingBomLine[] }>(`/api/procurement/costing/${id}/bom-lines`, {
-      method: 'PUT',
-      body: JSON.stringify({ lines }),
-    }),
-  createProductCostingBomLine: (
-    id: string,
-    line: {
-      category: string;
-      materialName: string;
-      spec?: string | null;
-      unit: string;
-      qtyNet: number;
-      lossRate?: number;
-      sourceRef?: string | null;
-      confidence?: CostingBomConfidence;
-      notes?: string | null;
-    },
-  ) =>
-    request<CostingBomLine>(`/api/procurement/costing/${id}/bom-lines`, {
-      method: 'POST',
-      body: JSON.stringify(line),
-    }),
-  updateProductCostingBomLine: (id: string, lineId: string, patch: Record<string, unknown>) =>
-    request<CostingBomLine>(`/api/procurement/costing/${id}/bom-lines/${lineId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
-  deleteProductCostingBomLine: (id: string, lineId: string) =>
-    request<{ ok: boolean }>(`/api/procurement/costing/${id}/bom-lines/${lineId}`, {
-      method: 'DELETE',
-    }),
-  confirmProductCostingBom: async (id: string, force = false) => {
-    const res = await apiFetch(apiUrl(`/api/procurement/costing/${id}/confirm-bom`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ force }),
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      message?: string;
-      reasons?: string[];
-    };
-    if (!res.ok) {
-      const reasons = Array.isArray(body.reasons) ? body.reasons.filter(Boolean) : [];
-      const detail = reasons.length ? `：${reasons.slice(0, 8).join('；')}` : '';
-      throw new Error(
-        `${body.message ?? '清单尚未可确认'}${detail}${
-          reasons.length > 8 ? '…' : ''
-        }。可先改置信度并保存，或使用「强制确认」。`,
-      );
-    }
-    return body as unknown as CostingProject;
-  },
-  exportProductCostingBom: async (id: string) => {
-    const res = await apiFetch(apiUrl(`/api/procurement/costing/${id}/export-bom`));
-    await downloadAttachment(res, 'bom.xlsx');
-  },
-  productCostingPageUrl: (id: string, pageNo: number) =>
-    apiUrl(`/api/procurement/costing/${id}/pages/${pageNo}`),
 };
 
 export function notifyExportOutcome(result: ExportOutcome) {

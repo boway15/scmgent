@@ -115,6 +115,8 @@ export function horizonDemand(input: {
   inTransitWithin60?: number;
   /** 建议件数要覆盖的天数。缺省 150，与旧窗口一致。 */
   coverDays?: number;
+  /** 单次补货覆盖天数，对应 demand30。缺省为规则默认 30。 */
+  singleCoverDays?: number;
   /** 已按月/周日均逐日累加的窗口需求；有值时不再用单一日均乘天数。 */
   demandQty?: {
     d150: number;
@@ -135,7 +137,7 @@ export function horizonDemand(input: {
     overseas + Math.max(0, input.localQty ?? 0) + Math.max(0, input.inTransitQty ?? 0);
   const within45 = Math.max(0, input.inTransitWithin45 ?? 0);
   const within60 = Math.max(0, input.inTransitWithin60 ?? 0);
-  const windows = demandWindows(input.avgDaily, input.demandQty);
+  const windows = demandWindows(input.avgDaily, input.demandQty, input.singleCoverDays);
   if (!windows && !covered) return null;
   const demand = windows ?? { d150: 0, d120: 0, d90: 0, d60: 0, d45: 0, d30: 0 };
   const coverDays =
@@ -189,14 +191,14 @@ function demandWindows(
         d30?: number;
       }
     | undefined,
+  singleCoverDays = SINGLE_REPLENISHMENT_COVER_DAYS,
 ): { d150: number; d120: number; d90: number; d60: number; d45: number; d30: number } | null {
+  const cover = singleCoverDays > 0 ? singleCoverDays : SINGLE_REPLENISHMENT_COVER_DAYS;
   const daily = avgDaily ?? 0;
   if (demandQty) {
     return {
       ...demandQty,
-      d30:
-        demandQty.d30 ??
-        (daily > 0 ? Math.round(daily * SINGLE_REPLENISHMENT_COVER_DAYS) : 0),
+      d30: demandQty.d30 ?? (daily > 0 ? Math.round(daily * cover) : 0),
     };
   }
   if (daily <= 0) return null;
@@ -207,7 +209,7 @@ function demandWindows(
     d90: demand(90),
     d60: demand(60),
     d45: demand(45),
-    d30: demand(SINGLE_REPLENISHMENT_COVER_DAYS),
+    d30: demand(cover),
   };
 }
 

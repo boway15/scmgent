@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { DataQuerySubmitButton, DataQueryToolbar } from '@/components/data-query';
 import { Input } from '@/components/ui/input';
-import { CategorySearchSelect } from '@/components/CategorySearchSelect';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import { DemandPlanHorizonPanel } from '@/components/DemandPlanHorizonPanel';
 import type { DemandPlanSkuClickInput } from '@/components/DemandPlanSkuDetailDrawer';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
@@ -60,7 +60,7 @@ export function DemandPlanDataExplorer({
   const [selectedPlatforms, setSelectedPlatforms] = useState<string[]>([]);
   const [channelOpen, setChannelOpen] = useState(false);
   const channelMenuRef = useRef<HTMLDivElement>(null);
-  const [categories, setCategories] = useState<string[]>([]);
+  const [projectGroups, setProjectGroups] = useState<string[]>([]);
   const [profileSegment, setProfileSegment] = useState('');
   const [pendingCalibration, setPendingCalibration] = useState(false);
   const [applied, setApplied] = useState({
@@ -68,7 +68,7 @@ export function DemandPlanDataExplorer({
     versionId: fixedVersionId,
     channelView: 'merged' as HorizonChannelView,
     platforms: [] as string[],
-    categories: [] as string[],
+    projectGroups: [] as string[],
     profileSegment: '',
     pendingCalibration: false,
   });
@@ -102,7 +102,7 @@ export function DemandPlanDataExplorer({
       skuCode: skuCode.trim(),
       versionId: fixedVersionId,
       ...query,
-      categories,
+      projectGroups,
       profileSegment: (next?.profileSegment ?? profileSegment).trim(),
       pendingCalibration: next?.pendingCalibration ?? pendingCalibration,
     });
@@ -181,13 +181,11 @@ export function DemandPlanDataExplorer({
           {grain === 'week' ? (
             <>
               <div className="w-56 shrink-0 space-y-1 text-sm">
-                <span className="block text-text-sub">品类（可多选）</span>
-                <CategorySearchSelect
-                  multiple
-                  scope="forecast"
-                  value={categories}
-                  onChange={setCategories}
-                  placeholder="搜索品类…"
+                <span className="block text-text-sub">项目组（可多选）</span>
+                <ProjectGroupSearchSelect
+                  value={projectGroups}
+                  onChange={setProjectGroups}
+                  placeholder="搜索项目组…"
                 />
               </div>
               <HorizonSkuTierFilters
@@ -224,7 +222,7 @@ export function DemandPlanDataExplorer({
             platforms={applied.platforms}
             profileSegment={applied.profileSegment || undefined}
             pendingCalibration={applied.pendingCalibration}
-            categories={applied.categories}
+            projectGroups={applied.projectGroups}
             productScope={productScope}
             calibrationImportEnabled={calibrationImportEnabled && grain === 'week'}
             initialCalibrationImportOpen={initialCalibrationImportOpen}

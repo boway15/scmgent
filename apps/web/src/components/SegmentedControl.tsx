@@ -22,8 +22,8 @@ export function SegmentedControl<T extends string>({
   'aria-label': ariaLabel,
 }: SegmentedControlProps<T>) {
   return (
-    <div className="inline-flex items-center gap-2">
-      {label ? <span className="shrink-0 text-xs text-text-sub">{label}</span> : null}
+    <div className="inline-flex items-center gap-2.5">
+      {label ? <span className="shrink-0 text-sm text-text-sub">{label}</span> : null}
       <div
         role="group"
         aria-label={ariaLabel ?? label}
@@ -37,7 +37,7 @@ export function SegmentedControl<T extends string>({
               type="button"
               aria-pressed={selected}
               className={cn(
-                'h-8 rounded px-3 text-sm transition-colors',
+                'h-9 rounded px-3 text-sm transition-colors',
                 selected
                   ? 'bg-primary text-primary-foreground'
                   : 'text-text-sub hover:bg-muted hover:text-text-main',

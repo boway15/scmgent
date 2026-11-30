@@ -14,6 +14,19 @@ export type SalesAnalyticsCubeMeta = {
   platforms: string[];
   scopePending?: boolean;
   note?: string;
+  /** 裁剪项目组之前的全量季节因子（比值，不是销量）。 */
+  seasonality?: DashboardInheritedSeasonality;
+  /** 当年 11 月到数据截止日的日销量，用于补未结束月份的周末和网一。 */
+  openMonthDaily?: Array<{ date: string; qty: number }>;
+};
+
+/** 全量月度序列上的限幅季节因子，供权限内或筛选后的序列借用。 */
+export type DashboardInheritedSeasonality = {
+  sIdx: Record<number, number>;
+  peakM: number;
+  troughM: number;
+  strength: number;
+  monthsUsed: number;
 };
 
 export type SalesAnalyticsEntity = {

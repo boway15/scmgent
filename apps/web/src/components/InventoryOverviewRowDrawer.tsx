@@ -24,6 +24,7 @@ import {
 type Props = {
   skuId: string | null;
   snapshotDate?: string;
+  projectGroups?: string[];
   onClose: () => void;
 };
 
@@ -95,16 +96,28 @@ function renderFieldValue(item: InventoryOverview, col: OverviewColumnDef) {
   );
 }
 
-export function InventoryOverviewRowDrawer({ skuId, snapshotDate, onClose }: Props) {
+export function InventoryOverviewRowDrawer({
+  skuId,
+  snapshotDate,
+  projectGroups,
+  onClose,
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [showTrend, setShowTrend] = useState(false);
   const [activeTab, setActiveTab] = useState<(typeof DRAWER_TAB_GROUPS)[number]>(
     DRAWER_TAB_GROUPS[0],
   );
 
+  const scopedProjectGroups =
+    projectGroups && projectGroups.length > 0 ? projectGroups : undefined;
+
   const { data: item, isLoading } = useQuery({
-    queryKey: ['inventory-overview-detail', skuId, snapshotDate],
-    queryFn: () => api.getInventoryOverviewDetail(skuId!, snapshotDate),
+    queryKey: ['inventory-overview-detail', skuId, snapshotDate, scopedProjectGroups],
+    queryFn: () =>
+      api.getInventoryOverviewDetail(skuId!, {
+        snapshotDate,
+        projectGroups: scopedProjectGroups,
+      }),
     enabled: Boolean(skuId),
   });
 

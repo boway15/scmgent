@@ -55,6 +55,17 @@ describe('reorder-suggestion-explain', () => {
     assert.match(text, /预计断货日：/);
   });
 
+  it('appends rule trace notes', () => {
+    const text = formatSuggestionExplain(
+      {
+        demandSource: 'historical',
+        ruleTrace: [{ rule: 'moq', note: '建议量 10 按 MOQ 抬升至 20' }],
+      },
+      baseItem,
+    );
+    assert.match(text, /判断依据：建议量 10 按 MOQ 抬升至 20/);
+  });
+
   it('falls back to reason when metrics incomplete', () => {
     assert.equal(
       formatSuggestionExplain({ demandSource: 'historical' }, baseItem),

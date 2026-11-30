@@ -26,8 +26,12 @@ FEISHU_BITABLE_TABLE_SALES_FORECAST=
 FEISHU_BITABLE_TABLE_BULK_STOCK_REQUEST=   # 大件备货申请 tbl7H8F6rc2xeFGf
 FEISHU_BITABLE_TABLE_PURCHASE_FOLLOW_UP=    # 采购跟单（采购管理）tbl3m7FqgPVr4kmY
 FEISHU_BITABLE_TABLE_PROCUREMENT_OPS=       # 全链库存（库存运营只读日快照）tblWUnYLwD8UATAS
-# 规划头寸数量来源（默认 turnover_share=周转合计×占比；warehouse_facts=影子长表在库/调拨在途）
-# INVENTORY_POSITION_SOURCE=turnover_share
+# 规划头寸：默认 stock_position（事实表）；回滚可设 turnover_share / warehouse_facts
+# INVENTORY_POSITION_SOURCE=stock_position
+# 三池批次：默认 stock_position；回滚设 legacy
+# SUPPLY_LOT_SOURCE=stock_position
+FEISHU_BITABLE_TABLE_TRANSFER_DETAIL=tblGAdexKRQdDIzA
+FEISHU_BITABLE_VIEW_TRANSFER_DETAIL=vewnE7iSY4
 FEISHU_BITABLE_TABLE_NEWS_INTEL=            # 旧跨境资讯表（仅历史，禁止新写入）
 FEISHU_BITABLE_TABLE_NEWS_INTEL_V2=         # 新「跨境资讯总表」
 # 若采购表与新闻/主数据不在同一份多维表格，可单独指定：

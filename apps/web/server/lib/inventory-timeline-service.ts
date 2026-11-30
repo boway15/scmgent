@@ -412,6 +412,8 @@ export async function buildSkuNetworkTimeline(params: {
   skuId: string;
   avgDaily: number;
   forecastMap?: Map<string, number>;
+  /** 调用方已解析过需求时传入，避免列表 enrichment 重复 loadPlanningDemand */
+  planningDemand?: PlanningDemandResult;
   totalLeadDays: number;
   safetyStockDays: number;
   safetyStockQty: number;
@@ -445,11 +447,13 @@ export async function buildSkuNetworkTimeline(params: {
   }
   const stationForecastMap = forecastMap ?? new Map<string, number>();
 
-  const planningDemand = await loadPlanningDemandForSkuWarehouse({
-    skuId: params.skuId,
-    warehouseCode: DEMAND_PLAN_WAREHOUSE_ALL,
-    championForecastMap: stationForecastMap,
-  });
+  const planningDemand =
+    params.planningDemand ??
+    (await loadPlanningDemandForSkuWarehouse({
+      skuId: params.skuId,
+      warehouseCode: DEMAND_PLAN_WAREHOUSE_ALL,
+      championForecastMap: stationForecastMap,
+    }));
   const timelineMap = planningDemand.demandMap;
   const fallbackDaily = pickTimelineFallbackDaily({
     source: planningDemand.source,

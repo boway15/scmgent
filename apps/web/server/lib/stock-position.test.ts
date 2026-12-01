@@ -247,9 +247,9 @@ describe('authorityRowsFromFollowUp', () => {
       },
     ]);
     assert.equal(rows.find((r) => r.sourceRef === '1')?.stage, 'factory_wip');
-    assert.equal(rows.find((r) => r.sourceRef === '1')?.qty, 8);
+    assert.equal(rows.find((r) => r.sourceRef === '1')?.qty, 20);
     assert.equal(rows.find((r) => r.sourceRef === '5')?.stage, 'factory_ready');
-    assert.equal(rows.find((r) => r.sourceRef === '5')?.qty, 4);
+    assert.equal(rows.find((r) => r.sourceRef === '5')?.qty, 9);
     assert.equal(rows.find((r) => r.sourceRef === '6')?.qty, 11);
     assert.equal(
       rows.filter((r) => ['2', '3', '4'].includes(r.sourceRef)).length,
@@ -264,7 +264,7 @@ describe('authorityRowsFromFollowUp', () => {
         rowData: {
           SKU: 'A1',
           单据状态: '待入库',
-          未调拨数量: '5',
+          未入库数量: '5',
           需求单号: 'REQ-9',
           预计货好时间: '2026-12-15',
         },
@@ -303,7 +303,7 @@ describe('assemble + run status + buckets', () => {
     const factory = authorityRowsFromFollowUp([
       {
         sourceRef: 'f',
-        rowData: { SKU: 'A1', 单据状态: '生产中', 未调拨数量: '8' },
+        rowData: { SKU: 'A1', 单据状态: '生产中', 未入库数量: '8' },
       },
     ]).rows;
     const { rows } = assembleStockPositionRows({

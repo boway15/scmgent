@@ -48,6 +48,11 @@ export type AlertListSupply = {
   projectedStockoutDate: string | null;
   /** 全网合计：优先 open lots 三池（stock_position 同源）；否则飞书周转；都没有则为 null */
   networkLocalQty: number | null;
+  /**
+   * 工厂未定：采购跟单「待入库」的未入库数量合计。
+   * 待入库批次记为 production_status=completed，不按区域和平台分摊。
+   */
+  awaitingInboundQty: number;
   networkOverseasQty: number | null;
   networkInTransitQty: number | null;
   networkFutureNeedQty: number | null;
@@ -265,6 +270,8 @@ export function resolveAlertListSupply(input: {
   networkInTransitWindow?: InTransitWindowQty;
   skuMoq?: number | null;
   spuMoq?: number | null;
+  /** 采购跟单待入库的未入库数量合计；缺省 0 */
+  awaitingInboundQty?: number | null;
   /**
    * 区域×渠道：无渠道占比时本单元件数不可用（显示 —），不回退全网。
    * 为 true 时忽略 lotPools / inTransitWindow 的本单元侧数值。
@@ -349,6 +356,10 @@ export function resolveAlertListSupply(input: {
     forecastProfileClass: input.forecastProfileClass ?? null,
     forecastP90Daily: input.forecastP90Daily ?? null,
     moq: resolveEffectiveMoq(input.skuMoq, input.spuMoq),
+    awaitingInboundQty:
+      input.awaitingInboundQty != null && Number.isFinite(input.awaitingInboundQty)
+        ? Math.max(0, Math.trunc(input.awaitingInboundQty))
+        : 0,
   };
 }
 
@@ -463,6 +474,7 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
   const businessDate = getShanghaiBusinessDate();
   const [
     lotRows,
+    awaitingInboundRows,
     transitRows,
     suggestionRows,
     snapshotResult,
@@ -489,6 +501,21 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
           inventorySupplyLots.warehouseCode,
           inventorySupplyLots.pool,
         ),
+      db
+        .select({
+          skuId: inventorySupplyLots.skuId,
+          qty: sql<number>`coalesce(sum(${inventorySupplyLots.qty}), 0)::int`,
+        })
+        .from(inventorySupplyLots)
+        .where(
+          and(
+            inArray(inventorySupplyLots.skuId, skuIds),
+            eq(inventorySupplyLots.status, 'open'),
+            eq(inventorySupplyLots.pool, 'local'),
+            eq(inventorySupplyLots.productionStatus, 'completed'),
+          ),
+        )
+        .groupBy(inventorySupplyLots.skuId),
       db
         .select({
           skuId: inventorySupplyLots.skuId,
@@ -588,6 +615,11 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
     const whSet = warehousesBySku.get(row.skuId) ?? new Set<string>();
     whSet.add(row.warehouseCode);
     warehousesBySku.set(row.skuId, whSet);
+  }
+
+  const awaitingInboundBySku = new Map<string, number>();
+  for (const row of awaitingInboundRows) {
+    awaitingInboundBySku.set(row.skuId, Number(row.qty) || 0);
   }
 
   const suggestionByKey = new Map<string, number>();
@@ -762,6 +794,7 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
         spuMoq: moqBySku.get(row.skuId)?.spuMoq,
         unitQtyUnavailable,
         unitForecastAvgDaily,
+        awaitingInboundQty: awaitingInboundBySku.get(row.skuId) ?? 0,
       }),
     );
   }

@@ -6,6 +6,8 @@ import {
   feishuFollowUpRowsToDraftInputs,
   isDomesticUnshippedDocStatus,
   mapFeishuFollowUpStatus,
+  followUpDisplayQtyKey,
+  indexFollowUpDisplayQtys,
   resolveDomesticUnshippedQty,
   resolveFollowUpDocStatusRaw,
 } from './procurement-feishu-supply.js';
@@ -43,18 +45,22 @@ describe('procurement-feishu-supply', () => {
     assert.equal(isDomesticUnshippedDocStatus('货好'), false);
   });
 
-  it('resolves domestic unshipped qty: 部分入库 uses unreceived; others use untransferred', () => {
+  it('resolves domestic factory qty from 未入库数量 only', () => {
     assert.equal(
       resolveDomesticUnshippedQty({ 单据状态: '部分入库', 未调拨数量: '5', 未入库数量: '20' }),
       20,
     );
     assert.equal(
       resolveDomesticUnshippedQty({ 单据状态: '待入库', 未调拨数量: '8', 未入库数量: '20' }),
-      8,
+      20,
     );
     assert.equal(
-      resolveDomesticUnshippedQty({ 单据状态: '生产中', 未调拨数量: '', 未入库数量: '12' }),
-      12,
+      resolveDomesticUnshippedQty({ 单据状态: '生产中', 未调拨数量: '12', 未入库数量: '' }),
+      0,
+    );
+    assert.equal(
+      resolveDomesticUnshippedQty({ 单据状态: '待入库', 采购数量: '100' }),
+      0,
     );
     assert.equal(
       resolveFollowUpDocStatusRaw({ 状态: '生产中', 单据状态: '待入库' }),
@@ -76,16 +82,32 @@ describe('procurement-feishu-supply', () => {
     assert.equal(draftsFrom({ 状态: '生产中', 单据状态: '已退货', 未入库数量: '5' }).length, 0);
   });
 
-  it('does not resurrect the purchase qty when unreceived qty is zero', () => {
+  it('does not count purchase or untransferred qty as domestic stock', () => {
     assert.equal(draftsFrom({ 单据状态: '待入库', 未入库数量: '0', 采购数量: '100' }).length, 0);
-    assert.equal(draftsFrom({ 单据状态: '待入库', 采购数量: '100' })[0]?.openQty, 100);
+    assert.equal(draftsFrom({ 单据状态: '待入库', 采购数量: '100' }).length, 0);
+    assert.equal(draftsFrom({ 单据状态: '部分入库', 未调拨数量: '20', 采购数量: '100' }).length, 0);
   });
 
-  it('counts only untransferred qty at the factory', () => {
+  it('counts unreceived qty at the factory', () => {
     const local = draftsFrom({ 单据状态: '生产中', 未调拨数量: '8', 未入库数量: '20' });
-    assert.equal(local[0]?.openQty, 8);
-    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '0', 未入库数量: '20' }).length, 0);
-    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '', 未入库数量: '20' })[0]?.openQty, 20);
+    assert.equal(local[0]?.openQty, 20);
+    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '0', 未入库数量: '20' })[0]?.openQty, 20);
+    assert.equal(draftsFrom({ 单据状态: '生产中', 未调拨数量: '20', 未入库数量: '' }).length, 0);
+  });
+
+  it('indexes untransferred and unreceived qty by request no and sku', () => {
+    const index = indexFollowUpDisplayQtys([
+      { rowData: { SKU: 'SKU-A', 需求单号: 'R-1', 未调拨数量: '40', 未入库数量: '120' } },
+      { rowData: { SKU: 'SKU-B', 需求单号: 'R-1', 未调拨数量: '10' } },
+    ]);
+    assert.deepEqual(index.get(followUpDisplayQtyKey('R-1', 'SKU-A')), {
+      untransferredQty: 40,
+      unreceivedQty: 120,
+    });
+    assert.deepEqual(index.get(followUpDisplayQtyKey('R-1', 'sku-b')), {
+      untransferredQty: 10,
+      unreceivedQty: null,
+    });
   });
 
   it('counts transferred but unreceived qty for in-transit documents', () => {

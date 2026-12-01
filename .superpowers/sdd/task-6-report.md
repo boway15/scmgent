@@ -1,29 +1,18 @@
-# Task 6 Report: 本地 Docker 发布验证
+# Task 6 报告
 
-**Status:** DONE  
-**Commits:** none
+## 完成
+- `inventory-query-service`：`filterItemsByCategoryKeys`（SKU `category` + `normalizeCategoryKey`）；`buildEmptyInventoryQueryListResponse`
+- `procurement-ops-service`：同上 + `buildEmptyProcurementOpsListResponse`
+- `inventory.ts`：query / procurement-ops 列表经 `resolveLogicalProjectGroupCategoryFilter`，`empty` 早退
+- `download-exporters`：`inventory_query` / `inventory_procurement_ops` 解析 `projectGroups` → `categoryKeys`
+- `InventoryQueryPage`：`useInventoryProjectGroupsParam` + `ProjectGroupSearchSelect` `source="scoped"`
+- `ProcurementOpsPage`：同上
 
-## Steps
+## 测试
+`pnpm --filter @scm/web exec tsx --test server/lib/data-scope.test.ts server/lib/inventory-query-service.test.ts server/lib/procurement-ops-service.test.ts` — 24 pass
 
-1. `pnpm docker:build` — web/cron 镜像构建成功  
-2. `pnpm docker:start` — web Recreate → Healthy  
-3. `curl http://localhost:8081/api/health` — `status:ok`, `db:connected`
+## Docker
+已执行 `pnpm docker:up`
 
-## API 冒烟（admin 登录 cookie）
-
-| API | 结果 |
-|-----|------|
-| `GET /api/sales-forecast-versions?includeStats=1&statsScope=list&page=1&pageSize=20` | `{ items, total:34, page:1, pageSize:20 }`；items=20；`createdByName=系统管理员`；含 stats |
-| `GET /api/demand-plans?page=1&pageSize=20` | `{ items, total:17, page:1, pageSize:20 }`；`createdByName=系统管理员` |
-
-## UI 冒烟（浏览器 localhost:8081）
-
-| 页面 | 结果 |
-|------|------|
-| `/data/forecast` | 表头有「创建人」；显示系统管理员；分页「共 34 条 · 第 1 / 2 页 · 每页 20 条」 |
-| `/data/demand-plan` | 表头有「创建人」；显示系统管理员；默认每页 20（不再 500） |
-
-## Concerns
-
-- 工作区仍混有下载中心等未提交改动；本次 Docker 镜像包含整个工作区快照。
-- 未单独压测「改前 vs 改后」耗时；从请求形态看首屏已从最多 50+stats / 500 条降为 pageSize=20。
+## 未做
+无 commit；未动 Task 7（pools/transfer/unallocated）

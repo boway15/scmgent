@@ -311,7 +311,7 @@ describe('forecast-collaboration', () => {
   });
 
   it('expands ALL baseline platforms for multi-channel generation', () => {
-    assert.equal(resolveBaselineForecastPlatforms('ALL').length, 13);
+    assert.equal(resolveBaselineForecastPlatforms('ALL').length, 12);
     assert.deepEqual(resolveBaselineForecastPlatforms('AMAZON'), ['AMAZON']);
   });
 

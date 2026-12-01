@@ -16,12 +16,22 @@ import {
   inventoryRecords,
   inventorySalesCubeRows,
   inventorySalesCubeRuns,
+  inventorySalesDomesticSkus,
   inventorySnapshotRuns,
   salesHistory,
   skus,
   warehouses,
   type InventorySalesCubeMeta,
 } from '@scm/db';
+import {
+  buildDomesticSkuFact,
+  inactiveDomesticOverview,
+  isDomesticOverviewApplicable,
+  queryDomesticOverview,
+  summarizeDomesticSkuFacts,
+  type DomesticOverviewNumbers,
+  type DomesticSkuFact,
+} from './inventory-sales-domestic.js';
 import {
   allocateByShare,
   parseSharesFromSnapshot,
@@ -282,6 +292,25 @@ export function buildCubeRowsForSku(input: BuildCubeRowsForSkuInput): CubeRowFor
     riskThresholdsForWarehouse: input.riskThresholdsForWarehouse,
   });
   return rows;
+}
+
+export function assembleCubeSkuOutputs(input: {
+  cube: BuildCubeRowsForSkuInput;
+  qtyDomesticUnshipped: number;
+  networkSales30d: number;
+}): { rows: CubeRowForSku[]; domestic: DomesticSkuFact | null } {
+  return {
+    rows: buildCubeRowsForSku(input.cube),
+    domestic: buildDomesticSkuFact({
+      skuId: input.cube.skuId,
+      skuCode: input.cube.skuCode,
+      productScope: input.cube.productScope,
+      lifecycle: input.cube.lifecycle ?? null,
+      salesCountry: input.cube.salesCountry ?? null,
+      qtyDomesticUnshipped: input.qtyDomesticUnshipped,
+      networkSales30d: input.networkSales30d,
+    }),
+  };
 }
 
 /** 二次打标签：用同 SKU 各仓 coverDays 重新算 imbalance。 */
@@ -651,6 +680,7 @@ export async function rebuildInventorySalesCube(opts?: {
       qtyDomesticUnshipped: number;
       row: CubeRowForSku;
     }> = [];
+    const domesticFacts: DomesticSkuFact[] = [];
 
     for (const sku of skuMetas) {
       const share = parseSharesFromSnapshot(readTurnoverSnapshot(sku.encodingMeta));
@@ -690,37 +720,40 @@ export async function rebuildInventorySalesCube(opts?: {
         ? 'accessory'
         : 'goods';
 
-      const rows = buildCubeRowsForSku({
-        skuId: sku.id,
-        skuCode: sku.code,
-        productScope,
-        category: sku.category,
-        lifecycle: sku.lifecycle,
-        salesCountry: sku.salesCountry,
-        share,
-        overseasAvailable,
-        overseasInTransit,
-        nativeByWarehouse,
-        sales7d: sales.sales7d,
-        sales14d: sales.sales14d,
-        sales30d: sales.sales30d,
-        salesByRegion: sales.byRegion,
-        totalLeadDaysByWarehouse,
-        defaultTotalLeadDays: DEFAULT_TOTAL_LEAD_DAYS,
-        riskThresholdsForWarehouse: (warehouseCode) => {
-          const values = ruleResolvers.replenishment({
-            projectGroup: sku.projectGroup,
-            warehouse: warehouseCode,
-          }).values;
-          return {
-            overstockThresholdDays: values.overstockThresholdDays,
-            slowMovingDailyMax: values.slowMovingDailyMax,
-            slowMovingMinCoverageDays: values.slowMovingMinCoverageDays,
-          };
+      const assembled = assembleCubeSkuOutputs({
+        cube: {
+          skuId: sku.id,
+          skuCode: sku.code,
+          productScope,
+          category: sku.category,
+          lifecycle: sku.lifecycle,
+          salesCountry: sku.salesCountry,
+          share,
+          overseasAvailable,
+          overseasInTransit,
+          nativeByWarehouse,
+          sales7d: sales.sales7d,
+          sales14d: sales.sales14d,
+          sales30d: sales.sales30d,
+          salesByRegion: sales.byRegion,
+          totalLeadDaysByWarehouse,
+          defaultTotalLeadDays: DEFAULT_TOTAL_LEAD_DAYS,
+          riskThresholdsForWarehouse: (warehouseCode) => {
+            const values = ruleResolvers.replenishment({
+              projectGroup: sku.projectGroup,
+              warehouse: warehouseCode,
+            }).values;
+            return {
+              overstockThresholdDays: values.overstockThresholdDays,
+              slowMovingDailyMax: values.slowMovingDailyMax,
+              slowMovingMinCoverageDays: values.slowMovingMinCoverageDays,
+            };
+          },
         },
+        qtyDomesticUnshipped,
+        networkSales30d: sales.sales30d,
       });
-
-      for (const row of rows) {
+      for (const row of assembled.rows) {
         allRows.push({
           skuId: sku.id,
           skuCode: sku.code,
@@ -728,6 +761,7 @@ export async function rebuildInventorySalesCube(opts?: {
           row,
         });
       }
+      if (assembled.domestic) domesticFacts.push(assembled.domestic);
     }
 
     // 批量插入 rows
@@ -757,6 +791,22 @@ export async function rebuildInventorySalesCube(opts?: {
           sellThrough30d: r.row.sellThrough30d,
           primaryRisk: r.row.primaryRisk,
           riskTags: r.row.riskTags,
+        })),
+      );
+    }
+
+    for (let i = 0; i < domesticFacts.length; i += ROW_INSERT_CHUNK) {
+      const chunk = domesticFacts.slice(i, i + ROW_INSERT_CHUNK);
+      await db.insert(inventorySalesDomesticSkus).values(
+        chunk.map((fact) => ({
+          runId: run.id,
+          skuId: fact.skuId,
+          skuCode: fact.skuCode,
+          productScope: fact.productScope,
+          lifecycle: fact.lifecycle,
+          salesCountry: fact.salesCountry,
+          qtyDomesticUnshipped: fact.qtyDomesticUnshipped,
+          networkSales30d: fact.networkSales30d,
         })),
       );
     }
@@ -1267,13 +1317,19 @@ export type InventorySalesAnalyticsOverview = {
     sales7dSum: number;
     sales14dSum: number;
     sales30dSum: number;
-    avgCoverDays: number | null;
+    /** 有动销行的有效供给合计 ÷（这些行近 30 日销量 ÷ 30） */
+    weightedCoverDays: number | null;
+    /** 有动销行各自 cover_days 的中位数 */
+    medianCoverDays: number | null;
+    velocityQtySum: number;
+    noVelocityQtySum: number;
     withVelocityRowCount: number;
     stockoutRisk: number;
     slowMoving: number;
     imbalance: number;
     unallocated: number;
   };
+  domestic: DomesticOverviewNumbers;
   breakdowns: {
     byRisk: InventorySalesBreakdownBucket[];
     byWarehouse: InventorySalesBreakdownBucket[];
@@ -1348,12 +1404,25 @@ export async function getInventorySalesAnalyticsOverview(
       sales7dSum: 0,
       sales14dSum: 0,
       sales30dSum: 0,
-      avgCoverDays: null,
+      weightedCoverDays: null,
+      medianCoverDays: null,
+      velocityQtySum: 0,
+      noVelocityQtySum: 0,
       withVelocityRowCount: 0,
       stockoutRisk: 0,
       slowMoving: 0,
       imbalance: 0,
       unallocated: 0,
+    },
+    domestic: {
+      applicable: true,
+      qtySum: 0,
+      skuCount: 0,
+      weightedCoverDays: null,
+      medianCoverDays: null,
+      velocityQtySum: 0,
+      noVelocityQtySum: 0,
+      withVelocitySkuCount: 0,
     },
     breakdowns: {
       byRisk: [],
@@ -1371,7 +1440,14 @@ export async function getInventorySalesAnalyticsOverview(
   };
 
   const runId = await getLatestReadyRunId();
-  if (!runId) return empty;
+  if (!runId) {
+    return {
+      ...empty,
+      domestic: isDomesticOverviewApplicable(filters)
+        ? summarizeDomesticSkuFacts([])
+        : inactiveDomesticOverview(),
+    };
+  }
 
   const where = buildInventorySalesCubeWhere(runId, filters);
   const sumEffective = sql<string>`COALESCE(SUM(${inventorySalesCubeRows.effectiveQty}), 0)`;
@@ -1387,6 +1463,7 @@ export async function getInventorySalesAnalyticsOverview(
     lifecycleRows,
     coverBandRows,
     [runMeta],
+    domestic,
   ] = await Promise.all([
     db
       .select({
@@ -1395,7 +1472,10 @@ export async function getInventorySalesAnalyticsOverview(
         sales7dSum: sumSales7,
         sales14dSum: sumSales14,
         sales30dSum: sumSales30,
-        avgCoverDays: sql<string | null>`AVG(${inventorySalesCubeRows.coverDays})`,
+        velocityQtySum: sql<string>`COALESCE(SUM(${inventorySalesCubeRows.effectiveQty}) FILTER (WHERE ${inventorySalesCubeRows.coverDays} IS NOT NULL), 0)`,
+        noVelocityQtySum: sql<string>`COALESCE(SUM(${inventorySalesCubeRows.effectiveQty}) FILTER (WHERE ${inventorySalesCubeRows.coverDays} IS NULL), 0)`,
+        velocitySales30dSum: sql<string>`COALESCE(SUM(COALESCE(${inventorySalesCubeRows.sales30d}, 0)) FILTER (WHERE ${inventorySalesCubeRows.coverDays} IS NOT NULL), 0)`,
+        medianCoverDays: sql<string | null>`PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ${inventorySalesCubeRows.coverDays})`,
         withVelocityRowCount: count(
           sql`CASE WHEN ${inventorySalesCubeRows.coverDays} IS NOT NULL THEN 1 END`,
         ),
@@ -1472,14 +1552,17 @@ export async function getInventorySalesAnalyticsOverview(
       .from(inventorySalesCubeRuns)
       .where(eq(inventorySalesCubeRuns.id, runId))
       .limit(1),
+    queryDomesticOverview(runId, filters),
   ]);
 
-  const avgRaw = totalsRow?.avgCoverDays;
-  const avgCoverDays =
-    avgRaw == null || avgRaw === ''
+  const velocityQtySum = Number(totalsRow?.velocityQtySum ?? 0);
+  const velocitySales30dSum = Number(totalsRow?.velocitySales30dSum ?? 0);
+  const medianRaw = totalsRow?.medianCoverDays;
+  const medianCoverDays =
+    medianRaw == null || medianRaw === ''
       ? null
-      : Number.isFinite(Number(avgRaw))
-        ? Number(avgRaw)
+      : Number.isFinite(Number(medianRaw))
+        ? Number(medianRaw)
         : null;
 
   return {
@@ -1489,13 +1572,18 @@ export async function getInventorySalesAnalyticsOverview(
       sales7dSum: Number(totalsRow?.sales7dSum ?? 0),
       sales14dSum: Number(totalsRow?.sales14dSum ?? 0),
       sales30dSum: Number(totalsRow?.sales30dSum ?? 0),
-      avgCoverDays,
+      weightedCoverDays:
+        velocitySales30dSum > 0 ? (velocityQtySum * 30) / velocitySales30dSum : null,
+      medianCoverDays,
+      velocityQtySum,
+      noVelocityQtySum: Number(totalsRow?.noVelocityQtySum ?? 0),
       withVelocityRowCount: Number(totalsRow?.withVelocityRowCount ?? 0),
       stockoutRisk: Number(totalsRow?.stockoutRisk ?? 0),
       slowMoving: Number(totalsRow?.slowMoving ?? 0),
       imbalance: Number(totalsRow?.imbalance ?? 0),
       unallocated: Number(totalsRow?.unallocated ?? 0),
     },
+    domestic,
     breakdowns: {
       byRisk: mapBreakdownRows(
         riskRows.map((r) => ({ ...r, key: r.key ?? 'none' })),

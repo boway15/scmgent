@@ -1,6 +1,5 @@
 import { loadMergedPublishedForecastBySkuIds } from './forecast-published-resolve.js';
-import { publishedNetworkAvgDaily } from './alert-network-coverage.js';
-import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
+import { meanOfForecastPeriods } from './alert-network-coverage.js';
 import { getSkuNetworkPlanningView } from './inventory-planning-service.js';
 
 export type AlertPlanningEnrichment = {
@@ -46,9 +45,8 @@ async function runWithConcurrency<T>(
 function forecastAvgFromPublished(
   published: Awaited<ReturnType<typeof loadMergedPublishedForecastBySkuIds>>,
   skuId: string,
-  businessDateYmd: string,
 ): number | null {
-  return publishedNetworkAvgDaily(published.get(skuId), businessDateYmd);
+  return meanOfForecastPeriods(published.get(skuId)?.map);
 }
 
 /** 将规划详情视图映射为概览 enrichment（便于单测对齐口径） */
@@ -77,14 +75,13 @@ export function enrichmentFromPlanningView(
 
 /**
  * 与规划详情同口径：规划日均 / 建议补货量走 getSkuNetworkPlanningView；
- * 预测日均为已发布销售预测在业务日的前瞻日均（不经需求计划）。
+ * 预测日均为已发布销售预测全周期日均的算术平均（不经需求计划，只供展示）。
  */
 async function loadOne(
   skuId: string,
   published: Awaited<ReturnType<typeof loadMergedPublishedForecastBySkuIds>>,
-  businessDateYmd: string,
 ): Promise<AlertPlanningEnrichment> {
-  const forecastAvgDaily = forecastAvgFromPublished(published, skuId, businessDateYmd);
+  const forecastAvgDaily = forecastAvgFromPublished(published, skuId);
   try {
     const view = await getSkuNetworkPlanningView({ skuId });
     return enrichmentFromPlanningView(view, forecastAvgDaily);
@@ -115,11 +112,10 @@ export async function loadAlertPlanningEnrichmentBySkuIds(
 
   if (!missing.length) return result;
 
-  const businessDateYmd = getShanghaiBusinessDate();
   const published = await loadMergedPublishedForecastBySkuIds(missing);
 
   await runWithConcurrency(missing, CONCURRENCY, async (skuId) => {
-    const value = await loadOne(skuId, published, businessDateYmd);
+    const value = await loadOne(skuId, published);
     cache.set(skuId, { at: Date.now(), value });
     result.set(skuId, value);
   });

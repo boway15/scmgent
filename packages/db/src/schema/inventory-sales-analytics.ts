@@ -94,3 +94,27 @@ export const inventorySalesCubeRows = pgTable(
     skuIdx: index('inventory_sales_cube_rows_run_sku_idx').on(t.runId, t.skuCode),
   }),
 );
+
+export const inventorySalesDomesticSkus = pgTable(
+  'inventory_sales_domestic_skus',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => inventorySalesCubeRuns.id, { onDelete: 'cascade' }),
+    skuId: uuid('sku_id')
+      .notNull()
+      .references(() => skus.id),
+    skuCode: varchar('sku_code', { length: 64 }).notNull(),
+    productScope: varchar('product_scope', { length: 32 }).notNull(),
+    lifecycle: varchar('lifecycle', { length: 64 }),
+    salesCountry: varchar('sales_country', { length: 64 }),
+    qtyDomesticUnshipped: integer('qty_domestic_unshipped').notNull(),
+    networkSales30d: integer('network_sales_30d').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniq: uniqueIndex('inventory_sales_domestic_skus_run_sku_uidx').on(t.runId, t.skuId),
+    runIdx: index('inventory_sales_domestic_skus_run_idx').on(t.runId),
+  }),
+);

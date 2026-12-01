@@ -1,53 +1,68 @@
-# Task 1 报告：月版本列表服务端分页 + createdByName
+# Task 1 报告：国内事实与天数纯函数
 
-## Status: DONE
+## Status
 
-## 变更摘要
+实现与测试已完成；提交因 Git 未配置 `user.name` / `user.email` 失败（两文件已暂存）。
 
-### `apps/web/server/lib/forecast-version.ts`
+## 实现内容
 
-1. **`ForecastVersionListItem`** 增加 `createdByName: string | null`。
-2. **`toVersionListItem`**：映射 `createdByName: version.createdByName ?? null`；入参改为窄行类型 `ForecastVersionListRow`（兼容全表行与分页 select）。
-3. **新增 `listForecastVersionsPage`**：
-   - `parseListPagination` 处理 `page` / `pageSize`（默认 1 / 20，上限 100）。
-   - 可选 `status`、`q`（`versionNo` / `versionName` / `station` `ilike`）。
-   - `leftJoin(users)` → `createdByName: users.name`。
-   - 并行 count + 分页列表；`orderBy(createdAt desc)`。
-   - `includeStats === false` 时跳过 `loadVersionStatsMap`，items 使用 `emptyVersionStats()`。
-   - 返回 `{ items, total, page, pageSize }`。
-4. **保留** `listForecastVersions`、`listForecastVersionsWithStats`（其它路径仍可用；列表项亦带 `createdByName: null`）。
-5. **`getForecastVersionWithStats`** 未 join 用户，列表项 `createdByName` 为 `null`（符合 brief）。
+在 `apps/web/server/lib/inventory-sales-domestic.ts` 中新增纯函数与类型：
 
-### `apps/web/server/routes/sales-forecast.ts`
+| 导出 | 说明 |
+|------|------|
+| `DomesticSkuFact` | 单 SKU 国内未发运事实 |
+| `DomesticOverviewNumbers` | 国内概览汇总数字 |
+| `DomesticSkuFilter` | 筛选器类型（供后续任务） |
+| `buildDomesticSkuFact` | 构建事实；`qtyDomesticUnshipped <= 0` 返回 `null` |
+| `summarizeDomesticSkuFacts` | 汇总数量、SKU 数、有销量 SKU 数、平均覆盖天数 |
+| `inactiveDomesticOverview` | 不适用时的空概览 |
+| `isDomesticOverviewApplicable` | 仅有非空仓库或履约区域时返回 `false` |
 
-- `GET /sales-forecast-versions` 改调 `listForecastVersionsPage`，响应为分页 JSON（非裸数组）。
-- 查询参数：`status`、`q`、`page`、`pageSize`、`includeStats`（`=== '1'`）、`statsScope`（`full` | 默认 `list`）。
-- 移除路由层对 `listForecastVersions` / `listForecastVersionsWithStats` 的引用；改为导入 `listForecastVersionsPage`、`ForecastVersionStatus`。
+未 import `@scm/db`；未改动 cube、schema、页面或 spec。
 
-## 类型检查
+## 测试命令与结果
 
-命令：`pnpm --filter @scm/web exec tsc -p tsconfig.node.json --noEmit`
+### TDD RED
 
-- **与本任务相关**：`forecast-version.ts` 分页/toVersionListItem 相关错误已清零。
-- **仓库既有**：全量 `tsc` 仍有大量历史错误（含 `sales-forecast.ts` 下载中心等未提交改动、`forecast-version.ts` L818 `getOrCreateDraftVersion({ station })` 等），非本任务引入。
+```bash
+pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts
+```
 
-## 前端破坏（Task 3/4 处理）
+- **结果**：失败（exit 1）
+- **原因**：`ERR_MODULE_NOT_FOUND`，找不到 `./inventory-sales-domestic.js`（实现文件尚未创建）
 
-| 调用方 | 问题 |
-|--------|------|
-| `api.getSalesForecastVersions` | 仍期望 `ForecastVersionListItem[]` / `ForecastVersionBasic[]`，未传 `page`/`pageSize`，未读 `items` |
-| `SalesForecastListPage` | 本地 filter/slice；需改真分页 |
-| `ForecastStrategySection` | `getSalesForecastVersions({ status: 'draft' })` 需读 `items` |
-| `SalesForecastVersionDetailPage` | `status: 'published'` 需分页参数 + `items` |
+### TDD GREEN
 
-## 自检
+同上命令。
 
-- [x] 无 DB migration
-- [x] 未 git commit / stage
-- [x] 未改动无关 download-center 逻辑（仅替换版本列表 GET 块与 forecast-version 库函数）
-- [x] `includeStats=false` 不跑 stats 聚合
-- [x] stats 仅当前页 version ids（`includeStats=true` 时）
+- **结果**：通过（exit 0）
+- **输出摘要**：3 suites、4 tests、0 fail
+  - `buildDomesticSkuFact` — keeps network sales and drops zero qty
+  - `summarizeDomesticSkuFacts` — averages per-SKU cover… / returns null days…
+  - `isDomesticOverviewApplicable` — turns off only for warehouse or fulfillment region
 
-## Commits
+## 变更文件
 
-无（按用户要求）
+| 文件 | 操作 |
+|------|------|
+| `apps/web/server/lib/inventory-sales-domestic.ts` | 新建 |
+| `apps/web/server/lib/inventory-sales-domestic.test.ts` | 新建 |
+
+## 自评
+
+- **完整性**：与 brief 中接口、公式及边界行为一致（零数量丢弃、零销量不参与平均覆盖天数、空白仓库码视为未选）。
+- **YAGNI**：无 DB、无额外 helper；`DomesticSkuFilter` 仅作类型占位。
+- **测试**：覆盖 fact 构建、汇总两种天数场景、适用性开关与 `inactiveDomesticOverview` 快照。
+
+## Concerns
+
+1. **Git 提交跳过**：`git commit` 因 `Author identity unknown` 失败；未修改 git config，两文件仍处于 staged 状态。需在本机配置 `user.name` / `user.email` 后执行：
+   ```bash
+   git commit -m "feat: add domestic factory cover-day calculations"
+   ```
+2. Brief 写「3 个用例」，实际 node:test 为 **4 个 test**（3 个 `describe` suite），与 brief 给出的测试文件一致。
+
+## Commit
+
+- **预期**：`feat: add domestic factory cover-day calculations`
+- **实际**：未生成 commit（见 Concerns）

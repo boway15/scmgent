@@ -12,12 +12,14 @@ describe('forecast-seasonality-horizon', () => {
     const cells = buildHorizonCellsForDimension(byMonth, 2, new Date('2026-06-15T00:00:00Z'));
 
     assert.equal(cells.length, 2);
-    assert.equal(cells[0]!.monthLabel, '2026-07');
-    assert.equal(cells[0]!.seasonalityFactor, 1.2);
-    assert.equal(cells[0]!.combinedFactor, 1.3);
-    assert.equal(cells[0]!.wasClipped, true);
-    assert.equal(cells[1]!.monthLabel, '2026-08');
-    assert.equal(cells[1]!.combinedFactor, 0.9);
+    assert.equal(cells[0]!.monthLabel, '2026-06');
+    assert.equal(cells[0]!.seasonalityFactor, 1);
+    assert.equal(cells[0]!.combinedFactor, 1);
+    assert.equal(cells[0]!.wasClipped, false);
+    assert.equal(cells[1]!.monthLabel, '2026-07');
+    assert.equal(cells[1]!.seasonalityFactor, 1.2);
+    assert.equal(cells[1]!.combinedFactor, 1.15);
+    assert.equal(cells[1]!.wasClipped, true);
   });
 
   it('builds historical cells replaying factors month by month', () => {

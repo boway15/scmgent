@@ -28,6 +28,8 @@ import {
   createWarehouseLabelResolver,
   extractSkuCodeFromMirrorRow,
   feishuFollowUpRowsToDraftInputs,
+  followUpDisplayQtyKey,
+  indexFollowUpDisplayQtys,
 } from './procurement-feishu-supply.js';
 import {
   DEFAULT_INBOUND_BUFFER_DAYS,
@@ -458,7 +460,7 @@ export async function listSupplyLots(params: {
   const offset = params.offset ?? 0;
   const where = buildSupplyLotConditions(params);
 
-  return db
+  const rows = await db
     .select({
       id: inventorySupplyLots.id,
       skuId: inventorySupplyLots.skuId,
@@ -487,6 +489,71 @@ export async function listSupplyLots(params: {
     .orderBy(desc(inventorySupplyLots.updatedAt))
     .limit(limit)
     .offset(offset);
+  return attachFollowUpDisplayQtys(rows);
+}
+
+function mirrorRowData(raw: unknown): Record<string, string> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, string>;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return {};
+}
+
+/** 国内未发行补上跟单镜像里的未调拨数量、未入库数量。有效库存是批次 qty（未入库）。 */
+async function attachFollowUpDisplayQtys<
+  T extends { pool: string; sourceDocNo: string | null; skuCode: string },
+>(lots: T[]): Promise<Array<T & { untransferredQty: number | null; unreceivedQty: number | null }>> {
+  const empty = lots.map((lot) => ({ ...lot, untransferredQty: null, unreceivedQty: null }));
+  const docNos = [
+    ...new Set(
+      lots
+        .filter((lot) => lot.pool === 'local' && lot.sourceDocNo?.trim())
+        .map((lot) => lot.sourceDocNo!.trim()),
+    ),
+  ];
+  if (docNos.length === 0) return empty;
+
+  const queryResult = await db.execute(sql`
+    SELECT CASE
+      WHEN jsonb_typeof(row_data) = 'string' THEN (row_data #>> '{}')::jsonb
+      ELSE row_data
+    END AS "rowData"
+    FROM procurement_list_rows
+    WHERE list_type = 'purchase_follow_up'
+      AND (
+        CASE
+          WHEN jsonb_typeof(row_data) = 'string' THEN (row_data #>> '{}')::jsonb
+          ELSE row_data
+        END
+      )->>'需求单号' IN (${sql.join(
+        docNos.map((docNo) => sql`${docNo}`),
+        sql`, `,
+      )})
+  `);
+  const index = indexFollowUpDisplayQtys(
+    Array.from(queryResult as unknown as Array<{ rowData: unknown }>).map((row) => ({
+      rowData: mirrorRowData(row.rowData),
+    })),
+  );
+  return lots.map((lot) => {
+    if (lot.pool !== 'local' || !lot.sourceDocNo?.trim()) {
+      return { ...lot, untransferredQty: null, unreceivedQty: null };
+    }
+    const found = index.get(followUpDisplayQtyKey(lot.sourceDocNo, lot.skuCode));
+    return {
+      ...lot,
+      untransferredQty: found?.untransferredQty ?? null,
+      unreceivedQty: found?.unreceivedQty ?? null,
+    };
+  });
 }
 
 export async function updateLocalLotDates(params: {
@@ -685,6 +752,8 @@ const BATCH_EXPORT_HEADERS = [
   '目的仓',
   '池',
   '数量',
+  '未调拨数量',
+  '未入库数量',
   '生产状态',
   '可出货日',
   '预计可售日',
@@ -724,6 +793,8 @@ function supplyLotRowToCsvRow(row: Awaited<ReturnType<typeof listSupplyLots>>[nu
     row.warehouseCode,
     POOL_LABEL[row.pool as keyof typeof POOL_LABEL] ?? row.pool,
     row.qty,
+    row.untransferredQty ?? '',
+    row.unreceivedQty ?? '',
     row.productionStatus ?? '',
     row.shipReadyAt ?? '',
     row.availableAt ?? '',

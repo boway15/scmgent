@@ -33,7 +33,7 @@ const SECTIONS: HelpSection[] = [
         <li>
           <Link to="/inventory/overview?import=1" className="text-primary hover:underline">库存周转</Link>
           导入库存周转 xlsx，再在{' '}
-          <Link to="/data/sales?import=1" className="text-primary hover:underline">销量历史</Link>
+          <Link to="/data/sales?import=1" className="text-primary hover:underline">销售历史</Link>
           导入日销量宽表 CSV；样例见 <code className="rounded bg-muted px-1">docs/samples/import-fob/</code> 与{' '}
           <code className="rounded bg-muted px-1">docs/samples/xiaoshou/</code>。
         </li>
@@ -212,12 +212,12 @@ const SECTIONS: HelpSection[] = [
             ：库存周转 xlsx（大表后台导入）
           </li>
           <li>
-            <Link to="/data/sales?import=1" className="text-primary hover:underline">销量历史</Link>
+            <Link to="/data/sales?import=1" className="text-primary hover:underline">销售历史</Link>
             ：xiaoshou 日销量宽表
           </li>
           <li>
             <Link to="/data/forecast" className="text-primary hover:underline">销售预测</Link>
-            ：销量历史等见上文；<strong>运营校准 CSV 导入</strong>见{' '}
+            ：销售历史等见上文；<strong>运营校准 CSV 导入</strong>见{' '}
             <a href="#forecast-review" className="text-primary hover:underline">§9 销售预测与运营校准</a>
           </li>
           <li>
@@ -331,7 +331,7 @@ const SECTIONS: HelpSection[] = [
         </div>
         <div>
           <dt className="font-medium text-text-main">补货建议为空？</dt>
-          <dd className="mt-1 text-text-sub">确认已有销量历史与安全库存；检查 SKU 是否为绿灯；黄灯需同 SPU 红灯 SKU 低于 ROP。</dd>
+          <dd className="mt-1 text-text-sub">确认已有销售历史与安全库存；检查 SKU 是否为绿灯；黄灯需同 SPU 红灯 SKU 低于 ROP。</dd>
         </div>
         <div>
           <dt className="font-medium text-text-main">菜单看不到某功能？</dt>

@@ -10,7 +10,9 @@ import {
 } from 'recharts';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
+  buildForecastChartRows,
   dashboardSeasonalityClipLabel,
+  recentOneStepForecasts,
   trendSeasonalForecast,
   trendSeasonalPanelTag,
   trendSeasonalRowBasis,
@@ -39,6 +41,42 @@ function pctTone(n: number | null): string {
   if (n > 0) return 'text-red-600';
   if (n < 0) return 'text-green-600';
   return 'text-text-main';
+}
+
+function vsActualPct(forecast: number, actual: number): number | null {
+  if (!actual) return null;
+  return ((forecast - actual) / actual) * 100;
+}
+
+function ForecastTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ dataKey?: unknown; value?: unknown }>;
+  label?: unknown;
+}) {
+  if (!active || !payload?.length) return null;
+  const read = (key: string): number | null => {
+    const row = payload.find((item) => item.dataKey === key);
+    if (row?.value == null || row.value === '') return null;
+    const n = Number(row.value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const actual = read('actual');
+  const forecast = read('forecast');
+  const gap = actual != null && forecast != null ? vsActualPct(forecast, actual) : null;
+  return (
+    <div className="rounded-md border border-border bg-card px-3 py-2 text-xs shadow-sm">
+      <p className="mb-1 font-medium text-text-main">{String(label ?? '')}</p>
+      {actual != null && <p className="text-text-sub">历史实际：{fmtQty(actual)} 件</p>}
+      {forecast != null && <p className="text-text-sub">模型预估：{fmtQty(forecast)} 件</p>}
+      {gap != null && (
+        <p className={pctTone(gap)}>预估较实际 {fmtPct(gap)}</p>
+      )}
+    </div>
+  );
 }
 
 const MONTH_NAME = [
@@ -90,26 +128,31 @@ export function ForecastPanel({
   );
 
   const hasSeries = series.length > 0 && periods.length > 0;
+  const now = new Date();
   const f = hasSeries
-    ? trendSeasonalForecast(series, periods, horizon, isWeek, new Date(), inherited, openMonth)
+    ? trendSeasonalForecast(series, periods, horizon, isWeek, now, inherited, openMonth)
     : null;
   const fc = f?.fc ?? [];
   const lastActual = f?.last ?? 0;
   const trainingEndLabel = f?.trainingEndLabel ?? periods[periods.length - 1] ?? '';
-  const trainingEndIdx = trainingEndLabel ? periods.indexOf(trainingEndLabel) : periods.length - 1;
-
-  const chartData = [
-    ...periods.map((period, i) => ({
-      period,
-      actual: series[i] ?? 0,
-      forecast: i === trainingEndIdx ? lastActual : null,
-    })),
-    ...fc.map((p) => ({
-      period: p.ym,
-      actual: null as number | null,
-      forecast: p.val,
-    })),
-  ];
+  const backcast = hasSeries
+    ? recentOneStepForecasts(series, periods, isWeek, now, inherited, isWeek ? 8 : 6)
+    : [];
+  const chartData = buildForecastChartRows({
+    periods,
+    series,
+    future: fc,
+    backcast,
+  });
+  const latestReview = [...backcast].reverse().find((point) => {
+    const idx = periods.indexOf(point.ym);
+    return idx >= 0 && (series[idx] ?? 0) > 0;
+  });
+  const latestReviewActual = latestReview
+    ? (series[periods.indexOf(latestReview.ym)] ?? 0)
+    : 0;
+  const latestReviewGap =
+    latestReview && latestReviewActual > 0 ? vsActualPct(latestReview.val, latestReviewActual) : null;
 
   const tableRows = f
     ? fc.map((p, i) => {
@@ -203,6 +246,7 @@ export function ForecastPanel({
         <p className="text-sm text-amber-800">
           看板粗估，非系统发布预测
           {scope === 'all' ? ' · 基于全量数据' : ' · 随上方筛选变化'}
+          。已结束月份的虚线是不含该月实际的一步回看，过月后仍保留，用来对照偏差。
         </p>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -213,11 +257,7 @@ export function ForecastPanel({
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="period" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
                 <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => fmtQty(Number(v))} />
-                <Tooltip
-                  formatter={(value, name) =>
-                    value == null ? ['—', String(name)] : [`${fmtQty(Number(value))} 件`, String(name)]
-                  }
-                />
+                <Tooltip content={(props) => <ForecastTooltip {...props} />} />
                 <Legend />
                 <Line
                   type="monotone"
@@ -246,6 +286,13 @@ export function ForecastPanel({
             </p>
           )}
         </div>
+
+        {latestReview && (
+          <p className="text-xs text-text-sub">
+            {latestReview.ym} 回看：模型预估 {fmtQty(latestReview.val)} 件，实际 {fmtQty(latestReviewActual)} 件
+            {latestReviewGap == null ? '。' : `，预估较实际 ${fmtPct(latestReviewGap)}。`}
+          </p>
+        )}
 
         <div className="overflow-auto rounded-md border border-border">
           <table className="w-full border-collapse text-sm">

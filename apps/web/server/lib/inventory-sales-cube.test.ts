@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  assembleCubeSkuOutputs,
   buildCubeRowsForSku,
   assertNoRunningCube,
   resolveSalesWindowAsOf,
@@ -217,6 +218,37 @@ describe('buildCubeRowsForSku', () => {
     assert.equal(de.sales30d, 50);
     assert.equal(east.qtyAvailable, 60);
     assert.equal(de.qtyAvailable, 40);
+  });
+});
+
+describe('assembleCubeSkuOutputs', () => {
+  it('keeps domestic qty when the SKU has no warehouse row', () => {
+    const assembled = assembleCubeSkuOutputs({
+      cube: baseInput({
+        share: { method: 'unallocated', shareSum: 0, shareSumWarning: false, weights: [] },
+        overseasAvailable: 0,
+        overseasInTransit: 0,
+        nativeByWarehouse: new Map([
+          ['IN-PRODUCTION', { qtyAvailable: 0, qtyInTransit: 0, qtyInProduction: 15 }],
+        ]),
+        sales30d: 40,
+      }),
+      qtyDomesticUnshipped: 15,
+      networkSales30d: 90,
+    });
+    assert.equal(assembled.rows.length, 0);
+    assert.equal(assembled.domestic?.qtyDomesticUnshipped, 15);
+    assert.equal(assembled.domestic?.networkSales30d, 90);
+  });
+
+  it('drops a zero domestic qty even when warehouse rows exist', () => {
+    const assembled = assembleCubeSkuOutputs({
+      cube: baseInput({}),
+      qtyDomesticUnshipped: 0,
+      networkSales30d: 100,
+    });
+    assert.equal(assembled.rows.length, 2);
+    assert.equal(assembled.domestic, null);
   });
 });
 

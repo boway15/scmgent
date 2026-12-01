@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   effectiveDemandDaily,
+  meanOfCurrentWindow,
   monthMapFromRows,
   networkConsensusForecastRecord,
   resolvePlanningDemandFromInputs,
   warehouseConsensusForecastMap,
 } from './demand-plan-resolve.js';
+import { addIsoWeeks, isoWeekKeyFromUtcDate } from './planning-calendar.js';
 
 const stationForecastMap = new Map<string, number>([
   ['2026-08', 7],
@@ -37,6 +39,7 @@ function baseInput(
     demandRows,
     championWarehouseRows,
     stationForecastMap,
+    asOf: new Date('2026-08-15T04:00:00.000Z'),
     ...overrides,
   };
 }
@@ -196,38 +199,81 @@ describe('resolvePlanningDemandFromInputs', () => {
     assert.deepEqual(result.flags, ['demand_missing_fallback_forecast']);
   });
 
-  it('uses mean of last three positive demand values as fallbackDaily on pilot hit', () => {
+  it('averages the current month and the next five, including zeros and skipping months outside the window', () => {
     const result = resolvePlanningDemandFromInputs(
       baseInput({
         pilotEnabled: true,
         adoptionSource: 'demand_plan',
         hasShare: true,
+        asOf: new Date('2026-06-15T04:00:00.000Z'),
         demandRows: [
+          { period: '2026-05', systemDailyAvg: 99, manualDailyAvg: null },
           { period: '2026-06', systemDailyAvg: 10, manualDailyAvg: null },
           { period: '2026-07', systemDailyAvg: 0, manualDailyAvg: null },
           { period: '2026-08', systemDailyAvg: 20, manualDailyAvg: null },
           { period: '2026-09', systemDailyAvg: 30, manualDailyAvg: null },
           { period: '2026-10', systemDailyAvg: 40, manualDailyAvg: null },
+          { period: '2026-11', systemDailyAvg: 50, manualDailyAvg: null },
+          { period: '2026-12', systemDailyAvg: 77, manualDailyAvg: null },
         ],
       }),
     );
     assert.equal(result.source, 'demand_plan');
-    assert.equal(result.fallbackDaily, 30);
+    assert.equal(result.fallbackDaily, 25);
   });
 
-  it('uses mean of last three positive station values as fallbackDaily on forecast', () => {
+  it('averages the current week and the next five on a weekly demand plan', () => {
+    const asOf = new Date('2026-03-02T04:00:00.000Z');
+    const start = isoWeekKeyFromUtcDate(asOf);
+    const weeks = Array.from({ length: 7 }, (_, offset) => addIsoWeeks(start, offset));
+    const dailies = [1, 2, 0, 4, 5, 6, 99];
+    const result = resolvePlanningDemandFromInputs(
+      baseInput({
+        pilotEnabled: true,
+        adoptionSource: 'demand_plan',
+        hasShare: true,
+        asOf,
+        demandRows: weeks.map((period, index) => ({
+          period,
+          systemDailyAvg: dailies[index]!,
+          manualDailyAvg: null,
+        })),
+      }),
+    );
+    assert.equal(result.fallbackDaily, 3);
+  });
+
+  it('averages only months present in the current window on forecast', () => {
     const station = new Map<string, number>([
+      ['2026-05', 99],
       ['2026-06', 4],
       ['2026-07', 0],
       ['2026-08', 6],
       ['2026-09', 8],
       ['2026-10', 10],
+      ['2026-11', 12],
     ]);
     const result = resolvePlanningDemandFromInputs(
-      baseInput({ stationForecastMap: station, hasShare: false, championWarehouseRows: [] }),
+      baseInput({
+        stationForecastMap: station,
+        hasShare: false,
+        championWarehouseRows: [],
+        asOf: new Date('2026-06-15T04:00:00.000Z'),
+      }),
     );
     assert.equal(result.source, 'forecast');
-    assert.equal(result.fallbackDaily, 8);
+    assert.equal(result.fallbackDaily, (4 + 0 + 6 + 8 + 10 + 12) / 6);
+  });
+
+  it('uses zero fallbackDaily when the window has no periods', () => {
+    const result = meanOfCurrentWindow(
+      new Map([
+        ['2026-08', 2],
+        ['2026-09', 3],
+      ]),
+      new Date('2027-06-15T04:00:00.000Z'),
+    );
+    assert.equal(result, 0);
   });
 
   it('uses zero fallbackDaily when station map has no positive values', () => {

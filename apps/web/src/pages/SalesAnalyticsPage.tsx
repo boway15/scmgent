@@ -374,7 +374,7 @@ export function SalesAnalyticsPage() {
   if (statusQuery.isError) {
     return (
       <div className="space-y-4">
-        <PageHeader title="销售分析看板" />
+        <PageHeader title="趋势看板" />
         <Card>
           <CardContent className="space-y-3 pt-6">
             <p className="text-sm text-red-600">
@@ -391,7 +391,7 @@ export function SalesAnalyticsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="销售分析看板">
+      <PageHeader title="趋势看板">
         <div className="flex flex-wrap items-center justify-end gap-3">
           <p className="text-sm text-text-sub">{subtitle}</p>
           <Button type="button" disabled={busy} onClick={() => rebuild.mutate()}>

@@ -11,7 +11,7 @@ describe('normalizeProcurementRowData', () => {
     const encoded = JSON.stringify({
       SKU: 'A1',
       单据状态: '待入库',
-      未调拨数量: '5',
+      未入库数量: '5',
       需求单号: 'REQ-9',
       预计货好时间: '2026-12-15',
     });
@@ -135,7 +135,7 @@ describe('buildStockPositionFromSources', () => {
         rows: [{ skuCode: 'A1', payload: { SKU: 'A1', 调拨数量: '3', 目的仓: '美东' } }],
       },
       followUpRows: [
-        { sourceRef: '1', rowData: { SKU: 'A1', 单据状态: '生产中', 未调拨数量: '4' } },
+        { sourceRef: '1', rowData: { SKU: 'A1', 单据状态: '生产中', 未入库数量: '4' } },
         { sourceRef: '2', rowData: { SKU: 'A1', 单据状态: '已退货', 未调拨数量: '9' } },
       ],
       resolveWarehouse,

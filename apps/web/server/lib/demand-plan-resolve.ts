@@ -1,3 +1,5 @@
+import { addIsoWeeks, isIsoWeekPeriod, isoWeekKeyFromUtcDate, shanghaiCalendarParts } from './planning-calendar.js';
+
 export type PlanningDemandFlag =
   | 'pilot_hit'
   | 'fallback_forecast'
@@ -34,7 +36,12 @@ type ResolvePlanningDemandInput = {
   stationForecastMap: Map<string, number>;
   /** 网络级（ALL）规划：直接使用全站预测，不按仓拆分也不标 no_share */
   networkScope?: boolean;
+  /** 规划日均窗口的锚点。缺省为当前时间，按上海日历取当前月或 ISO 周。 */
+  asOf?: Date;
 };
+
+/** 规划日均窗口：当前周期 + 其后 5 个周期。 */
+export const PLANNING_AVG_WINDOW_PERIODS = 6;
 
 export function effectiveDemandDaily(
   systemDailyAvg: number,
@@ -55,7 +62,6 @@ function championMapFromRows(rows: ChampionRow[]): Map<string, number> {
   return new Map(rows.map((row) => [row.period, row.daily]));
 }
 
-/** 按周期 key 排序后，最近 3 个正值的均值；没有正值时为 0。 */
 /** 全网看板曲线：已采纳需求计划优先，否则保持已发布预测。 */
 export function networkConsensusForecastRecord(input: {
   source: 'demand_plan' | 'forecast';
@@ -82,6 +88,7 @@ export function warehouseConsensusForecastMap(input: {
   return input.shareScaledForecast;
 }
 
+/** 按周期 key 排序后，最近 3 个正值的均值；没有正值时为 0。预测期结束后的可售天数兜底仍用这个，不用于规划日均。 */
 export function meanOfLastThreePositive(map: Map<string, number>): number {
   const positives = [...map.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
@@ -92,6 +99,52 @@ export function meanOfLastThreePositive(map: Map<string, number>): number {
   }
   const lastThree = positives.slice(-3);
   return lastThree.reduce((sum, value) => sum + value, 0) / lastThree.length;
+}
+
+function shiftMonthKey(year: number, month: number, offset: number): string {
+  const date = new Date(Date.UTC(year, month - 1 + offset, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function curveUsesIsoWeeks(map: Map<string, number>): boolean {
+  for (const key of map.keys()) {
+    if (isIsoWeekPeriod(key)) return true;
+    if (/^\d{4}-\d{2}$/.test(key)) return false;
+  }
+  return false;
+}
+
+function windowPeriodKeys(map: Map<string, number>, asOf: Date, windowSize: number): string[] {
+  if (curveUsesIsoWeeks(map)) {
+    const { year, month, day } = shanghaiCalendarParts(asOf);
+    const start = isoWeekKeyFromUtcDate(new Date(Date.UTC(year, month - 1, day)));
+    return Array.from({ length: windowSize }, (_, offset) => addIsoWeeks(start, offset));
+  }
+  const { year, month } = shanghaiCalendarParts(asOf);
+  return Array.from({ length: windowSize }, (_, offset) => shiftMonthKey(year, month, offset));
+}
+
+/**
+ * 规划日均：当前周期起连续 windowSize 个周期的算术平均。
+ * 窗口里有键的周期都计入，含 0；没有键的周期不补 0。一个都没有时为 0。
+ */
+export function meanOfCurrentWindow(
+  map: Map<string, number>,
+  asOf: Date = new Date(),
+  windowSize = PLANNING_AVG_WINDOW_PERIODS,
+): number {
+  if (windowSize <= 0 || map.size === 0) return 0;
+  let sum = 0;
+  let count = 0;
+  for (const key of windowPeriodKeys(map, asOf, windowSize)) {
+    if (!map.has(key)) continue;
+    const value = map.get(key) ?? 0;
+    if (!Number.isFinite(value)) continue;
+    sum += value;
+    count += 1;
+  }
+  if (count === 0) return 0;
+  return sum / count;
 }
 
 /** 预测口径：物理仓按销售占比拆全站预测；无占比回退全站并标 no_share */
@@ -111,7 +164,7 @@ function forecastFallback(
     championMap,
     source: 'forecast',
     flags: outFlags,
-    fallbackDaily: meanOfLastThreePositive(demandMap),
+    fallbackDaily: meanOfCurrentWindow(demandMap, input.asOf),
   };
 }
 
@@ -143,6 +196,6 @@ export function resolvePlanningDemandFromInputs(
       : new Map<string, number>(),
     source: 'demand_plan',
     flags,
-    fallbackDaily: meanOfLastThreePositive(demandMap),
+    fallbackDaily: meanOfCurrentWindow(demandMap, input.asOf),
   };
 }

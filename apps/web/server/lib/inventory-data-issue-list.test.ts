@@ -24,7 +24,7 @@ test('buildInventoryDataIssueExportCsv maps labels and erp hints', () => {
     },
   ]);
   assert.equal(headers[0], '问题类型');
-  assert.equal(bodyRows[0]?.[0], '未分仓');
+  assert.equal(bodyRows[0]?.[0], '未分仓（历史）');
   assert.equal(bodyRows[0]?.[7], '待跟进');
   assert.match(String(bodyRows[0]?.[8]), /迅捷/);
 });

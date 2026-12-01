@@ -44,8 +44,10 @@ import {
   parseRecommendYesNoQuery,
 } from '../lib/alert-recommendation-filter.js';
 import { loadAlertPlanningEnrichmentBySkuIds } from '../lib/alert-planning-enrichment.js';
+import { loadPublishedForecastBreakdown } from '../lib/published-forecast-breakdown.js';
 import {
   filterRowsByProjectGroupScope,
+  isSkuIdInProjectGroupScope,
   resolveLogicalProjectGroupCategoryFilter,
   resolveRequestProjectGroupScope,
   skuCategoryKeysInCondition,
@@ -606,6 +608,7 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         ...row,
         grain,
         localQty: supply?.localQty ?? null,
+        awaitingInboundQty: supply?.awaitingInboundQty ?? 0,
         overseasQty: supply?.overseasQty ?? null,
         inTransitQty: supply?.inTransitQty ?? null,
         futureNeedQty:
@@ -738,6 +741,7 @@ function dedupeAlertsBySku<T extends { skuId: string; level: string | null }>(ro
     return {
       ...row,
       localQty: supply?.localQty ?? null,
+      awaitingInboundQty: supply?.awaitingInboundQty ?? 0,
       overseasQty: supply?.overseasQty ?? null,
       inTransitQty: supply?.inTransitQty ?? null,
       futureNeedQty: supply?.futureNeedQty ?? null,
@@ -766,6 +770,19 @@ function dedupeAlertsBySku<T extends { skuId: string; level: string | null }>(ro
     pageSize,
     openCount: openCountRow[0]?.count ?? 0,
   });
+});
+
+/** 库存概览「预测日均」明细：已发布销售预测的全周期，按销售区域 × 平台拆开。 */
+alertRoutes.get('/alerts/skus/:skuId/published-forecast', requireMenu('inventory.alert'), async (c) => {
+  const skuId = c.req.param('skuId')?.trim();
+  if (!skuId) return c.json({ error: '缺少 SKU' }, 400);
+  const scope = await resolveRequestProjectGroupScope(c);
+  if (!(await isSkuIdInProjectGroupScope(skuId, scope))) {
+    return c.json({ error: 'SKU 不存在' }, 404);
+  }
+  const breakdown = await loadPublishedForecastBreakdown(skuId);
+  if (!breakdown) return c.json({ error: 'SKU 不存在' }, 404);
+  return c.json(breakdown);
 });
 
 /** 按 SKU 异步补齐规划列，避免拖慢主列表 */

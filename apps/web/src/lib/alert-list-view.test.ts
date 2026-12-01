@@ -39,6 +39,7 @@ const baseItem = {
   shipQty: null,
   shipWindowCovered: false,
   localQty: 1,
+  awaitingInboundQty: 12,
   inTransitQty: 2,
   overseasQty: 3,
   onHandCoverageDays: 4,
@@ -87,6 +88,7 @@ describe('planning metric export', () => {
     assert.equal(skuRow[8], '销售预测');
     assert.equal(skuRow[9], '4');
     assert.deepEqual(skuRow.slice(-4), ['1.25', '2.5', '120', '-']);
+    assert.equal(whRow[8], '12');
     assert.deepEqual(whRow.slice(-4), ['1.25', '2.5', '120', '-']);
   });
 });

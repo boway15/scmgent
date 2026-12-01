@@ -346,7 +346,7 @@ export function factoryStageFromFollowUpStatus(
   return 'factory_pending';
 }
 
-/** 国内未发：仅待入库 / 部分入库 / 生产中；不指定物理仓。 */
+/** 国内未发：仅待入库 / 部分入库 / 生产中，数量取未入库；不指定物理仓。 */
 export function authorityRowsFromFollowUp(
   rows: Array<{ rowData: Record<string, string>; sourceRef: string }>,
 ): { rows: StockPositionRow[]; issues: StockPositionIssue[] } {

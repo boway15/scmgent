@@ -59,8 +59,9 @@ const COL_WAREHOUSE = 'w-[28%]';
 const COL_QTY = 'w-[12%]';
 const COL_DATE = 'w-[18%]';
 const COL_DOC = 'w-[28%]';
-const COL_LOCAL_DOC = 'w-[52%]';
-const COL_LOCAL_READY = 'w-[36%]';
+const COL_LOCAL_DOC = 'w-[40%]';
+const COL_LOCAL_READY = 'w-[24%]';
+const COL_LOCAL_QTY = 'w-[18%]';
 const COL_OVERSEAS_WH = 'w-[74%]';
 
 export function PoolLotTableHead({ pool }: { pool: 'local' | 'in_transit' | 'overseas' }) {
@@ -88,7 +89,10 @@ export function PoolLotTableHead({ pool }: { pool: 'local' | 'in_transit' | 'ove
     <tr>
       <th className={poolLotThText}>采购跟单需求单号</th>
       <th className={poolLotThText}>货好时间</th>
-      <th className={poolLotThQty}>数量</th>
+      <th className={poolLotThQty}>未调拨数量</th>
+      <th className={poolLotThQty} title="国内工厂库存">
+        未入库数量
+      </th>
     </tr>
   );
 }
@@ -134,7 +138,8 @@ export function PoolLotRow({
     <tr className="border-b border-border/60 last:border-0">
       <td className={poolLotTdMono}>{lot.sourceDocNo || '—'}</td>
       <td className={poolLotTdMono}>{lot.shipReadyAt || '—'}</td>
-      <td className={poolLotTdQty}>{lot.qty}</td>
+      <td className={poolLotTdQty}>{lot.untransferredQty ?? '—'}</td>
+      <td className={poolLotTdQty}>{lot.unreceivedQty ?? '—'}</td>
     </tr>
   );
 }
@@ -232,7 +237,8 @@ export function SupplyPoolSections({
                       <>
                         <col className={COL_LOCAL_DOC} />
                         <col className={COL_LOCAL_READY} />
-                        <col className={COL_QTY} />
+                        <col className={COL_LOCAL_QTY} />
+                        <col className={COL_LOCAL_QTY} />
                       </>
                     )}
                   </colgroup>

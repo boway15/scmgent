@@ -198,10 +198,10 @@ describe('forecast-monthly-abcd', () => {
 });
 
 describe('forecast-algo-mode', () => {
-  it('defaults to legacy', () => {
+  it('defaults to allcat_v41', () => {
     const prev = process.env.FORECAST_ALGO_MODE;
     delete process.env.FORECAST_ALGO_MODE;
-    assert.equal(resolveForecastAlgoMode(), 'legacy');
+    assert.equal(resolveForecastAlgoMode(), 'allcat_v41');
     if (prev) process.env.FORECAST_ALGO_MODE = prev;
   });
 

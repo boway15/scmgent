@@ -37,8 +37,8 @@ describe('forecast-dify-single', () => {
         ['WALMART', 0.05],
       ]),
     );
-    assert.equal(result.get('AMAZON'), 1.0667);
-    assert.equal(result.get('WALMART'), 0.5333);
+    assert.equal(result.get('AMAZON'), 1.07);
+    assert.equal(result.get('WALMART'), 0.53);
   });
 
   it('puts full AI total on primary platform when existing rows are all zero', () => {

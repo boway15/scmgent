@@ -568,7 +568,7 @@ export function ForecastStrategySection({ active, context = 'monthly' }: Props) 
             {isLoading ? (
               <p className="text-text-sub">加载中…</p>
             ) : !horizon || horizon.total === 0 ? (
-              <p className="text-sm text-text-sub">暂无趋势数据。请先在「销量历史」导入月表数据，再点击「从销量月表刷新」。</p>
+              <p className="text-sm text-text-sub">暂无趋势数据。请先在「销售历史」导入月表数据，再点击「从销量月表刷新」。</p>
             ) : trendView === 'future' ? (
               <div className="overflow-auto">
                 <table className="min-w-full text-sm">

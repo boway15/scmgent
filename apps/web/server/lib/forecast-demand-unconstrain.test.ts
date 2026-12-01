@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { roundDaily } from './forecast-baseline.js';
 import {
   resolveRecentDemandWindows,
   unconstrainMonthQty,
@@ -42,7 +43,7 @@ describe('unconstrainRecentDaily', () => {
     assert.equal(result.skipReason, null);
     const calendar = 100 / 90;
     const expected = Math.min(100 / 70, 1.5 * calendar);
-    assert.ok(Math.abs(result.unconstrainedDaily - expected) < 1e-4);
+    assert.equal(result.unconstrainedDaily, roundDaily(expected));
     assert.equal(result.reconstructCapHit, false);
   });
 
@@ -164,7 +165,7 @@ describe('unconstrainRecentDaily', () => {
     assert.equal(result.skipReason, null);
     const calendar = 100 / 90;
     const expected = Math.min(100 / 70, 1.5 * calendar);
-    assert.ok(Math.abs(result.unconstrainedDaily - expected) < 1e-4);
+    assert.equal(result.unconstrainedDaily, roundDaily(expected));
     assert.equal(result.reconstructCapHit, false);
   });
 

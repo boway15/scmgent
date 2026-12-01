@@ -91,14 +91,41 @@ export function isDomesticUnshippedDocStatus(raw: string | undefined): boolean {
 }
 
 /**
- * 国内未发数量：部分入库用未入库数量；待入库/生产中用未调拨口径。
+ * 国内工厂库存一律取「未入库数量」。
+ * 单元格为空按 0，不回退「未调拨数量」或「采购数量」。
  */
 export function resolveDomesticUnshippedQty(data: Record<string, string>): number {
-  const raw = resolveFollowUpDocStatusRaw(data);
-  if (/部分入库/.test(raw)) {
-    return mirrorQtyCell(data['未入库数量']) ?? 0;
+  return mirrorQtyCell(data['未入库数量']) ?? 0;
+}
+
+/** 跟单行上的未调拨数量、未入库数量；空单元格为 null，0 保留。 */
+export function readFollowUpDisplayQtys(data: Record<string, string>): {
+  untransferredQty: number | null;
+  unreceivedQty: number | null;
+} {
+  return {
+    untransferredQty: mirrorQtyCell(data['未调拨数量']),
+    unreceivedQty: mirrorQtyCell(data['未入库数量']),
+  };
+}
+
+export function followUpDisplayQtyKey(docNo: string, skuCode: string): string {
+  return `${docNo.trim()}\0${skuCode.trim().toUpperCase()}`;
+}
+
+/** 需求单号 + SKU → 未调拨数量 / 未入库数量，供国内未发明细展示。 */
+export function indexFollowUpDisplayQtys(
+  rows: Array<{ rowData: Record<string, string> }>,
+): Map<string, { untransferredQty: number | null; unreceivedQty: number | null }> {
+  const map = new Map<string, { untransferredQty: number | null; unreceivedQty: number | null }>();
+  for (const row of rows) {
+    const data = row.rowData ?? {};
+    const docNo = (data['需求单号'] ?? '').trim();
+    const skuCode = extractSkuCodeFromMirrorRow(data);
+    if (!docNo || !skuCode) continue;
+    map.set(followUpDisplayQtyKey(docNo, skuCode), readFollowUpDisplayQtys(data));
   }
-  return resolveFollowUpOpenQty(data, 'in_production');
+  return map;
 }
 
 const CLOSED_FOLLOW_UP_STATUSES = new Set(['received', 'cancelled']);

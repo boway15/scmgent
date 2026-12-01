@@ -1,144 +1,234 @@
-﻿### Task 1: 月版本列表服务端分页 + createdByName
+### Task 1: 国内事实与天数纯函数
 
 **Files:**
-- Modify: `apps/web/server/lib/forecast-version.ts`
-- Modify: `apps/web/server/routes/sales-forecast.ts`
+- Create: `apps/web/server/lib/inventory-sales-domestic.ts`
+- Test: `apps/web/server/lib/inventory-sales-domestic.test.ts`
 
 **Interfaces:**
-- Produces: `listForecastVersionsPage(params) → { items: ForecastVersionListItem[]; total; page; pageSize }`
-- `ForecastVersionListItem` 增加 `createdByName: string | null`
+- Consumes: 无
+- Produces:
+  - `buildDomesticSkuFact(input) => DomesticSkuFact | null`
+  - `summarizeDomesticSkuFacts(facts) => DomesticOverviewNumbers`
+  - `inactiveDomesticOverview() => DomesticOverviewNumbers`
+  - `isDomesticOverviewApplicable(filters) => boolean`
+  - `DomesticSkuFact`、`DomesticOverviewNumbers`、`DomesticSkuFilter`
 
-- [ ] **Step 1: 扩展 `ForecastVersionListItem` 与 `toVersionListItem`**
+- [ ] **Step 1: Write the failing test**
 
-在 `forecast-version.ts` 的类型与映射中增加 `createdByName`：
+Create `apps/web/server/lib/inventory-sales-domestic.test.ts`:
 
 ```ts
-export type ForecastVersionListItem = {
-  // ...existing fields...
-  createdByName: string | null;
-  stats: ForecastVersionStats;
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  buildDomesticSkuFact,
+  inactiveDomesticOverview,
+  isDomesticOverviewApplicable,
+  summarizeDomesticSkuFacts,
+} from './inventory-sales-domestic.js';
+
+describe('buildDomesticSkuFact', () => {
+  it('keeps network sales and drops zero qty', () => {
+    const fact = buildDomesticSkuFact({
+      skuId: 'sku-1',
+      skuCode: 'SKU-001',
+      productScope: 'goods',
+      lifecycle: null,
+      salesCountry: 'US',
+      qtyDomesticUnshipped: 15,
+      networkSales30d: 90,
+    });
+    assert.deepEqual(fact, {
+      skuId: 'sku-1',
+      skuCode: 'SKU-001',
+      productScope: 'goods',
+      lifecycle: null,
+      salesCountry: 'US',
+      qtyDomesticUnshipped: 15,
+      networkSales30d: 90,
+    });
+    assert.equal(
+      buildDomesticSkuFact({
+        skuId: 'sku-0',
+        skuCode: 'SKU-000',
+        productScope: 'goods',
+        lifecycle: '在售',
+        salesCountry: null,
+        qtyDomesticUnshipped: 0,
+        networkSales30d: 90,
+      }),
+      null,
+    );
+  });
+});
+
+describe('summarizeDomesticSkuFacts', () => {
+  it('averages per-SKU cover and skips zero-velocity SKUs', () => {
+    const summary = summarizeDomesticSkuFacts([
+      { qtyDomesticUnshipped: 30, networkSales30d: 30 },
+      { qtyDomesticUnshipped: 10, networkSales30d: 60 },
+      { qtyDomesticUnshipped: 8, networkSales30d: 0 },
+    ]);
+    assert.equal(summary.applicable, true);
+    assert.equal(summary.qtySum, 48);
+    assert.equal(summary.skuCount, 3);
+    assert.equal(summary.withVelocitySkuCount, 2);
+    assert.equal(summary.avgCoverDays, 17.5);
+  });
+
+  it('returns null days when every domestic SKU has no sales', () => {
+    const summary = summarizeDomesticSkuFacts([
+      { qtyDomesticUnshipped: 4, networkSales30d: 0 },
+    ]);
+    assert.equal(summary.qtySum, 4);
+    assert.equal(summary.skuCount, 1);
+    assert.equal(summary.withVelocitySkuCount, 0);
+    assert.equal(summary.avgCoverDays, null);
+  });
+});
+
+describe('isDomesticOverviewApplicable', () => {
+  it('turns off only for warehouse or fulfillment region', () => {
+    assert.equal(isDomesticOverviewApplicable({}), true);
+    assert.equal(isDomesticOverviewApplicable({ warehouseCodes: ['  '] }), true);
+    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: '' }), true);
+    assert.equal(isDomesticOverviewApplicable({ warehouseCodes: ['US-EAST'] }), false);
+    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: 'EU' }), false);
+    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: ' OTHER ' }), false);
+    assert.deepEqual(inactiveDomesticOverview(), {
+      applicable: false,
+      qtySum: null,
+      skuCount: null,
+      avgCoverDays: null,
+      withVelocitySkuCount: null,
+    });
+  });
+});
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts`
+
+Expected: FAIL，找不到 `./inventory-sales-domestic.js`。
+
+- [ ] **Step 3: Write minimal implementation**
+
+Create `apps/web/server/lib/inventory-sales-domestic.ts` with the pure functions below. 查询函数留到 Task 4，本任务不要 import `@scm/db`。
+
+```ts
+import type { ProductScope } from './planning-accessory-filter.js';
+
+export type DomesticSkuFact = {
+  skuId: string;
+  skuCode: string;
+  productScope: ProductScope;
+  lifecycle: string | null;
+  salesCountry: string | null;
+  qtyDomesticUnshipped: number;
+  networkSales30d: number;
 };
 
-function toVersionListItem(
-  version: /* row + optional createdByName */,
-  stats: ForecastVersionStats,
-  generationPlatform: string | null = null,
-): ForecastVersionListItem {
+export type DomesticOverviewNumbers = {
+  applicable: boolean;
+  qtySum: number | null;
+  skuCount: number | null;
+  avgCoverDays: number | null;
+  withVelocitySkuCount: number | null;
+};
+
+export type DomesticSkuFilter = {
+  q?: string;
+  warehouseCodes?: string[];
+  projectGroups?: string[];
+  lifecycles?: string[];
+  productScope?: string;
+  salesCountry?: string;
+  fulfillmentRegion?: string;
+  projectGroupScope?: import('./data-scope.js').ProjectGroupScope;
+};
+
+export function buildDomesticSkuFact(input: {
+  skuId: string;
+  skuCode: string;
+  productScope: ProductScope;
+  lifecycle: string | null;
+  salesCountry: string | null;
+  qtyDomesticUnshipped: number;
+  networkSales30d: number;
+}): DomesticSkuFact | null {
+  const qty = Math.max(0, Math.trunc(input.qtyDomesticUnshipped));
+  if (qty <= 0) return null;
   return {
-    // ...existing...
-    createdByName: version.createdByName ?? null,
-    stats,
+    skuId: input.skuId,
+    skuCode: input.skuCode,
+    productScope: input.productScope,
+    lifecycle: input.lifecycle,
+    salesCountry: input.salesCountry,
+    qtyDomesticUnshipped: qty,
+    networkSales30d: Math.max(0, Math.trunc(input.networkSales30d)),
+  };
+}
+
+export function inactiveDomesticOverview(): DomesticOverviewNumbers {
+  return {
+    applicable: false,
+    qtySum: null,
+    skuCount: null,
+    avgCoverDays: null,
+    withVelocitySkuCount: null,
+  };
+}
+
+export function isDomesticOverviewApplicable(filters: {
+  warehouseCodes?: string[];
+  fulfillmentRegion?: string;
+}): boolean {
+  const warehouses = (filters.warehouseCodes ?? []).map((code) => code.trim()).filter(Boolean);
+  if (warehouses.length > 0) return false;
+  if ((filters.fulfillmentRegion ?? '').trim() !== '') return false;
+  return true;
+}
+
+export function summarizeDomesticSkuFacts(
+  facts: Array<{ qtyDomesticUnshipped: number; networkSales30d: number }>,
+): DomesticOverviewNumbers {
+  let qtySum = 0;
+  let skuCount = 0;
+  let withVelocitySkuCount = 0;
+  let coverSum = 0;
+  for (const fact of facts) {
+    const qty = fact.qtyDomesticUnshipped;
+    if (!(qty > 0)) continue;
+    skuCount += 1;
+    qtySum += qty;
+    if (fact.networkSales30d > 0) {
+      withVelocitySkuCount += 1;
+      coverSum += (qty * 30) / fact.networkSales30d;
+    }
+  }
+  return {
+    applicable: true,
+    qtySum,
+    skuCount,
+    withVelocitySkuCount,
+    avgCoverDays: withVelocitySkuCount > 0 ? coverSum / withVelocitySkuCount : null,
   };
 }
 ```
 
-- [ ] **Step 2: 实现分页查询（替换裸 `listForecastVersions` 的列表用途）**
+- [ ] **Step 4: Run test to verify it passes**
 
-新增（或重写列表入口）大致逻辑：
+Run: `pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts`
 
-```ts
-import { users } from '@scm/db';
-import { parseListPagination } from './list-pagination.js';
-import { ilike, or, and, eq, desc, sql, count } from 'drizzle-orm';
+Expected: PASS，3 个用例。
 
-export async function listForecastVersionsPage(input: {
-  status?: ForecastVersionStatus;
-  q?: string;
-  page?: number;
-  pageSize?: number;
-  includeStats?: boolean;
-  statsScope?: ForecastVersionStatsScope;
-}) {
-  const { page, pageSize, offset } = parseListPagination(
-    input.page != null ? String(input.page) : undefined,
-    input.pageSize != null ? String(input.pageSize) : undefined,
-  );
-  const conditions = [];
-  if (input.status) conditions.push(eq(salesForecastVersions.status, input.status));
-  const q = input.q?.trim();
-  if (q) {
-    const pattern = `%${q}%`;
-    conditions.push(
-      or(
-        ilike(salesForecastVersions.versionNo, pattern),
-        ilike(salesForecastVersions.versionName, pattern),
-        ilike(salesForecastVersions.station, pattern),
-      )!,
-    );
-  }
-  const where = conditions.length ? and(...conditions) : undefined;
+- [ ] **Step 5: Commit**
 
-  const [rows, countRow] = await Promise.all([
-    db
-      .select({
-        id: salesForecastVersions.id,
-        versionNo: salesForecastVersions.versionNo,
-        versionName: salesForecastVersions.versionName,
-        station: salesForecastVersions.station,
-        status: salesForecastVersions.status,
-        pipelineStatus: salesForecastVersions.pipelineStatus,
-        createdAt: salesForecastVersions.createdAt,
-        publishedAt: salesForecastVersions.publishedAt,
-        startMonth: salesForecastVersions.startMonth,
-        createdByName: users.name,
-      })
-      .from(salesForecastVersions)
-      .leftJoin(users, eq(salesForecastVersions.createdBy, users.id))
-      .where(where)
-      .orderBy(desc(salesForecastVersions.createdAt))
-      .limit(pageSize)
-      .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(salesForecastVersions)
-      .where(where),
-  ]);
-
-  const statsMap =
-    input.includeStats === false
-      ? new Map()
-      : await loadVersionStatsMap(
-          rows.map((r) => r.id),
-          input.statsScope ?? 'list',
-        );
-
-  const items = rows.map((r) =>
-    toVersionListItem(r, statsMap.get(r.id) ?? emptyVersionStats()),
-  );
-  return { items, total: countRow[0]?.count ?? 0, page, pageSize };
-}
+```bash
+git add apps/web/server/lib/inventory-sales-domestic.ts apps/web/server/lib/inventory-sales-domestic.test.ts
+git commit -m "feat: add domestic factory cover-day calculations"
 ```
-
-注意：去掉旧「无 status 时 limit 50」对列表路径的依赖；`listForecastVersions` 若仍被别处使用可保留，但 GET 列表改走 `listForecastVersionsPage`。
-
-- [ ] **Step 3: 改路由 `GET /sales-forecast-versions`**
-
-`apps/web/server/routes/sales-forecast.ts`：
-
-```ts
-salesForecastRoutes.get('/sales-forecast-versions', requireMenu('data.forecast'), async (c) => {
-  const statusQuery = c.req.query('status')?.trim();
-  if (statusQuery && !isOneOf(statusQuery, FORECAST_VERSION_STATUSES)) {
-    return c.json({ message: 'status must be one of draft, published, archived' }, 400);
-  }
-  const includeStats = c.req.query('includeStats')?.trim() === '1';
-  const statsScopeRaw = c.req.query('statsScope')?.trim();
-  const statsScope = statsScopeRaw === 'full' ? 'full' : 'list';
-  const result = await listForecastVersionsPage({
-    status: statusQuery as ForecastVersionStatus | undefined,
-    q: c.req.query('q')?.trim(),
-    page: Number(c.req.query('page') ?? 1),
-    pageSize: Number(c.req.query('pageSize') ?? 20),
-    includeStats,
-    statsScope,
-  });
-  return c.json(result);
-});
-```
-
-- [ ] **Step 4: 类型检查**
-
-Run: `pnpm --filter @scm/web exec tsc -p tsconfig.server.json --noEmit`（若项目无此 config，用仓库既有 server typecheck 命令）  
-Expected: 与本改动相关的错误清零（前端调用方下一任务再改）。
 
 ---
+

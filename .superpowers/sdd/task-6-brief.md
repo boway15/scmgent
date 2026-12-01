@@ -1,30 +1,33 @@
-﻿### Task 6: 本地 Docker 发布验证
+﻿### Task 6: 分仓明细 + 全链库存
 
-**Files:** 无代码；按开发机 Docker 流程
+**Files:**
+- Modify: `apps/web/server/lib/inventory-query-service.ts` — `filterItemsByProjectGroups` 改为按 **SKU 类目 ∈ categoryKeys**（logical 已在路由展开）；或路由只传 `categoryKeys`
+- Modify: `apps/web/server/lib/procurement-ops-service.ts`（及 list 入参）— 同样挂 categoryKeys
+- Modify: `apps/web/server/routes/inventory.ts` — query / procurement-ops / export 走 helper
+- Modify: `apps/web/server/lib/download-exporters.ts` — 对应 job
+- Modify: `apps/web/src/pages/InventoryQueryPage.tsx`
+- Modify: `apps/web/src/pages/ProcurementOpsPage.tsx`
 
-- [ ] **Step 1: 构建并启动**
+- [ ] **Step 1: 改 `filterItemsByProjectGroups`（或重命名）**
 
-在 `d:\Docker\project\scm-agent`：
-
-```powershell
-pnpm docker:build
-pnpm docker:start
-docker compose -p scm-agent ps
-curl.exe -s http://localhost:8081/api/health
+```ts
+async function filterItemsByCategoryKeys(
+  items: InventoryQueryListItem[],
+  categoryKeys?: string[],
+): Promise<InventoryQueryListItem[]> {
+  const wanted = new Set(categoryKeys ?? []);
+  if (!wanted.size) return items;
+  // load skuId/code → category（规范化 /），保留 category ∈ wanted
+}
 ```
 
-Expected: web Up；health JSON 且 db 正常。
+`empty` 时路由直接返回空，不必进 service。
 
-- [ ] **Step 2: API 冒烟（需已登录 cookie 或用浏览器 DevTools）**
+- [ ] **Step 2: 两页 UI** 同 Task 5 挂 Select + 传参
 
-浏览器打开 `http://localhost:8081`，登录后：
+- [ ] **Step 3: 导出带同一 `projectGroups` query**
 
-1. `/data/forecast`：Network 中 `sales-forecast-versions` 应带 `page`/`pageSize`，响应为 `{ items, total, ... }`；列表有「创建人」；默认约 20 条。
-2. `/data/demand-plan`：请求 **不再** `pageSize=500`；有「创建人」；翻页/筛选正常。
-3. 策略 Tab、草稿详情「合并到已发布」不报错（读 `items`）。
-
-- [ ] **Step 3: 记录结果**
-
-在对话中回报：health、两列表首屏请求 pageSize、创建人是否可见、发现的问题。
+- [ ] **Step 4: Commit（可选）**
 
 ---
+

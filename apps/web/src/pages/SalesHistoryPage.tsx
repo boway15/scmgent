@@ -219,7 +219,7 @@ export function SalesHistoryPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="销量历史">
+      <PageHeader title="销售历史">
         <div className="flex gap-2">
           <Button variant="outline" onClick={exportCsv}>
             导出 CSV

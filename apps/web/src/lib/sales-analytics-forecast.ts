@@ -59,6 +59,20 @@ function nextWeekLabel(lastLbl: string, k: number): string {
   return `${yr}-W${String(wk).padStart(2, '0')}`;
 }
 
+/** 两期标签相距几步。月序列缺一个月时，11 月相对 9 月是 2，不是 1。 */
+export function stepsUntil(from: string, to: string, isWeek: boolean): number | null {
+  if (isWeek || /^(\d{4})-W(\d{1,2})$/.test(from)) {
+    const a = /^(\d{4})-W(\d{1,2})$/.exec(from);
+    const b = /^(\d{4})-W(\d{1,2})$/.exec(to);
+    if (!a || !b) return null;
+    return (+b[1]! - +a[1]!) * 52 + (+b[2]! - +a[2]!);
+  }
+  const [y1, m1] = from.split('-').map(Number);
+  const [y2, m2] = to.split('-').map(Number);
+  if (!y1 || !m1 || !y2 || !m2) return null;
+  return (y2 - y1) * 12 + (m2 - m1);
+}
+
 export function nextPeriodLabel(label: string, k: number, isWeek: boolean): string {
   if (isWeek || /^(\d{4})-W(\d{1,2})$/.test(label)) return nextWeekLabel(label, k);
   const [y, m] = label.split('-').map(Number);
@@ -715,6 +729,72 @@ export function trendSeasonalForecast(
     openMonthDetail,
     fc,
   };
+}
+
+/**
+ * 已结束月份的一步回看。拟合只用该月之前的数据，过月后仍保留当时的预估，方便和实际对照偏差。
+ * 未结束的当月不在这里，仍走未来预估（含未结束月回填）。
+ */
+export function recentOneStepForecasts(
+  series: number[],
+  periods: string[],
+  isWeek: boolean,
+  now: Date = new Date(),
+  inherited?: DashboardInheritedSeasonality | null,
+  count = isWeek ? 8 : 6,
+): ForecastPoint[] {
+  const { series: closed, periods: closedPeriods } = preprocessForecastSeries(
+    series,
+    periods,
+    isWeek,
+    now,
+  );
+  if (closed.length < 3 || count <= 0) return [];
+  const minPrefix = isWeek ? 8 : 6;
+  const start = Math.max(minPrefix, closed.length - count);
+  const out: ForecastPoint[] = [];
+  for (let i = start; i < closed.length; i++) {
+    const prevLbl = closedPeriods[i - 1];
+    const target = closedPeriods[i];
+    if (!prevLbl || !target) continue;
+    const steps = stepsUntil(prevLbl, target, isWeek);
+    // 缺月时按实际间隔取对应期，避免 9 月的下一步被当成 10 月后把 11 月丢掉。间隔过大就不当作回看。
+    if (steps == null || steps < 1 || steps > 3) continue;
+    const panel = trendSeasonalForecast(
+      closed.slice(0, i),
+      closedPeriods.slice(0, i),
+      steps,
+      isWeek,
+      now,
+      inherited,
+    );
+    const point = panel.fc.find((item) => item.ym === target);
+    if (!point) continue;
+    out.push(point);
+  }
+  return out;
+}
+
+export function buildForecastChartRows(args: {
+  periods: string[];
+  series: number[];
+  future: ForecastPoint[];
+  backcast: ForecastPoint[];
+}): Array<{ period: string; actual: number | null; forecast: number | null }> {
+  const forecastByPeriod = new Map<string, number>();
+  for (const point of args.backcast) forecastByPeriod.set(point.ym, point.val);
+  for (const point of args.future) forecastByPeriod.set(point.ym, point.val);
+  const seen = new Set(args.periods);
+  const rows = args.periods.map((period, i) => ({
+    period,
+    actual: args.series[i] ?? 0,
+    forecast: forecastByPeriod.get(period) ?? null,
+  }));
+  for (const point of args.future) {
+    if (seen.has(point.ym)) continue;
+    rows.push({ period: point.ym, actual: null, forecast: point.val });
+  }
+  return rows;
 }
 
 function applyOpenMonth(

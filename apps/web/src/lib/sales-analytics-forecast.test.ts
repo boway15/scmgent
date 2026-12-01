@@ -15,6 +15,8 @@ import {
   trendSeasonalForecast,
   trendSeasonalModelLabel,
   trendSeasonalRowBasis,
+  recentOneStepForecasts,
+  buildForecastChartRows,
 } from './sales-analytics-forecast.js';
 
 function months(fromY: number, fromM: number, n: number): string[] {
@@ -329,5 +331,60 @@ describe('sales-analytics-forecast', () => {
     assert.match(novBasis, /趋势外推/);
     assert.doesNotMatch(novBasis, /已售|周末|网一/);
     assert.doesNotMatch(decBasis, /扣回|网一/);
+  });
+
+  it('keeps a one-step forecast for a month after it closes, instead of copying the actual', () => {
+    const periods = months(2024, 1, 35);
+    assert.equal(periods[periods.length - 1], '2026-11');
+    const series = periods.map((p, i) => {
+      const mm = +p.split('-')[1]!;
+      const season = mm === 11 ? 1.15 : mm === 12 ? 1.25 : 1;
+      return p === '2026-11' ? 120_000 : Math.round((180_000 + i * 3_000) * season);
+    });
+    const now = new Date(2026, 11, 1);
+    const backcast = recentOneStepForecasts(series, periods, false, now, null, 1);
+    assert.equal(backcast.length, 1);
+    assert.equal(backcast[0]!.ym, '2026-11');
+    assert.ok(
+      Math.abs(backcast[0]!.val - 120_000) > 20_000,
+      `expected November forecast to stay off the actual, got ${backcast[0]!.val}`,
+    );
+
+    const future = trendSeasonalForecast(series, periods, 2, false, now);
+    const rows = buildForecastChartRows({
+      periods,
+      series,
+      future: future.fc,
+      backcast,
+    });
+    const nov = rows.find((row) => row.period === '2026-11');
+    assert.equal(nov?.actual, 120_000);
+    assert.equal(nov?.forecast, backcast[0]!.val);
+    assert.notEqual(nov?.forecast, nov?.actual);
+    assert.equal(rows.filter((row) => row.period === '2026-12').length, 1);
+  });
+
+  it('backcasts a closed month when the previous calendar month is missing', () => {
+    const periods = [...months(2024, 1, 33), '2026-11'];
+    assert.equal(periods[periods.length - 2], '2026-09');
+    assert.equal(periods[periods.length - 1], '2026-11');
+    const series = periods.map((p, i) => (p === '2026-11' ? 120_000 : Math.round(180_000 + i * 3_000)));
+    const backcast = recentOneStepForecasts(series, periods, false, new Date(2026, 11, 1), null, 3);
+    const nov = backcast.find((point) => point.ym === '2026-11');
+    assert.ok(nov, `expected November in ${backcast.map((point) => point.ym).join(',')}`);
+    assert.ok(
+      Math.abs(nov.val - 120_000) > 20_000,
+      `expected November forecast to stay off the actual, got ${nov.val}`,
+    );
+  });
+
+  it('does not backcast a month that is still open', () => {
+    const periods = months(2024, 1, 35);
+    const series = periods.map((_, i) => 100_000 + i * 1_000);
+    const backcast = recentOneStepForecasts(series, periods, false, new Date(2026, 10, 20), null, 3);
+    assert.deepEqual(
+      backcast.map((point) => point.ym),
+      ['2026-08', '2026-09', '2026-10'],
+    );
   });
 });

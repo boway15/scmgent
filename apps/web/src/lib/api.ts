@@ -107,12 +107,25 @@ export type InventorySalesAnalyticsOverview = {
     sales7dSum: number;
     sales14dSum: number;
     sales30dSum: number;
-    avgCoverDays: number | null;
+    weightedCoverDays: number | null;
+    medianCoverDays: number | null;
+    velocityQtySum: number;
+    noVelocityQtySum: number;
     withVelocityRowCount: number;
     stockoutRisk: number;
     slowMoving: number;
     imbalance: number;
     unallocated: number;
+  };
+  domestic: {
+    applicable: boolean;
+    qtySum: number | null;
+    skuCount: number | null;
+    weightedCoverDays: number | null;
+    medianCoverDays: number | null;
+    velocityQtySum: number | null;
+    noVelocityQtySum: number | null;
+    withVelocitySkuCount: number | null;
   };
   breakdowns: {
     byRisk: InventorySalesBreakdownBucket[];
@@ -813,6 +826,10 @@ export type SupplyLotRow = {
   dateUnknown: boolean;
   zoneCode: string | null;
   sourceDocNo: string | null;
+  /** 跟单「未调拨数量」；仅国内未发展示 */
+  untransferredQty?: number | null;
+  /** 跟单「未入库数量」；国内工厂库存与 qty 同源 */
+  unreceivedQty?: number | null;
   updatedAt: string;
 };
 
@@ -1506,6 +1523,23 @@ function effectiveForecastQuery(params?: {
   if (params?.productScope === 'goods') qs.set('productScope', 'goods');
   return qs;
 }
+
+export type PublishedForecastBreakdown = {
+  skuId: string;
+  skuCode: string;
+  skuName: string | null;
+  versionNo: string | null;
+  publishedAt: string | null;
+  currentPeriod: string;
+  periods: string[];
+  network: Array<number | null>;
+  networkAvg: number | null;
+  leaves: Array<{
+    salesRegion: string;
+    platform: string;
+    values: Array<number | null>;
+  }>;
+};
 
 export const api = {
   getAuthConfig: () =>
@@ -3188,6 +3222,8 @@ export const api = {
         projectedQty?: number | null;
         projectedStockoutDate?: string | null;
         localQty: number | null;
+        /** 工厂未定：采购跟单待入库的未入库数量合计，同一 SKU 各区域×平台相同 */
+        awaitingInboundQty?: number | null;
         overseasQty: number | null;
         inTransitQty: number | null;
         futureNeedQty: number | null;
@@ -3286,6 +3322,10 @@ export const api = {
       }>;
     }>(`/api/alerts/planning-metrics?${qs.toString()}`);
   },
+  getPublishedForecastBreakdown: (skuId: string) =>
+    request<PublishedForecastBreakdown>(
+      `/api/alerts/skus/${encodeURIComponent(skuId)}/published-forecast`,
+    ),
   getReorderSuggestions: (params?: {
     q?: string;
     sku?: string;

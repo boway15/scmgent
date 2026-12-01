@@ -7,7 +7,7 @@ import { getDefaultHomePath } from '@/lib/menu-utils';
 
 const LEGACY_PATH_HINTS: Record<string, string> = {
   '/data/layered-forecast': '「分层销量预测」已并入「销售预测」，请从侧栏进入销售预测。',
-  '/data/sap-mirror': '「SAP 镜像同步」已下线，可在商品主数据或销量历史中导入/核对数据。',
+  '/data/sap-mirror': '「SAP 镜像同步」已下线，可在商品主数据或销售历史中导入/核对数据。',
   '/compliance': '合规管理模块已移除，相关说明见帮助中心。',
   '/compliance/overview': '合规管理模块已移除，相关说明见帮助中心。',
   '/compliance/skus': '合规管理模块已移除，相关说明见帮助中心。',

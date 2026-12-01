@@ -25,6 +25,8 @@ import {
   type RecommendationTriple,
 } from '@/lib/alert-recommendation-display';
 import { downloadAlertListCsv } from '@/lib/alert-list-csv';
+import { PublishedForecastDrawer } from '@/components/PublishedForecastDrawer';
+import { InventoryPoolsSkuDrawer } from '@/components/InventoryPoolsSkuDrawer';
 import { formatCoverageBasis } from '@/lib/alert-list-view';
 import { useMyMenus, useCurrentUser } from '@/hooks/useAuth';
 import { canAccessPath, flattenMenuPaths } from '@/lib/menu-utils';
@@ -199,6 +201,39 @@ const ACTION_LABEL = Object.fromEntries(INVENTORY_RISK_SCENES.map((item) => [ite
 
 type AlertItem = Awaited<ReturnType<typeof api.getAlerts>>['items'][number];
 
+type SkuDetailDrawerTarget = {
+  skuId: string;
+  skuCode: string;
+  skuName: string;
+  localQty: number;
+  inTransitQty: number;
+  overseasQty: number;
+};
+
+function skuDetailDrawerTarget(row: AlertItem): SkuDetailDrawerTarget {
+  return {
+    skuId: row.skuId,
+    skuCode: row.skuCode,
+    skuName: row.skuName?.trim() || row.skuCode,
+    localQty: row.networkLocalQty ?? 0,
+    inTransitQty: row.networkInTransitQty ?? 0,
+    overseasQty: row.networkOverseasQty ?? 0,
+  };
+}
+
+function SkuCodeButton({ skuCode, onClick }: { skuCode: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="font-mono text-left text-primary hover:underline"
+      title="查看库存明细"
+      onClick={onClick}
+    >
+      {skuCode}
+    </button>
+  );
+}
+
 type RecommendFilterValue = '' | 'yes' | 'no';
 
 function parseRecommendParam(raw: string | null): RecommendFilterValue {
@@ -293,6 +328,8 @@ export function AlertsPage() {
   const [actionHint, setActionHint] = useState<string | null>(null);
   const [hintKind, setHintKind] = useState<'replenish' | 'transfer'>('replenish');
   const [addingSkuId, setAddingSkuId] = useState<string | null>(null);
+  const [forecastSku, setForecastSku] = useState<{ skuId: string; skuCode: string } | null>(null);
+  const [detailSku, setDetailSku] = useState<SkuDetailDrawerTarget | null>(null);
   const [addingAction, setAddingAction] = useState<'replenish' | 'transfer' | null>(null);
 
   const summary = useQuery({
@@ -811,6 +848,8 @@ export function AlertsPage() {
               onAddTransfer={onAddTransfer}
               addingSkuId={addingSkuId}
               addingAction={addingAction}
+              onOpenForecast={setForecastSku}
+              onOpenSkuDetail={(row) => setDetailSku(skuDetailDrawerTarget(row))}
             />
           ) : (
             <WarehouseAlertTable
@@ -822,6 +861,8 @@ export function AlertsPage() {
               onAddTransfer={onAddTransfer}
               addingSkuId={addingSkuId}
               addingAction={addingAction}
+              onOpenForecast={setForecastSku}
+              onOpenSkuDetail={(row) => setDetailSku(skuDetailDrawerTarget(row))}
             />
           )}
           <ListPagination
@@ -838,6 +879,29 @@ export function AlertsPage() {
           )}
         </CardContent>
       </Card>
+      {forecastSku ? (
+        <PublishedForecastDrawer
+          skuId={forecastSku.skuId}
+          skuCode={forecastSku.skuCode}
+          onClose={() => setForecastSku(null)}
+        />
+      ) : null}
+      {detailSku ? (
+        <InventoryPoolsSkuDrawer
+          skuId={detailSku.skuId}
+          skuCode={detailSku.skuCode}
+          skuName={detailSku.skuName}
+          open
+          onClose={() => setDetailSku(null)}
+          productScope={productScope}
+          projectGroups={projectGroups.length ? projectGroups : undefined}
+          summary={{
+            localQty: detailSku.localQty,
+            inTransitQty: detailSku.inTransitQty,
+            overseasQty: detailSku.overseasQty,
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -884,7 +948,16 @@ function AvgDailyCell({ value }: { value: number | null | undefined }) {
   return <>{value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</>;
 }
 
-function PlanningMetricCells({ row }: { row: AlertItem }) {
+const FORECAST_AVG_DAILY_TIP =
+  '已发布销售预测全周期日均的算术平均，0 也计入。每个周期是各销售区域、各平台生效日均的合计。点击查看各周期、销售区域和平台。';
+
+function PlanningMetricCells({
+  row,
+  onOpenForecast,
+}: {
+  row: AlertItem;
+  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+}) {
   const sourceLabel =
     row.planningDemandSource === 'demand_plan'
       ? '需求计划'
@@ -892,18 +965,22 @@ function PlanningMetricCells({ row }: { row: AlertItem }) {
         ? '销售预测'
         : '';
   const planningTitle = [
-    '规划日均：补货计算实际使用的日均（网络口径）',
+    '规划日均：当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入（网络口径）',
     sourceLabel ? `来源：${sourceLabel}` : null,
   ]
     .filter(Boolean)
     .join(' · ');
   return (
     <>
-      <td
-        className={cn(alertTdNum, 'border-l-2 border-l-border')}
-        title="已发布销售预测的前瞻日均（网络口径，不经需求计划）"
-      >
-        <AvgDailyCell value={row.forecastAvgDaily} />
+      <td className={cn(alertTdNum, 'border-l-2 border-l-border')}>
+        <button
+          type="button"
+          className="cursor-pointer font-mono tabular-nums text-text-main hover:text-primary"
+          title={FORECAST_AVG_DAILY_TIP}
+          onClick={() => onOpenForecast({ skuId: row.skuId, skuCode: row.skuCode })}
+        >
+          <AvgDailyCell value={row.forecastAvgDaily} />
+        </button>
       </td>
       <td className={alertTdNum} title={planningTitle}>
         <AvgDailyCell value={row.planningAvgDaily} />
@@ -1020,6 +1097,8 @@ function SkuNetworkTable({
   onAddTransfer,
   addingSkuId,
   addingAction,
+  onOpenForecast,
+  onOpenSkuDetail,
 }: {
   alerts: AlertItem[];
   canAddReplenish: boolean;
@@ -1027,6 +1106,8 @@ function SkuNetworkTable({
   onAddReplenish: (row: AlertItem) => void;
   onAddTransfer: (row: AlertItem) => void;
   addingSkuId: string | null;
+  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+  onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
 }) {
   const rows = dedupeSkuNetworkRows(alerts);
@@ -1069,7 +1150,7 @@ function SkuNetworkTable({
             <th
               colSpan={4}
               className={alertThGroup}
-              title="网络口径：预测日均为已发布预测；规划日均与建议补货同规划详情"
+              title="网络口径：预测日均为已发布销售预测全周期平均，点击看区域和平台；规划日均与建议补货同规划详情"
             >
               规划（网络口径）
             </th>
@@ -1113,11 +1194,14 @@ function SkuNetworkTable({
             <th className={alertThNum}>发货量</th>
             <th
               className={cn(alertThNum, 'border-l-2 border-l-border')}
-              title="已发布销售预测前瞻日均，不经需求计划"
+              title={FORECAST_AVG_DAILY_TIP}
             >
               预测日均
             </th>
-            <th className={alertThNum} title="补货计算使用的日均（有需求计划时优先）">
+            <th
+              className={alertThNum}
+              title="当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入。已采纳需求计划优先，否则用已发布销售预测。"
+            >
               规划日均
             </th>
             <th className={alertThNum}>建议补货</th>
@@ -1133,12 +1217,7 @@ function SkuNetworkTable({
             return (
             <tr key={a.skuId} className={alertTr}>
               <td className={stickySkuTd}>
-                <Link
-                  className="font-mono text-primary hover:underline"
-                  to={`/inventory/planning/${a.skuId}?scope=network`}
-                >
-                  {a.skuCode}
-                </Link>
+                <SkuCodeButton skuCode={a.skuCode} onClick={() => onOpenSkuDetail(a)} />
               </td>
               <SalesQtyCells
                 className={alertTdNum}
@@ -1201,7 +1280,7 @@ function SkuNetworkTable({
               </td>
               <RecommendationCells rec={orderRec} />
               <RecommendationCells rec={shipRec} />
-              <PlanningMetricCells row={a} />
+              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} />
               <td className={stickyActionsTd}>
                 <RowActions
                   row={a}
@@ -1238,6 +1317,8 @@ function WarehouseAlertTable({
   onAddTransfer,
   addingSkuId,
   addingAction,
+  onOpenForecast,
+  onOpenSkuDetail,
 }: {
   alerts: AlertItem[];
   resolve: (id: string) => void;
@@ -1246,6 +1327,8 @@ function WarehouseAlertTable({
   onAddReplenish: (row: AlertItem) => void;
   onAddTransfer: (row: AlertItem) => void;
   addingSkuId: string | null;
+  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+  onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
 }) {
   return (
@@ -1274,7 +1357,7 @@ function WarehouseAlertTable({
             <th
               colSpan={4}
               className={alertThGroup}
-              title="网络口径：预测日均为已发布预测；规划日均与建议补货同规划详情"
+              title="网络口径：预测日均为已发布销售预测全周期平均，点击看区域和平台；规划日均与建议补货同规划详情"
             >
               规划（网络口径）
             </th>
@@ -1286,7 +1369,12 @@ function WarehouseAlertTable({
             <th className={alertThNum}>7天</th>
             <th className={alertThNum}>14天</th>
             <th className={alertThNum}>30天</th>
-            <th className={alertThNum}>工厂</th>
+            <th
+              className={alertThNum}
+              title="采购跟单里单据状态为待入库的未入库数量合计。没有分到区域和平台，同一 SKU 每一行都是这个合计数。"
+            >
+              工厂未定
+            </th>
             <th className={alertThNum}>在途</th>
             <th className={alertThNum}>海外</th>
             <th className={alertThNum} title="海外可售天数">海可售</th>
@@ -1304,11 +1392,14 @@ function WarehouseAlertTable({
             <th className={alertThDate}>预计缺货</th>
             <th
               className={cn(alertThNum, 'border-l-2 border-l-border')}
-              title="已发布销售预测前瞻日均，不经需求计划"
+              title={FORECAST_AVG_DAILY_TIP}
             >
               预测日均
             </th>
-            <th className={alertThNum} title="补货计算使用的日均（有需求计划时优先）">
+            <th
+              className={alertThNum}
+              title="当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入。已采纳需求计划优先，否则用已发布销售预测。"
+            >
               规划日均
             </th>
             <th className={alertThNum}>建议补货</th>
@@ -1320,7 +1411,9 @@ function WarehouseAlertTable({
         <tbody>
           {alerts.map((a) => (
             <tr key={a.id} className={alertTr}>
-              <td className={stickySkuTd}>{a.skuCode}</td>
+              <td className={stickySkuTd}>
+                <SkuCodeButton skuCode={a.skuCode} onClick={() => onOpenSkuDetail(a)} />
+              </td>
               <SalesQtyCells
                 className={alertTdNum}
                 firstClassName={alertTdNum}
@@ -1340,7 +1433,9 @@ function WarehouseAlertTable({
                 />
               </td>
               <td className={alertTdNum}><DaysCell value={a.bandDays} /></td>
-              <td className={alertTdNum}><QtyCell value={a.localQty} /></td>
+              <td className={alertTdNum} title="采购跟单待入库的未入库数量合计，未分到这个平台">
+                <QtyCell value={a.awaitingInboundQty} />
+              </td>
               <td className={alertTdNum}><QtyCell value={a.inTransitQty} /></td>
               <td className={alertTdNum}><QtyCell value={a.overseasQty} /></td>
               <td className={alertTdNum}><DaysCell value={a.onHandCoverageDays} /></td>
@@ -1356,7 +1451,7 @@ function WarehouseAlertTable({
               <td className={alertTdNum}><QtyCell value={a.networkOverseasQty} /></td>
               <td className={alertTdNum}><QtyCell value={a.networkFutureNeedQty} /></td>
               <td className={alertTdDate}><DateCell value={a.networkStockoutDate} /></td>
-              <PlanningMetricCells row={a} />
+              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} />
               <td className={stickyActionsTd}>
                 <RowActions
                   row={a}

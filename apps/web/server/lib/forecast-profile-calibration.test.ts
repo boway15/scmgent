@@ -134,10 +134,18 @@ describe('forecast-profile-calibration', () => {
 });
 
 describe('forecast-profile-config', () => {
-  it('default JSON matches DEFAULT_FORECAST_CALIBRATION_CONFIG', () => {
+  it('checked-in calibration JSON keeps the calibrated profile and aCore', () => {
     const path = resolve(here, '../config/forecast-calibration.json');
-    const parsed = parseForecastCalibrationConfig(JSON.parse(readFileSync(path, 'utf8')));
-    assert.deepEqual(parsed.profile, DEFAULT_FORECAST_CALIBRATION_CONFIG.profile);
-    assert.deepEqual(parsed.aCore, DEFAULT_FORECAST_CALIBRATION_CONFIG.aCore);
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as {
+      profile: Record<string, number>;
+      aCore: { upperHeadroom: number[]; k0Recent30Weight: number; declineRecent30Ratio: number };
+    };
+    const parsed = parseForecastCalibrationConfig(raw);
+    assert.equal(parsed.profile.coreRecent90Min, 7);
+    assert.equal(parsed.profile.coreContinuityMin, 0.8);
+    assert.deepEqual(parsed.profile, { ...DEFAULT_FORECAST_CALIBRATION_CONFIG.profile, ...raw.profile });
+    assert.equal(parsed.aCore.k0Recent30Weight, 0.75);
+    assert.equal(parsed.aCore.declineRecent30Ratio, 0.8);
+    assert.deepEqual(parsed.aCore.upperHeadroom, raw.aCore.upperHeadroom);
   });
 });

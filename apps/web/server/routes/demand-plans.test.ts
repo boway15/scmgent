@@ -12,6 +12,7 @@ describe('parseGenerateBody', () => {
     assert.deepEqual(parseGenerateBody({ warehouseCode: 'US-WEST' }), {
       projectGroup: undefined,
       versionName: undefined,
+      startWeek: undefined,
     });
   });
 
@@ -19,6 +20,7 @@ describe('parseGenerateBody', () => {
     assert.deepEqual(parseGenerateBody({ projectGroup: ' 项目6组 ', versionName: ' 周计划 ' }), {
       projectGroup: '项目6组',
       versionName: '周计划',
+      startWeek: undefined,
     });
   });
 });

@@ -30,7 +30,7 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
     table: {
       headers: ['模块', '页面入口', '主要输出', '实现'],
       rows: [
-        ['销量历史', '数据中心 → 销量历史', '日表 / SKU 月表', 'sales-history-import'],
+        ['销售历史', '数据预测 → 销售历史', '日表 / SKU 月表', 'sales-history-import'],
         ['品类系数', '预测策略 → 品类趋势系数', '季节 × 趋势系数', 'forecast-collaboration'],
         ['预测生成', '销量预测 → 生成预测', '草稿版本 + 逐月 forecast_daily_avg', 'forecast-collaboration'],
         ['复核发布', '销量预测 → 复核与发布', '矩阵核对 + 发布', 'forecast-horizon'],

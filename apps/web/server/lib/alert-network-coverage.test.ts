@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   coverageAlongForecast,
+  meanOfForecastPeriods,
   publishedNetworkAvgDaily,
   resolveNetworkForecastCoverage,
   sumForecastDemand,
@@ -165,6 +166,24 @@ describe('resolveNetworkForecastCoverage', () => {
     });
     assert.equal(row.coverageDays, 9999);
     assert.equal(row.onHandTransitCoverageDays, 9999);
+  });
+});
+
+describe('meanOfForecastPeriods', () => {
+  it('averages every published period, including zeros', () => {
+    const daily = meanOfForecastPeriods(
+      new Map([
+        ['2026-10', 10],
+        ['2026-11', 0],
+        ['2026-12', 20],
+      ]),
+    );
+    assert.equal(daily, 10);
+  });
+
+  it('returns null when the forecast has no periods', () => {
+    assert.equal(meanOfForecastPeriods(new Map()), null);
+    assert.equal(meanOfForecastPeriods(undefined), null);
   });
 });
 

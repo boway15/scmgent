@@ -1,42 +1,72 @@
-# Task 2 报告：周版本列表 status + createdByName
+# Task 2 Report: 国内 SKU 事实表
 
-## Status: DONE
+## Status
 
-## 变更摘要
+**DONE_WITH_CONCERNS**
 
-### `apps/web/server/routes/demand-plans.ts`
+## Summary
 
-仅改动 `GET /demand-plans` 列表块（约 L131–201）：
+按 `task-2-brief.md` 在存销分析 schema 中新增 `inventorySalesDomesticSkus` 表定义，并添加 Drizzle SQL 迁移 `0161_inventory_sales_domestic_skus.sql` 与 journal 条目（idx 163）。
 
-1. **`@scm/db` 导入** 增加 `users`。
-2. **查询参数 `status`**：`trim` 后非空则 `eq(demandPlanVersions.status, status)`（无额外 enum 校验，与 brief 及 `forecast-version` 列表模式一致）。
-3. **列表 select** 增加 `createdByName: users.name`。
-4. **列表查询** `leftJoin(users, eq(demandPlanVersions.createdBy, users.id))`。
-5. **count 查询** 仍为 `from(demandPlanVersions).where(where)`，未 join users，避免重复计数。
+## Files Changed
 
-未改动同文件内 download-center / 导出 / 其它路由逻辑。
+| Path | Action |
+|------|--------|
+| `packages/db/src/schema/inventory-sales-analytics.ts` | Modified — 在 `inventorySalesCubeRows` 之后追加 `inventorySalesDomesticSkus` |
+| `packages/db/drizzle/0161_inventory_sales_domestic_skus.sql` | Created — CREATE TABLE、FK、唯一索引与普通索引 |
+| `packages/db/drizzle/meta/_journal.json` | Modified — 追加 idx 163，`tag`: `0161_inventory_sales_domestic_skus` |
 
-## 自检
+## Unchanged (per brief)
 
-- [x] count 与 list 共用同一 `where`（含 status / scope / q）
-- [x] `createdBy` 外键存在于 `demand_plan_versions` schema
-- [x] 对齐 `listForecastVersionsPage` 的 join + count 分离模式
-- [x] 未 git commit
-- [x] ESLint/IDE：本文件无新增 lint
+- `apps/web/server/lib/inventory-sales-domestic.ts`（Task 1，已暂存）
+- `packages/db/src/schema/index.ts`（已有 `export * from './inventory-sales-analytics'`，自动导出新表）
+- 分析页、cube rebuild、spec
 
-## 测试
+## Self-Review
 
-| 命令 | 结果 |
-|------|------|
-| `npx tsx --test server/routes/demand-plans.test.ts` | 3 pass / 2 fail（`parseGenerateBody` 期望缺少 `startWeek` 字段，与本次改动无关） |
+### Drizzle schema
 
-未新增 list 集成测试；Task 2 brief 未要求。
+- 表名 `inventory_sales_domestic_skus`，列名与 brief 一致（10 列，无额外列）。
+- `runId` → `inventorySalesCubeRuns.id`，`onDelete: 'cascade'`。
+- `skuId` → `skus.id`（默认 `no action`）。
+- 索引：`inventory_sales_domestic_skus_run_sku_uidx`（run_id, sku_id 唯一）、`inventory_sales_domestic_skus_run_idx`（run_id）。
+- 复用既有 import（`uniqueIndex`, `index`, `skus` 等），无新增 import。
 
-## 关注点
+### SQL migration
 
-- `status` 为任意字符串等值过滤；无效值返回空列表，非 400（与多数列表路由一致）。
-- `createdBy` 为空或用户已删时 `createdByName` 为 `null`（left join）。
+- 与 brief 逐字一致：`IF NOT EXISTS`、`DO $$ ... duplicate_object` FK 模式、`statement-breakpoint` 分隔。
 
-## Commits
+### Journal
 
-无（按用户要求）
+- 变更前最后一项：`idx` 162，`tag` `0160_drop_inventory_data_issues_menu`。
+- 已追加 brief 规定的 idx 163 条目；JSON 解析通过。
+
+## Commit
+
+**Skipped.** 本仓库未配置 `git.user.name` / `git.user.email`；按任务说明不得修改 git config，且提交会把已暂存的 Task 1 文件一并纳入。Task 2 相关文件保持**未暂存**（`git status`：`M` schema/journal，`??` 新 SQL）。
+
+建议本地配置身份后仅暂存 Task 2 路径再提交：
+
+```bash
+git add packages/db/src/schema/inventory-sales-analytics.ts packages/db/drizzle/0161_inventory_sales_domestic_skus.sql packages/db/drizzle/meta/_journal.json
+git commit -m "feat: add inventory sales domestic SKU snapshot"
+```
+
+## Verification
+
+本任务无专用测试命令。已执行：
+
+- `ReadLints` on `inventory-sales-analytics.ts` — 无报错
+- `node -e` 校验 `_journal.json` 合法且末项为 idx 163
+- 人工对照 brief 中 TypeScript / SQL / journal 片段
+
+未运行：`pnpm docker:up`、数据库 migrate（仅 schema/SQL 交付）。
+
+## Concerns
+
+1. **未提交**：缺少 git author 配置，避免误含 Task 1 暂存区。
+2. **未在 DB 上应用迁移**：需在后续任务或部署前执行 migrate。
+
+## Handoff
+
+下游（Task 3+）可通过 `@scm/db` 的 `inventorySalesDomesticSkus` 写入/查询国内 SKU 快照事实。

@@ -297,6 +297,18 @@ function fmtInt(n: number | null | undefined): string {
   return Math.round(n).toLocaleString('zh-CN');
 }
 
+function coverDayLines(
+  velocityQty: number | null | undefined,
+  medianDays: number | null | undefined,
+  noVelocityQty: number | null | undefined,
+): string[] {
+  const median = medianDays == null ? '' : ` · 中位数 ${fmtNum(medianDays, ' 天')}`;
+  return [
+    `有动销 ${fmtInt(velocityQty)} 件${median}`,
+    `另有 ${fmtInt(noVelocityQty)} 件无动销，不计入`,
+  ];
+}
+
 function pickDefaultRisk(roleCode: string | undefined): string | null {
   if (!roleCode) return null;
   if (roleCode === 'pmc_planner') return 'stockout_risk';
@@ -672,7 +684,7 @@ export function InventorySalesAnalyticsPage() {
         </div>
       </DataQuerySection>
 
-      <CommandTotals overview={overview} loading={overviewQuery.isLoading} />
+      <OverviewKpis overview={overview} loading={overviewQuery.isLoading} />
 
       <BreakdownPanel
         overview={overview}
@@ -815,7 +827,9 @@ export function InventorySalesAnalyticsPage() {
   );
 }
 
-function CommandTotals({
+const DOMESTIC_INACTIVE_LINES = ['已选仓区或履约区域', '国内工厂不按仓统计'];
+
+function OverviewKpis({
   overview,
   loading,
 }: {
@@ -823,37 +837,50 @@ function CommandTotals({
   loading: boolean;
 }) {
   const t = overview?.totals;
-  const asOf =
-    overview?.meta.sourceSalesAsOf ?? overview?.meta.snapshotDate ?? null;
+  const domestic = overview?.domestic;
+  const inactive = !loading && domestic?.applicable === false;
+  const asOf = overview?.meta.sourceSalesAsOf ?? overview?.meta.snapshotDate ?? null;
   const asOfLabel = asOf ?? '—';
-  const velocityPct =
-    t && t.rowCount > 0 ? Math.round((t.withVelocityRowCount / t.rowCount) * 1000) / 10 : null;
 
   const cards = [
     {
       key: 'sold',
-      label: '近 30d 销量',
+      label: '近 30 日销量',
       tip: `当前筛选下，按仓销售占比分摊后的近 30 日销量合计；副文案为同期 7 日 / 14 日窗口。截至日为销量窗口截止日（业务日−2，因当天及昨天销量通常尚未入湖）。截至 ${asOfLabel}。`,
       value: loading ? '…' : fmtInt(t?.sales30dSum),
-      sub: loading ? '' : `截至 ${asOfLabel} · 7d ${fmtInt(t?.sales7dSum)} · 14d ${fmtInt(t?.sales14dSum)}`,
+      lines: loading ? [] : [`截至 ${asOfLabel}`, `7 日 ${fmtInt(t?.sales7dSum)} · 14 日 ${fmtInt(t?.sales14dSum)}`],
     },
     {
       key: 'stock',
-      label: '当前有效供给',
+      label: '有效供给（在途+海外仓）',
       tip: '当前筛选下「有效供给」合计，与补货/规划同源：海外库存可售 + 调拨在途等；不含国内未发（见明细列）。命中行数见下方明细表说明。',
       value: loading ? '…' : fmtInt(t?.effectiveQtySum),
-      sub: loading ? '' : `命中 ${fmtInt(t?.rowCount)} 行（= 下方明细总行数）`,
+      lines: loading ? [] : [`命中 ${fmtInt(t?.rowCount)} 行`, '与下方明细行数相同'],
     },
     {
       key: 'cover',
-      label: '预计可售天数',
-      tip: '计算：对「有动销」的行取 cover_days = 有效供给 ÷ 近30日日均，再对这些行做算术平均。无日均（无动销）的行不参与平均，避免当成 0 天。',
-      value: loading ? '…' : fmtNum(t?.avgCoverDays ?? null, ' 天'),
-      sub: loading
-        ? ''
-        : velocityPct == null
-          ? '无动销样本（近30日分摊销量为 0 或空，无法算覆盖）'
-          : `有动销 ${velocityPct}%（${fmtInt(t?.withVelocityRowCount)}/${fmtInt(t?.rowCount)} 行有覆盖天数）`,
+      label: '可售天数（在途+海外仓）',
+      tip: '有动销仓行的有效供给合计 ÷（这些行近 30 日销量 ÷ 30）。中位数是这些行各自可售天数的中位数。近 30 日没有销量的有效供给不计入。不含国内未发。',
+      value: loading ? '…' : fmtNum(t?.weightedCoverDays ?? null, ' 天'),
+      lines: loading ? [] : coverDayLines(t?.velocityQtySum, t?.medianCoverDays, t?.noVelocityQtySum),
+    },
+    {
+      key: 'domestic-qty',
+      label: '国内未发',
+      tip: '采购跟单国内未发（待入库 / 部分入库 / 生产中），按 SKU 计一次。不按仓区拆。选了仓区或履约区域时本卡不显示数字。',
+      value: loading ? '…' : inactive ? '—' : fmtInt(domestic?.qtySum ?? 0),
+      lines: loading ? [] : inactive ? DOMESTIC_INACTIVE_LINES : [`${fmtInt(domestic?.skuCount ?? 0)} 个 SKU`],
+    },
+    {
+      key: 'domestic-cover',
+      label: '国内可售天数',
+      tip: '有动销的国内未发合计 ÷（这些 SKU 近 30 日全网销量 ÷ 30）。中位数是这些 SKU 各自可售天数的中位数。近 30 日没有销量的件数不计入。全网销量含英国、加拿大。选了仓区或履约区域时本卡不显示数字。',
+      value: loading ? '…' : inactive ? '—' : fmtNum(domestic?.weightedCoverDays ?? null, ' 天'),
+      lines: loading
+        ? []
+        : inactive
+          ? DOMESTIC_INACTIVE_LINES
+          : coverDayLines(domestic?.velocityQtySum, domestic?.medianCoverDays, domestic?.noVelocityQtySum),
     },
     {
       key: 'health',
@@ -867,24 +894,27 @@ function CommandTotals({
               (t?.imbalance ?? 0) +
               (t?.unallocated ?? 0),
           ),
-      sub: loading
-        ? ''
-        : `缺货 ${fmtInt(t?.stockoutRisk)} · 滞销 ${fmtInt(t?.slowMoving)} · 失衡 ${fmtInt(t?.imbalance)} · 未分配 ${fmtInt(t?.unallocated)}`,
+      lines: loading
+        ? []
+        : [
+            `缺货 ${fmtInt(t?.stockoutRisk)} · 滞销 ${fmtInt(t?.slowMoving)}`,
+            `失衡 ${fmtInt(t?.imbalance)} · 未分配 ${fmtInt(t?.unallocated)}`,
+          ],
     },
   ];
 
   return (
-    <div className="grid items-stretch gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid items-stretch gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {cards.map((kpi) => (
-        <Card key={kpi.key} title={kpi.tip} className="cursor-help">
-          <CardContent className="flex min-h-[8rem] flex-col px-6 pb-5 pt-6">
-            <p className={inventoryKpiLabelClass}>{kpi.label}</p>
+        <Card key={kpi.key} title={kpi.tip} className="h-full cursor-help">
+          <CardContent className="flex h-full flex-col px-5 pb-5 pt-5">
+            <p className={cn(inventoryKpiLabelClass, 'line-clamp-2 min-h-10 leading-5')}>{kpi.label}</p>
             <p className={cn(inventoryKpiValueClass, 'mt-2')}>{kpi.value}</p>
-            {kpi.sub ? (
-              <p className="mt-auto pt-2 text-sm leading-snug text-text-hint line-clamp-2">
-                {kpi.sub}
-              </p>
-            ) : null}
+            <div className="mt-3 min-h-10 text-sm leading-5 text-text-hint">
+              {kpi.lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
           </CardContent>
         </Card>
       ))}

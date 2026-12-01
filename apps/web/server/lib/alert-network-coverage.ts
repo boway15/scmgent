@@ -423,7 +423,22 @@ function resolveOnHandTransitPrepared(
   };
 }
 
-/** 已发布销售预测：业务日所在月（或 ISO 周）的全网生效日均，仅作展示参考。 */
+/** 已发布销售预测全网曲线：全部周期生效日均的算术平均，含 0。没有周期时为 null。 */
+export function meanOfForecastPeriods(
+  map: Map<string, number> | undefined | null,
+): number | null {
+  if (!map?.size) return null;
+  let sum = 0;
+  let count = 0;
+  for (const value of map.values()) {
+    if (!Number.isFinite(value)) continue;
+    sum += value;
+    count += 1;
+  }
+  return count > 0 ? sum / count : null;
+}
+
+/** 已发布销售预测：业务日所在月（或 ISO 周）的全网生效日均。预计可售天数的当期日均用这个。 */
 export function publishedNetworkAvgDaily(
   forecast: PublishedForecastEntry | undefined,
   businessDateYmd: string,

@@ -2,7 +2,7 @@ import { and, desc, eq, isNull, or } from 'drizzle-orm';
 import { db, reorderSuggestions, skus } from '@scm/db';
 import { getSkuNetworkPlanningView } from './inventory-planning-service.js';
 import { loadMergedPublishedForecastBySkuIds } from './forecast-published-resolve.js';
-import { publishedNetworkAvgDaily } from './alert-network-coverage.js';
+import { meanOfForecastPeriods } from './alert-network-coverage.js';
 import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
 import {
   buildXunjieRemark,
@@ -67,10 +67,7 @@ export async function upsertReorderSuggestionFromAlert(
   const planningAvgDaily = view?.avgDaily ?? null;
 
   const published = await loadMergedPublishedForecastBySkuIds([sku.id]);
-  const forecastAvgDaily = publishedNetworkAvgDaily(
-    published.get(sku.id),
-    getShanghaiBusinessDate(),
-  );
+  const forecastAvgDaily = meanOfForecastPeriods(published.get(sku.id)?.map);
 
   const draft: XunjieDraft = emptyXunjieDraft({
     destWarehouse: '',

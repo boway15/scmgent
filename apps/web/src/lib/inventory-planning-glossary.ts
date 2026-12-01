@@ -51,7 +51,7 @@ export const PLANNING_FIELD_TIPS = {
   stockoutDate:
     '数据源：时间轴确定余额第一次 ≤ 0 的日期。确定供给 = 海外库存可售 + 有真实预计上架/到仓日的在途。国内未发未完工不计入。',
   avgDaily:
-    '数据源：已采纳的需求计划；没有则已发布销售预测；再没有则历史销量。分仓再乘销售占比。',
+    '从当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入。已采纳需求计划的生效日均优先，否则用已发布销售预测。分仓再乘销售占比。',
   warehouseEffective:
     '数据源：事实表权威头寸该物理仓行（海外库存可售 + 调拨在途等）。不含 IN-PRODUCTION 国内未发。回滚 turnover_share 时才按占比拆 OVERSEAS。',
   nearestArrival:

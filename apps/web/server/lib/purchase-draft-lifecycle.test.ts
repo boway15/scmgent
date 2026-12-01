@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   assertPurchaseDraftTransition,
   deriveReceiptStatus,
@@ -7,19 +8,19 @@ import {
 
 describe('purchase-draft-lifecycle', () => {
   it('migrates legacy submitted to confirmed', () => {
-    expect(normalizePurchaseDraftStatus('submitted')).toBe('confirmed');
+    assert.equal(normalizePurchaseDraftStatus('submitted'), 'confirmed');
   });
 
   it('allows draft to confirmed', () => {
-    expect(() => assertPurchaseDraftTransition('draft', 'confirmed')).not.toThrow();
+    assert.doesNotThrow(() => assertPurchaseDraftTransition('draft', 'confirmed'));
   });
 
   it('blocks received to draft', () => {
-    expect(() => assertPurchaseDraftTransition('received', 'draft')).toThrow();
+    assert.throws(() => assertPurchaseDraftTransition('received', 'draft'));
   });
 
   it('derives partial vs full receipt', () => {
-    expect(deriveReceiptStatus(5, 10)).toBe('partial_received');
-    expect(deriveReceiptStatus(10, 10)).toBe('received');
+    assert.equal(deriveReceiptStatus(5, 10), 'partial_received');
+    assert.equal(deriveReceiptStatus(10, 10), 'received');
   });
 });

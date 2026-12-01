@@ -43,6 +43,7 @@ describe('resolveAlertListSupply', () => {
       forecastProfileClass: null,
       forecastP90Daily: null,
       moq: 0,
+      awaitingInboundQty: 0,
       coverageBasis: null,
     });
   });
@@ -244,6 +245,18 @@ describe('resolveAlertListSupply', () => {
       unitForecastAvgDaily: 3.2,
     });
     assert.equal(supply.unitForecastAvgDaily, 3.2);
+  });
+
+  it('keeps the awaiting-inbound total instead of the platform share', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 2, overseas: 0, inTransit: 2 },
+      suggestionQty: null,
+      metrics: null,
+      awaitingInboundQty: 806,
+    });
+    assert.equal(supply.localQty, 2);
+    assert.equal(supply.awaitingInboundQty, 806);
   });
 
   it('fills unit futureNeed from forecast daily × lead when suggestion is missing', () => {

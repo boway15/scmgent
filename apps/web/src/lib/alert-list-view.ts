@@ -178,7 +178,7 @@ export const WAREHOUSE_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
   { label: '天数' },
   {
     label: '本单元(区域×平台)',
-    children: ['工厂', '在途', '海外', '海外可售', '在途可售', '海外在途可售', '在途未定', '未来需求', '预计缺货'],
+    children: ['工厂未定', '在途', '海外', '海外可售', '在途可售', '海外在途可售', '在途未定', '未来需求', '预计缺货'],
   },
   {
     label: '全网合计(本SKU)',
@@ -198,7 +198,7 @@ export function warehouseListRowValues(item: AlertListItem): string[] {
     item.platform ?? ALERT_EMPTY,
     formatAlertCategory(item),
     formatAlertDays(item.bandDays),
-    formatAlertQty(item.localQty),
+    formatAlertQty(item.awaitingInboundQty),
     formatAlertQty(item.inTransitQty),
     formatAlertQty(item.overseasQty),
     formatAlertDays(item.onHandCoverageDays),

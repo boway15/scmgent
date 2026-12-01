@@ -3346,6 +3346,9 @@ export const api = {
     page?: number;
     pageSize?: number;
     productScope?: ProductScope;
+    dateFrom?: string;
+    dateTo?: string;
+    projectGroups?: string[];
   }) => {
     const qs = new URLSearchParams();
     if (params?.q?.trim()) qs.set('q', params.q.trim());
@@ -3357,6 +3360,9 @@ export const api = {
     if (params?.queue) qs.set('queue', params.queue);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     return request<
@@ -3380,6 +3386,9 @@ export const api = {
         metrics?: Record<string, unknown> | null;
         status: string;
         planId?: string | null;
+        /** 写入当天（上海时区），不能修改 */
+        addedDate?: string | null;
+        leadTimeDays?: number | null;
       }>
     >(`/api/reorder/suggestions${query ? `?${query}` : ''}`);
   },
@@ -3462,6 +3471,21 @@ export const api = {
       '/api/reorder/suggestions/from-alert',
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  batchUpdateReorderSuggestions: (
+    items: Array<{
+      id: string;
+      suggestedQty?: number;
+      warehouseCode?: string | null;
+      xunjie?: object;
+    }>,
+  ) =>
+    request<{
+      updated: number;
+      errors: Array<{ id: string; skuCode?: string; message: string }>;
+    }>('/api/reorder/suggestions/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
   updateReorderSuggestion: (
     id: string,
     body: {
@@ -3480,16 +3504,28 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(body),
     }),
+  deleteReorderSuggestion: (id: string) =>
+    request<{ ok: boolean }>(`/api/reorder/suggestions/${id}`, { method: 'DELETE' }),
   exportReorderSuggestionsXunjie: async (params?: {
     ids?: string[];
     q?: string;
     sku?: string;
     productScope?: ProductScope;
+    dateFrom?: string;
+    dateTo?: string;
+    projectGroups?: string[];
+    fulfillmentRegion?: string;
+    platform?: string;
   }) => {
     const qs = new URLSearchParams();
     if (params?.ids?.length) qs.set('ids', params.ids.join(','));
     if (params?.q?.trim()) qs.set('q', params.q.trim());
     if (params?.sku?.trim()) qs.set('sku', params.sku.trim());
+    if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    if (params?.fulfillmentRegion?.trim()) qs.set('fulfillmentRegion', params.fulfillmentRegion.trim());
+    if (params?.platform?.trim()) qs.set('platform', params.platform.trim());
+    appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();
     const res = await apiFetch(

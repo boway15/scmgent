@@ -1,15 +1,20 @@
 import {
   parseXunjieDraft,
+  resolveExpectedDeliveryDate,
   validateXunjieRow,
   xunjieDraftToExportRow,
   XUNJIE_EXPORT_HEADERS,
+  type XunjieDraft,
   type XunjieExportError,
 } from './reorder-xunjie.js';
 
 export type XunjieExportSourceRow = {
   skuCode: string;
+  suggestedQty: number;
   warehouseCode?: string | null;
   metrics?: unknown;
+  leadTimeDays?: number | null;
+  addedDate?: string | null;
 };
 
 export async function buildXunjieExportWorkbook(rows: XunjieExportSourceRow[]): Promise<{
@@ -24,12 +29,20 @@ export async function buildXunjieExportWorkbook(rows: XunjieExportSourceRow[]): 
     if (!draft.destWarehouse.trim() && row.warehouseCode?.trim()) {
       draft.destWarehouse = row.warehouseCode.trim();
     }
-    const err = validateXunjieRow(row.skuCode, draft);
+    const exportDraft: XunjieDraft = {
+      ...draft,
+      expectedDeliveryDate: resolveExpectedDeliveryDate(
+        draft,
+        row.leadTimeDays,
+        row.addedDate,
+      ),
+    };
+    const err = validateXunjieRow(row.skuCode, row.suggestedQty, exportDraft);
     if (err) {
       errors.push(err);
       continue;
     }
-    dataRows.push(xunjieDraftToExportRow(row.skuCode, draft));
+    dataRows.push(xunjieDraftToExportRow(row.skuCode, row.suggestedQty, exportDraft));
   }
 
   if (errors.length) {

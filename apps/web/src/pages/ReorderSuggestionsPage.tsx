@@ -7,22 +7,28 @@ import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ListSearchBar } from '@/components/ListSearchBar';
-import { ReorderSuggestionsTable } from '@/components/ReorderSuggestionsTable';
+import {
+  ReorderSuggestionsTable,
+  draftFromRow,
+  draftToXunjie,
+  sameReorderDraft,
+  type ReorderRowDraft,
+} from '@/components/ReorderSuggestionsTable';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
+import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import { useProductScope } from '@/lib/product-scope';
+import { useInventoryProjectGroupsParam } from '@/lib/inventory-project-groups-url';
 import { useResizableColumnWidths } from '@/hooks/use-resizable-column-widths';
 import {
   defaultReorderSuggestionsColumnWidth,
   loadReorderSuggestionsColumnWidths,
   saveReorderSuggestionsColumnWidths,
 } from '@/lib/reorder-suggestions-column-widths';
-import { ReorderXunjieEditDialog } from '@/components/ReorderXunjieEditDialog';
-import type { ReorderSuggestionTableRow } from '@/components/ReorderSuggestionsTable';
 import { notifyExportOutcome } from '@/lib/api';
 
 export function ReorderSuggestionsPage() {
   const columnWidths = useResizableColumnWidths({
-    storageKey: 'scm.reorder-suggestions.column-widths-v3',
+    storageKey: 'scm.reorder-suggestions.column-widths-v6',
     loadWidths: loadReorderSuggestionsColumnWidths,
     saveWidths: saveReorderSuggestionsColumnWidths,
     defaultColumnWidth: defaultReorderSuggestionsColumnWidth,
@@ -32,23 +38,26 @@ export function ReorderSuggestionsPage() {
       'scm.reorder-suggestions.column-widths-v2',
     ],
     columnIds: [
-      'fulfillmentRegion',
       'skuCode',
-      'platform',
-      'warehouseCode',
-      'merchant',
-      'healthStatus',
-      'suggestedDate',
-      'stockoutDate',
-      'coverageDays',
+      'addedDate',
       'suggestedQty',
-      'demandSource',
-      'explain',
-      'status',
+      'ebayQty',
+      'wayfairQty',
+      'walmartQty',
+      'overstockQty',
+      'shopifyQty',
+      'manomanoQty',
+      'destWarehouse',
+      'shipMethod',
+      'expectedDeliveryDate',
+      'sampleSealed',
+      'isFree',
+      'remark',
       'actions',
     ],
   });
   const { productScope } = useProductScope();
+  const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
   const [searchParams, setSearchParams] = useSearchParams();
   const skuFromUrl = searchParams.get('sku')?.trim() ?? '';
   const qc = useQueryClient();
@@ -58,8 +67,12 @@ export function ReorderSuggestionsPage() {
   const [appliedKeyword, setAppliedKeyword] = useState(skuFromUrl);
   const [fulfillmentRegion, setFulfillmentRegion] = useState('');
   const [platform, setPlatform] = useState('');
-  const [editing, setEditing] = useState<ReorderSuggestionTableRow | null>(null);
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, ReorderRowDraft>>({});
+  const [saveHint, setSaveHint] = useState<string | null>(null);
   const [exportHint, setExportHint] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: [
@@ -70,6 +83,9 @@ export function ReorderSuggestionsPage() {
       productScope,
       fulfillmentRegion,
       platform,
+      dateFrom,
+      dateTo,
+      projectGroups.join(','),
     ],
     queryFn: () =>
       api.getReorderSuggestions({
@@ -79,6 +95,9 @@ export function ReorderSuggestionsPage() {
         productScope,
         fulfillmentRegion: fulfillmentRegion || undefined,
         platform: platform || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
       }),
   });
   const items = data?.items ?? [];
@@ -89,6 +108,24 @@ export function ReorderSuggestionsPage() {
     setPage(1);
   }, [skuFromUrl]);
 
+  useEffect(() => {
+    setDrafts((prev) => {
+      if (!items.length) return Object.keys(prev).length ? {} : prev;
+      const next: Record<string, ReorderRowDraft> = {};
+      for (const row of items) {
+        const server = draftFromRow(row);
+        const current = prev[row.id];
+        next[row.id] = current && !sameReorderDraft(current, server) ? current : server;
+      }
+      return next;
+    });
+  }, [items]);
+
+  const dirtyItems = items.filter((row) => {
+    const draft = drafts[row.id];
+    return draft != null && !sameReorderDraft(draft, draftFromRow(row));
+  });
+
   const runForecast = useMutation({
     mutationFn: api.runReplenishmentForecast,
     onSuccess: () => {
@@ -97,21 +134,41 @@ export function ReorderSuggestionsPage() {
     },
   });
 
-  const saveEdit = useMutation({
-    mutationFn: (payload: {
-      id: string;
-      suggestedQty: number;
-      warehouseCode: string | null;
-      xunjie: Record<string, unknown>;
-    }) =>
-      api.updateReorderSuggestion(payload.id, {
-        suggestedQty: payload.suggestedQty,
-        warehouseCode: payload.warehouseCode,
-        xunjie: payload.xunjie,
-      }),
+  const saveRows = useMutation({
+    mutationFn: () =>
+      api.batchUpdateReorderSuggestions(
+        dirtyItems.map((row) => ({
+          id: row.id,
+          ...draftToXunjie(drafts[row.id]!),
+        })),
+      ),
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
+      if (result.errors.length) {
+        const detail = result.errors
+          .slice(0, 5)
+          .map((item) => `${item.skuCode ?? item.id}: ${item.message}`)
+          .join('；');
+        setSaveHint(`已保存 ${result.updated} 行，失败 ${result.errors.length} 行（${detail}）`);
+        return;
+      }
+      setSaveHint(`已保存 ${result.updated} 行`);
+    },
+    onError: (err) => {
+      setSaveHint(err instanceof Error ? err.message : '保存失败');
+    },
+  });
+
+  const deleteRow = useMutation({
+    mutationFn: (id: string) => api.deleteReorderSuggestion(id),
+    onMutate: (id) => setDeletingId(id),
+    onSettled: () => setDeletingId(null),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
-      setEditing(null);
+      setSaveHint('已删除该条补货建议');
+    },
+    onError: (err) => {
+      setSaveHint(err instanceof Error ? err.message : '删除失败');
     },
   });
 
@@ -120,6 +177,11 @@ export function ReorderSuggestionsPage() {
       api.exportReorderSuggestionsXunjie({
         q: appliedKeyword || undefined,
         productScope,
+        fulfillmentRegion: fulfillmentRegion || undefined,
+        platform: platform || undefined,
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        projectGroups: projectGroups.length ? projectGroups : undefined,
       }),
     onSuccess: (result) => {
       notifyExportOutcome(result);
@@ -136,7 +198,7 @@ export function ReorderSuggestionsPage() {
     setSearchParams(next, { replace: true });
   };
 
-  if (isLoading) return <p className="text-text-sub">加载中...</p>;
+  if (isLoading && !data) return <p className="text-text-sub">加载中...</p>;
 
   return (
     <div className="space-y-6">
@@ -149,11 +211,15 @@ export function ReorderSuggestionsPage() {
           >
             {exportXunjie.isPending ? '导出中…' : '导出迅捷'}
           </Button>
-          <Button onClick={() => runForecast.mutate()} disabled={runForecast.isPending}>
+          <Button variant="outline" onClick={() => runForecast.mutate()} disabled={runForecast.isPending}>
             {runForecast.isPending ? '预测计算中...' : '运行补货预测'}
+          </Button>
+          <Button onClick={() => saveRows.mutate()} disabled={saveRows.isPending || !dirtyItems.length}>
+            {saveRows.isPending ? '保存中…' : `批量保存${dirtyItems.length ? `（${dirtyItems.length}）` : ''}`}
           </Button>
         </div>
       </PageHeader>
+      {saveHint ? <p className="text-sm text-text-sub">{saveHint}</p> : null}
       {exportHint ? <p className="text-sm text-text-sub">{exportHint}</p> : null}
 
       {skuFromUrl ? (
@@ -177,11 +243,12 @@ export function ReorderSuggestionsPage() {
           </p>
           <p className="mt-1">
             <strong className="text-text-main">补货建议</strong>
-            ：待办清单（含库存概览「加入补货」写入的行），可编辑迅捷导入字段后导出。默认按建议下单日排序（逾期优先）。正式下单在迅捷
-            ERP；进度以飞书采购镜像为准。
+            ：按迅捷备货表直接在格子里修改，改完点批量保存。添加日期是写入当天，不能改，可按它筛选。只显示当前账号项目组权限内的
+            SKU。正式下单在迅捷 ERP。
           </p>
           <p className="mt-1 text-text-hint">
-            导出校验：目的仓等必填；亚马逊备货量与 Shopify 填其中一个即可。运输方式默认海运，封样默认是，免费默认否。
+            导出列：备货SKU、亚马逊备货数量*、各平台列、目的仓、运输方式、合同期望交付日期、是否封样、是否免费、备注。亚马逊备货数量须大于
+            0；合同期望交付日期默认「添加日 + SKU 工厂交货周期」，展示 yyyy/MM/DD；是否封样与是否免费默认「是」。运输方式默认海运。
           </p>
         </CardContent>
       </Card>
@@ -190,7 +257,7 @@ export function ReorderSuggestionsPage() {
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
           <CardTitle>待行动建议</CardTitle>
           <div className="flex flex-wrap items-center gap-2 text-sm text-text-sub">
-            <span>列头右缘可拖动调宽；履约区域与 SKU 列冻结。</span>
+            <span>在表格里改完后点右上角批量保存。备货 SKU 和添加日期冻结，添加日期不能改。</span>
             <Button variant="ghost" size="sm" className="h-8" onClick={() => columnWidths.resetWidths()}>
               重置列宽
             </Button>
@@ -207,7 +274,44 @@ export function ReorderSuggestionsPage() {
             }}
             placeholder="SKU / 商家 / 网络"
           />
-          <div className="mb-3 flex flex-wrap gap-2">
+          <div className="mb-3 flex flex-wrap items-end gap-2">
+            <label className="w-52 shrink-0 space-y-1 text-sm">
+              <span className="text-text-sub">项目组</span>
+              <ProjectGroupSearchSelect
+                source="scoped"
+                value={projectGroups}
+                onChange={(next) => {
+                  setProjectGroups(next);
+                  setPage(1);
+                }}
+                placeholder="当前权限内的项目组"
+                className="w-full min-w-0"
+              />
+            </label>
+            <label className="space-y-1 text-sm">
+              <span className="text-text-sub">添加日期</span>
+              <input
+                type="date"
+                className="block h-9 rounded-md border border-border bg-card px-2 text-sm"
+                value={dateFrom}
+                onChange={(event) => {
+                  setDateFrom(event.target.value);
+                  setPage(1);
+                }}
+              />
+            </label>
+            <label className="space-y-1 text-sm">
+              <span className="text-text-sub">至</span>
+              <input
+                type="date"
+                className="block h-9 rounded-md border border-border bg-card px-2 text-sm"
+                value={dateTo}
+                onChange={(event) => {
+                  setDateTo(event.target.value);
+                  setPage(1);
+                }}
+              />
+            </label>
             <select
               className="h-9 rounded-md border border-border bg-card px-2 text-sm"
               value={fulfillmentRegion}
@@ -235,10 +339,21 @@ export function ReorderSuggestionsPage() {
           </div>
           <ReorderSuggestionsTable
             items={items}
+            drafts={drafts}
+            onDraftChange={(id, patch) =>
+              setDrafts((prev) => ({
+                ...prev,
+                [id]: { ...(prev[id] ?? draftFromRow(items.find((row) => row.id === id)!)), ...patch },
+              }))
+            }
+            onDelete={(id) => {
+              if (!window.confirm('确定删除该条补货建议？删除后不可在列表中恢复。')) return;
+              deleteRow.mutate(id);
+            }}
+            deletingId={deletingId}
             getWidth={columnWidths.getWidth}
             onResizeStart={columnWidths.onResizeStart}
             layoutKey={columnWidths.layoutKey}
-            onEdit={setEditing}
           />
           <ListPagination
             page={page}
@@ -252,25 +367,6 @@ export function ReorderSuggestionsPage() {
           />
         </CardContent>
       </Card>
-
-      <ReorderXunjieEditDialog
-        open={Boolean(editing)}
-        skuCode={editing?.skuCode ?? ''}
-        suggestedQty={editing?.suggestedQty ?? 0}
-        warehouseCode={editing?.warehouseCode}
-        metrics={editing?.metrics}
-        saving={saveEdit.isPending}
-        onClose={() => setEditing(null)}
-        onSave={(payload) => {
-          if (!editing) return;
-          saveEdit.mutate({
-            id: editing.id,
-            suggestedQty: payload.suggestedQty,
-            warehouseCode: payload.warehouseCode,
-            xunjie: payload.xunjie,
-          });
-        }}
-      />
     </div>
   );
 }

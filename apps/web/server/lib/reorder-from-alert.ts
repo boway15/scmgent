@@ -6,6 +6,7 @@ import { meanOfForecastPeriods } from './alert-network-coverage.js';
 import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
 import {
   buildXunjieRemark,
+  defaultExpectedDeliveryFromLeadDays,
   emptyXunjieDraft,
   mergeXunjieIntoMetrics,
   type XunjieDraft,
@@ -53,6 +54,7 @@ export async function upsertReorderSuggestionFromAlert(
     .select({
       id: skus.id,
       code: skus.code,
+      leadTimeDays: skus.leadTimeDays,
     })
     .from(skus)
     .where(eq(skus.id, input.skuId))
@@ -71,14 +73,11 @@ export async function upsertReorderSuggestionFromAlert(
 
   const draft: XunjieDraft = emptyXunjieDraft({
     destWarehouse: '',
+    expectedDeliveryDate: defaultExpectedDeliveryFromLeadDays(sku.leadTimeDays, suggestedDate),
     remark: buildXunjieRemark({
       extra: '库存概览加入补货 · 网络口径',
     }),
   });
-  if (suggestedQty > 0) {
-    draft.amazonQty = suggestedQty;
-  }
-
   const metrics = mergeXunjieIntoMetrics({}, draft, {
     source: 'inventory_alerts',
     scope: 'network',

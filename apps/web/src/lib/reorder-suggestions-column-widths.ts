@@ -5,27 +5,29 @@ import {
 } from '@/lib/column-width-storage';
 
 export const REORDER_SUGGESTIONS_COLUMN_WIDTHS_KEY =
-  'scm.reorder-suggestions.column-widths-v3';
+  'scm.reorder-suggestions.column-widths-v6';
 
 const DEFAULTS: Record<string, number> = {
-  fulfillmentRegion: 88,
-  platform: 96,
-  warehouseCode: 100,
-  skuCode: 120,
-  merchant: 120,
-  healthStatus: 80,
-  suggestedDate: 120,
-  stockoutDate: 112,
-  coverageDays: 88,
-  suggestedQty: 88,
-  demandSource: 96,
-  explain: 160,
-  status: 100,
-  actions: 112,
+  skuCode: 140,
+  addedDate: 108,
+  suggestedQty: 120,
+  ebayQty: 72,
+  wayfairQty: 80,
+  walmartQty: 84,
+  overstockQty: 88,
+  shopifyQty: 80,
+  manomanoQty: 92,
+  destWarehouse: 220,
+  shipMethod: 88,
+  expectedDeliveryDate: 136,
+  sampleSealed: 80,
+  isFree: 80,
+  remark: 160,
+  actions: 72,
 };
 
 export function defaultReorderSuggestionsColumnWidth(columnId: string): number {
-  return DEFAULTS[columnId] ?? 112;
+  return DEFAULTS[columnId] ?? 96;
 }
 
 export function loadReorderSuggestionsColumnWidths(): Record<string, number> {

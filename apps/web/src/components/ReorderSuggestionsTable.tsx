@@ -1,12 +1,15 @@
-import { useState, type PointerEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { InventoryHealthBadge, type InventoryHealth } from '@/components/InventoryHealthBadge';
 import { StickyDataTable, type StickyColumnDef } from '@/components/StickyDataTable';
+import { Button } from '@/components/ui/button';
 import {
-  deriveProjectedStockoutDate,
-  formatSuggestionExplain,
-  isSuggestedOrderOverdue,
-} from '@/lib/reorder-suggestion-explain';
+  YES_NO_OPTIONS,
+  emptyXunjieDraft,
+  formatExpectedDeliveryDate,
+  parseExpectedDeliveryDate,
+  parseXunjieDraft,
+  resolveExpectedDeliveryDate,
+  type XunjieDraft,
+} from '@/lib/reorder-xunjie';
 
 export type ReorderSuggestionTableRow = {
   id: string;
@@ -19,7 +22,9 @@ export type ReorderSuggestionTableRow = {
   merchantName?: string | null;
   healthStatus?: string | null;
   suggestedDate: string;
-  coverageDays?: number | null;
+  addedDate?: string | null;
+  leadTimeDays?: number | null;
+  coverageDays?: string | number | null;
   suggestedQty: number;
   reason?: string | null;
   metrics?: Record<string, unknown> | null;
@@ -27,28 +32,125 @@ export type ReorderSuggestionTableRow = {
   planId?: string | null;
 };
 
-/** SKU 紧挨履约区域，保证冻结列为连续前缀（sticky left 才正确） */
+export type ReorderRowDraft = {
+  suggestedQty: string;
+  ebayQty: string;
+  wayfairQty: string;
+  walmartQty: string;
+  overstockQty: string;
+  shopifyQty: string;
+  manomanoQty: string;
+  destWarehouse: string;
+  shipMethod: string;
+  expectedDeliveryDate: string;
+  sampleSealed: string;
+  isFree: string;
+  remark: string;
+};
+
 const COLUMNS: StickyColumnDef[] = [
-  { id: 'fulfillmentRegion', label: '履约区域' },
-  { id: 'skuCode', label: 'SKU' },
-  { id: 'platform', label: '渠道' },
-  { id: 'warehouseCode', label: '网络' },
-  { id: 'merchant', label: '商家', flexGrow: true },
-  { id: 'healthStatus', label: '健康灯' },
-  { id: 'suggestedDate', label: '建议下单日' },
-  { id: 'stockoutDate', label: '预计断货日' },
-  { id: 'coverageDays', label: '覆盖天数', align: 'right' },
-  { id: 'suggestedQty', label: '建议数量', align: 'right' },
-  { id: 'demandSource', label: '需求口径' },
-  { id: 'explain', label: '口径', flexGrow: true },
-  { id: 'status', label: '状态' },
-  { id: 'actions', label: '操作' },
+  { id: 'skuCode', label: '备货SKU' },
+  { id: 'addedDate', label: '添加日期' },
+  { id: 'suggestedQty', label: '亚马逊备货数量*', align: 'right' },
+  { id: 'ebayQty', label: 'ebay', align: 'right' },
+  { id: 'wayfairQty', label: 'wayfair', align: 'right' },
+  { id: 'walmartQty', label: 'Walmart', align: 'right' },
+  { id: 'overstockQty', label: 'overstock', align: 'right' },
+  { id: 'shopifyQty', label: 'shopify', align: 'right' },
+  { id: 'manomanoQty', label: 'manomano', align: 'right' },
+  { id: 'destWarehouse', label: '目的仓', flexGrow: true },
+  { id: 'shipMethod', label: '运输方式' },
+  { id: 'expectedDeliveryDate', label: '合同期望交付日期' },
+  { id: 'sampleSealed', label: '是否封样' },
+  { id: 'isFree', label: '是否免费' },
+  { id: 'remark', label: '备注', flexGrow: true },
+  { id: 'actions', label: '操作', align: 'center' },
 ];
 
-const FROZEN = ['fulfillmentRegion', 'skuCode'];
+const FROZEN = ['skuCode', 'addedDate'];
+
+const cellInput =
+  'h-8 w-full min-w-0 rounded-md border border-border bg-card px-1.5 text-sm text-text-main';
+
+function qtyText(value: number | null | undefined): string {
+  return value == null ? '' : String(value);
+}
+
+function deliveryDraftText(
+  row: ReorderSuggestionTableRow,
+  draft: Pick<XunjieDraft, 'expectedDeliveryDate'>,
+): string {
+  const resolved = resolveExpectedDeliveryDate(draft, row.leadTimeDays, row.addedDate ?? row.suggestedDate);
+  return formatExpectedDeliveryDate(resolved);
+}
+
+export function draftFromRow(row: ReorderSuggestionTableRow): ReorderRowDraft {
+  const draft = parseXunjieDraft(row.metrics);
+  const resolved =
+    resolveExpectedDeliveryDate(draft, row.leadTimeDays, row.addedDate ?? row.suggestedDate) ?? '';
+  return {
+    suggestedQty: String(row.suggestedQty ?? 0),
+    ebayQty: qtyText(draft.ebayQty),
+    wayfairQty: qtyText(draft.wayfairQty),
+    walmartQty: qtyText(draft.walmartQty),
+    overstockQty: qtyText(draft.overstockQty),
+    shopifyQty: qtyText(draft.shopifyQty),
+    manomanoQty: qtyText(draft.manomanoQty),
+    destWarehouse: draft.destWarehouse.trim() || row.warehouseCode?.trim() || '',
+    shipMethod: draft.shipMethod || '海运',
+    expectedDeliveryDate: resolved,
+    sampleSealed: draft.sampleSealed || '是',
+    isFree: draft.isFree || '是',
+    remark: draft.remark,
+  };
+}
+
+export function sameReorderDraft(a: ReorderRowDraft, b: ReorderRowDraft): boolean {
+  return (Object.keys(a) as Array<keyof ReorderRowDraft>).every((key) => a[key] === b[key]);
+}
+
+function parseQty(value: string): number | null {
+  const raw = value.trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+export function draftToXunjie(draft: ReorderRowDraft): {
+  suggestedQty: number;
+  warehouseCode: string | null;
+  xunjie: XunjieDraft;
+} {
+  const dest = draft.destWarehouse.trim();
+  const deliveryRaw = draft.expectedDeliveryDate.trim();
+  const delivery = parseExpectedDeliveryDate(deliveryRaw) ?? (deliveryRaw || null);
+  const xunjie = emptyXunjieDraft({
+    ebayQty: parseQty(draft.ebayQty),
+    wayfairQty: parseQty(draft.wayfairQty),
+    walmartQty: parseQty(draft.walmartQty),
+    overstockQty: parseQty(draft.overstockQty),
+    shopifyQty: parseQty(draft.shopifyQty),
+    manomanoQty: parseQty(draft.manomanoQty),
+    destWarehouse: dest,
+    shipMethod: draft.shipMethod.trim() || '海运',
+    expectedDeliveryDate: delivery,
+    sampleSealed: draft.sampleSealed || '是',
+    isFree: draft.isFree || '是',
+    remark: draft.remark,
+  });
+  return {
+    suggestedQty: parseQty(draft.suggestedQty) ?? 0,
+    warehouseCode: dest || null,
+    xunjie,
+  };
+}
 
 type Props = {
   items: ReorderSuggestionTableRow[];
+  drafts: Record<string, ReorderRowDraft>;
+  onDraftChange: (id: string, patch: Partial<ReorderRowDraft>) => void;
+  onDelete?: (id: string) => void;
+  deletingId?: string | null;
   getWidth: (columnId: string) => number;
   onResizeStart: (
     columnId: string,
@@ -56,19 +158,19 @@ type Props = {
   ) => void;
   emptyLabel?: string;
   layoutKey?: string | number;
-  onEdit?: (row: ReorderSuggestionTableRow) => void;
 };
 
 export function ReorderSuggestionsTable({
   items,
+  drafts,
+  onDraftChange,
+  onDelete,
+  deletingId,
   getWidth,
   onResizeStart,
   emptyLabel = '暂无建议，点击上方「运行补货预测」生成',
   layoutKey,
-  onEdit,
 }: Props) {
-  const [expandedReason, setExpandedReason] = useState<Record<string, boolean>>({});
-
   return (
     <StickyDataTable
       columns={COLUMNS}
@@ -80,29 +182,10 @@ export function ReorderSuggestionsTable({
       emptyLabel={emptyLabel}
       layoutKey={layoutKey}
       renderCell={(item, columnId) => {
-        const stockoutDate = deriveProjectedStockoutDate(item.coverageDays);
-        const orderOverdue =
-          item.status === 'pending' && isSuggestedOrderOverdue(item.suggestedDate);
+        const draft = drafts[item.id] ?? draftFromRow(item);
+        const set = (patch: Partial<ReorderRowDraft>) => onDraftChange(item.id, patch);
 
         switch (columnId) {
-          case 'fulfillmentRegion':
-            return (
-              <span className="font-mono text-text-main">{item.fulfillmentRegion ?? '—'}</span>
-            );
-          case 'platform':
-            return <span className="font-mono text-text-main">{item.platform ?? '—'}</span>;
-          case 'warehouseCode':
-            return (
-              <span className="font-mono text-primary">
-                {item.warehouseCode ?? '网络'}
-                {Array.isArray(item.metrics?.triggerWarehouses) &&
-                (item.metrics.triggerWarehouses as string[]).length > 0 ? (
-                  <span className="ml-1 block font-sans text-sm text-text-sub">
-                    触发：{(item.metrics.triggerWarehouses as string[]).join('、')}
-                  </span>
-                ) : null}
-              </span>
-            );
           case 'skuCode':
             return item.skuId ? (
               <Link
@@ -115,110 +198,124 @@ export function ReorderSuggestionsTable({
             ) : (
               <span className="font-mono text-text-main">{item.skuCode}</span>
             );
-          case 'merchant':
-            return item.merchantCode ? (
-              <span className="font-mono">{item.merchantName ?? item.merchantCode}</span>
-            ) : (
-              <span className="text-text-hint">—</span>
-            );
-          case 'healthStatus':
-            return item.healthStatus ? (
-              <InventoryHealthBadge health={item.healthStatus as InventoryHealth} />
-            ) : (
-              <span className="text-text-hint">—</span>
-            );
-          case 'suggestedDate':
+          case 'addedDate':
             return (
-              <span
-                className={`font-numeric tabular-nums ${
-                  orderOverdue ? 'font-medium text-destructive' : 'text-text-main'
-                }`}
-              >
-                {item.suggestedDate}
-                {orderOverdue ? ' · 逾期' : ''}
-              </span>
-            );
-          case 'stockoutDate':
-            return (
-              <span className="font-numeric tabular-nums text-text-main">
-                {stockoutDate ?? '—'}
-              </span>
-            );
-          case 'coverageDays':
-            return (
-              <span className="font-numeric tabular-nums text-text-main">
-                {item.coverageDays ?? '—'}
+              <span className="font-numeric tabular-nums text-text-main" title="写入当天，不能修改">
+                {item.addedDate?.replaceAll('-', '/') ?? '—'}
               </span>
             );
           case 'suggestedQty':
             return (
-              <span className="font-numeric tabular-nums font-medium text-primary">
-                {item.suggestedQty}
-              </span>
+              <input
+                className={`${cellInput} text-right font-numeric`}
+                inputMode="numeric"
+                value={draft.suggestedQty}
+                onChange={(e) => set({ suggestedQty: e.target.value })}
+              />
             );
-          case 'demandSource':
+          case 'ebayQty':
+          case 'wayfairQty':
+          case 'walmartQty':
+          case 'overstockQty':
+          case 'shopifyQty':
+          case 'manomanoQty':
             return (
-              <span className="text-sm text-text-sub">
-                {(item.metrics?.demandSource as string) === 'forecast' ? '销售预测' : '历史销量'}
-              </span>
+              <input
+                className={`${cellInput} text-right font-numeric`}
+                inputMode="numeric"
+                value={draft[columnId]}
+                onChange={(e) => set({ [columnId]: e.target.value })}
+              />
             );
-          case 'explain':
+          case 'destWarehouse':
             return (
-              <div className="text-text-sub">
-                <button
-                  type="button"
-                  className="text-left text-sm text-primary hover:underline"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setExpandedReason((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
-                  }}
-                >
-                  {expandedReason[item.id] ? '收起' : '查看口径'}
-                </button>
-                {expandedReason[item.id] ? (
-                  <p className="mt-1 whitespace-pre-wrap text-sm text-text-main">
-                    {formatSuggestionExplain(item.metrics, {
-                      reason: item.reason ?? '',
-                      healthStatus: item.healthStatus,
-                      coverageDays:
-                        item.coverageDays != null ? String(item.coverageDays) : null,
-                      suggestedQty: item.suggestedQty,
-                      suggestedDate: item.suggestedDate,
-                    })}
-                  </p>
-                ) : null}
-              </div>
+              <input
+                className={cellInput}
+                value={draft.destWarehouse}
+                placeholder="目的仓"
+                onChange={(e) => set({ destWarehouse: e.target.value })}
+              />
             );
-          case 'status':
+          case 'shipMethod':
             return (
-              <span className="text-text-main">
-                {item.status}
-                {item.planId ? (
-                  <>
-                    {' · '}
-                    <Link
-                      to={`/pmc/${item.planId}`}
-                      className="text-primary hover:underline"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      已入计划
-                    </Link>
-                  </>
-                ) : null}
-              </span>
+              <input
+                className={cellInput}
+                value={draft.shipMethod}
+                onChange={(e) => set({ shipMethod: e.target.value })}
+              />
+            );
+          case 'expectedDeliveryDate':
+            return (
+              <input
+                className={`${cellInput} font-numeric`}
+                placeholder="yyyy/MM/DD"
+                title={
+                  item.leadTimeDays
+                    ? `默认：添加日 + 工厂交货周期 ${item.leadTimeDays} 天`
+                    : '按 yyyy/MM/DD 填写'
+                }
+                value={
+                  draft.expectedDeliveryDate.includes('-')
+                    ? formatExpectedDeliveryDate(draft.expectedDeliveryDate)
+                    : draft.expectedDeliveryDate || deliveryDraftText(item, parseXunjieDraft(item.metrics))
+                }
+                onChange={(e) => set({ expectedDeliveryDate: e.target.value })}
+                onBlur={(e) => {
+                  const parsed = parseExpectedDeliveryDate(e.target.value.trim());
+                  if (parsed?.match(/^\d{4}-\d{2}-\d{2}$/)) {
+                    set({ expectedDeliveryDate: formatExpectedDeliveryDate(parsed) });
+                  }
+                }}
+              />
+            );
+          case 'sampleSealed':
+            return (
+              <select
+                className={cellInput}
+                value={draft.sampleSealed || '是'}
+                onChange={(e) => set({ sampleSealed: e.target.value })}
+              >
+                {YES_NO_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            );
+          case 'isFree':
+            return (
+              <select
+                className={cellInput}
+                value={draft.isFree || '是'}
+                onChange={(e) => set({ isFree: e.target.value })}
+              >
+                {YES_NO_OPTIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            );
+          case 'remark':
+            return (
+              <input
+                className={cellInput}
+                value={draft.remark}
+                onChange={(e) => set({ remark: e.target.value })}
+              />
             );
           case 'actions':
-            return onEdit ? (
-              <button
+            return onDelete ? (
+              <Button
                 type="button"
-                className="text-sm text-primary hover:underline"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onEdit(item);
-                }}
+                variant="ghost"
+                size="sm"
+                className="h-8 text-destructive hover:text-destructive"
+                disabled={deletingId === item.id}
+                onClick={() => onDelete(item.id)}
               >
-                编辑迅捷字段
-              </button>
+                {deletingId === item.id ? '删除中…' : '删除'}
+              </Button>
             ) : null;
           default:
             return null;

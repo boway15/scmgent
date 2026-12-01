@@ -22,6 +22,8 @@ export type PublishedForecastBreakdown = {
     salesRegion: string;
     platform: string;
     values: Array<number | null>;
+    /** 该叶子全周期算术平均，与列表本单元「预测日均」同一函数，0 也计入。 */
+    avg: number | null;
   }>;
 };
 
@@ -62,6 +64,7 @@ export function buildPublishedForecastBreakdown(input: {
       salesRegion: leaf.salesRegion,
       platform: leaf.platform,
       values: periods.map((period) => periodValue(leaf.map, period)),
+      avg: meanOfForecastPeriods(leaf.map),
     })),
   };
 }

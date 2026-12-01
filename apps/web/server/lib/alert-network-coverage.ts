@@ -423,6 +423,29 @@ function resolveOnHandTransitPrepared(
   };
 }
 
+function forecastMass(map: Map<string, number> | undefined | null): number {
+  if (!map?.size) return 0;
+  let sum = 0;
+  for (const value of map.values()) {
+    if (!Number.isFinite(value)) continue;
+    sum += value;
+  }
+  return sum;
+}
+
+/**
+ * 本单元预测件数占全网预测件数的比例。
+ * 全网曲线是各区域×平台叶子相加时，各单元比例合计为 1。
+ */
+export function forecastQuantityShare(
+  leaf: Map<string, number> | undefined | null,
+  network: Map<string, number> | undefined | null,
+): number | null {
+  const networkMass = forecastMass(network);
+  if (networkMass <= 0) return null;
+  return forecastMass(leaf) / networkMass;
+}
+
 /** 已发布销售预测全网曲线：全部周期生效日均的算术平均，含 0。没有周期时为 null。 */
 export function meanOfForecastPeriods(
   map: Map<string, number> | undefined | null,

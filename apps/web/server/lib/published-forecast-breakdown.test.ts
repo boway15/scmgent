@@ -41,6 +41,8 @@ describe('buildPublishedForecastBreakdown', () => {
     assert.deepEqual(result.network, [6, 0, 12]);
     assert.equal(result.networkAvg, 6);
     assert.equal(result.leaves[0]?.salesRegion, 'EU');
+    assert.equal(result.leaves[0]?.avg, 5 / 3);
     assert.deepEqual(result.leaves[1]?.values, [5, null, 8]);
+    assert.equal(result.leaves[1]?.avg, 6.5);
   });
 });

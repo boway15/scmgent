@@ -108,7 +108,7 @@ export const SKU_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
   { label: '建议发货', children: ['是否', '发货日期', '发货数量'] },
   {
     label: '规划（网络口径）',
-    children: ['预测日均', '规划日均', '建议补货', '建议调拨'],
+    children: ['预测日均', '建议补货', '建议调拨'],
   },
 ];
 
@@ -129,12 +129,41 @@ export function formatAlertAvgDaily(value: number | null | undefined): string {
   return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 }
 
-export function planningMetricExportValues(item: AlertListItem): [string, string, string, string] {
+/** 全网建议量 × 本单元预测占比。占比缺失时没有本单元数量。 */
+export function unitShareQty(
+  total: number | null | undefined,
+  share: number | null | undefined,
+): number | null {
+  if (total == null || !Number.isFinite(total)) return null;
+  if (share == null || !Number.isFinite(share)) return null;
+  return Math.round(Math.max(0, total) * Math.max(0, share));
+}
+
+/** 全网建议调拨：发货缺口与国内未调拨数量取小。 */
+export function networkTransferTotal(item: {
+  shipQty?: number | null;
+  shipWindowCovered?: boolean;
+  domesticUntransferredQty?: number | null;
+}): number {
+  if (item.shipWindowCovered) return 0;
+  const gap = Math.max(0, Math.round(Number(item.shipQty) || 0));
+  const pool = Math.max(0, Math.round(Number(item.domesticUntransferredQty) || 0));
+  if (gap <= 0 || pool <= 0) return 0;
+  return Math.min(gap, pool);
+}
+
+export function planningMetricExportValues(
+  item: AlertListItem,
+  daily: number | null | undefined = item.forecastAvgDaily,
+  suggestedQty: number | null | undefined = item.suggestedQty,
+  transferQty: number | null | undefined = item.transferQty,
+): [string, string, string] {
+  const transfer =
+    transferQty != null && transferQty > 0 ? formatAlertQty(transferQty) : RECOMMEND_EMPTY;
   return [
-    formatAlertAvgDaily(item.forecastAvgDaily),
-    formatAlertAvgDaily(item.planningAvgDaily),
-    formatAlertQty(item.suggestedQty),
-    shipRecommendationFields(item).qty,
+    formatAlertAvgDaily(daily),
+    formatAlertQty(suggestedQty),
+    transfer,
   ];
 }
 
@@ -185,8 +214,8 @@ export const WAREHOUSE_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
     children: ['天数', '海外在途可售', '工厂', '在途', '海外', '未来需求', '预计缺货'],
   },
   {
-    label: '规划（网络口径）',
-    children: ['预测日均', '规划日均', '建议补货', '建议调拨'],
+    label: '规划（本单元口径）',
+    children: ['预测日均', '建议补货', '建议调拨'],
   },
 ];
 
@@ -214,6 +243,11 @@ export function warehouseListRowValues(item: AlertListItem): string[] {
     formatAlertQty(item.networkOverseasQty),
     formatAlertQty(item.networkFutureNeedQty),
     formatAlertDate(item.networkStockoutDate),
-    ...planningMetricExportValues(item),
+    ...planningMetricExportValues(
+      item,
+      item.unitForecastPeriodAvg,
+      unitShareQty(item.suggestedQty, item.unitForecastShare),
+      unitShareQty(networkTransferTotal(item), item.unitForecastShare),
+    ),
   ];
 }

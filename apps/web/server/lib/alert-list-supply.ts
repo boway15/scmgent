@@ -1,6 +1,8 @@
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db, inventorySupplyLots, reorderSuggestions, skus, spus } from '@scm/db';
 import {
+  forecastQuantityShare,
+  meanOfForecastPeriods,
   publishedForecastDailyRecord,
   publishedNetworkAvgDaily,
 } from './alert-network-coverage.js';
@@ -78,6 +80,13 @@ export type AlertListSupply = {
    * 列表可售天数优先用此值。
    */
   unitForecastAvgDaily: number | null;
+  /**
+   * 本单元已发布预测全周期日均的算术平均，0 也计入。
+   * 与列表「预测日均」同一算法，只取该区域×平台叶子。无叶子为 null。
+   */
+  unitForecastPeriodAvg: number | null;
+  /** 本单元预测件数 / 全网预测件数。无全网预测时为 null。 */
+  unitForecastShare: number | null;
   /** 本仓采购交期（生产 + 海运 + 入仓），用于建议下单日 */
   totalLeadDays: number | null;
   /** 本单元在途：无上架日或日期为估算（分摊后；占比空为 null） */
@@ -279,6 +288,10 @@ export function resolveAlertListSupply(input: {
   unitQtyUnavailable?: boolean;
   /** 区域×平台已发布预测前向日均 */
   unitForecastAvgDaily?: number | null;
+  /** 区域×平台已发布预测全周期算术平均，0 也计入 */
+  unitForecastPeriodAvg?: number | null;
+  /** 本单元预测件数占全网的比例 */
+  unitForecastShare?: number | null;
   /** 显式指定时按需求计划曲线计依据。列表预计可售天数不传，固定用已发布销售预测。 */
   coverageFromDemandPlan?: boolean;
 }): AlertListSupply {
@@ -344,6 +357,14 @@ export function resolveAlertListSupply(input: {
       Number.isFinite(input.unitForecastAvgDaily) &&
       input.unitForecastAvgDaily > 0
         ? input.unitForecastAvgDaily
+        : null,
+    unitForecastPeriodAvg:
+      input.unitForecastPeriodAvg != null && Number.isFinite(input.unitForecastPeriodAvg)
+        ? input.unitForecastPeriodAvg
+        : null,
+    unitForecastShare:
+      input.unitForecastShare != null && Number.isFinite(input.unitForecastShare)
+        ? input.unitForecastShare
         : null,
     totalLeadDays:
       input.totalLeadDays != null && Number.isFinite(input.totalLeadDays) ? input.totalLeadDays : null,
@@ -739,6 +760,8 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
       : transitBySku.get(row.skuId);
     let unitQtyUnavailable = false;
     let unitForecastAvgDaily: number | null = null;
+    let unitForecastPeriodAvg: number | null = null;
+    let unitForecastShare: number | null = null;
 
     if (networkGrain && (row.fulfillmentRegion || row.platform)) {
       const region = (row.fulfillmentRegion ?? '').trim().toUpperCase();
@@ -767,7 +790,9 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
       if (leaf?.map?.size) {
         const forward = calcForwardAvgDaily(leaf.map, asOfForLeaf, 90, 0);
         if (forward > 0) unitForecastAvgDaily = forward;
+        unitForecastPeriodAvg = meanOfForecastPeriods(leaf.map);
       }
+      unitForecastShare = forecastQuantityShare(leaf?.map, published?.map);
     }
 
     result.set(
@@ -794,6 +819,8 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
         spuMoq: moqBySku.get(row.skuId)?.spuMoq,
         unitQtyUnavailable,
         unitForecastAvgDaily,
+        unitForecastPeriodAvg,
+        unitForecastShare,
         awaitingInboundQty: awaitingInboundBySku.get(row.skuId) ?? 0,
       }),
     );

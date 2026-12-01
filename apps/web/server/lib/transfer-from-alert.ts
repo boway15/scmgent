@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db, skus, transferSuggestions } from '@scm/db';
 import { buildTransferRemark, resolveTransferShipQty } from './transfer-suggestion.js';
+import { capRequestedTransferQty, loadDomesticUntransferredBySkuCode } from './transfer-pool.js';
 
 export type TransferFromAlertInput = {
   skuId: string;
@@ -25,7 +26,7 @@ export async function upsertTransferSuggestionFromAlert(
   input: TransferFromAlertInput,
 ): Promise<TransferFromAlertResult> {
   const [sku] = await db
-    .select({ id: skus.id })
+    .select({ id: skus.id, code: skus.code })
     .from(skus)
     .where(eq(skus.id, input.skuId))
     .limit(1);
@@ -33,8 +34,8 @@ export async function upsertTransferSuggestionFromAlert(
     throw Object.assign(new Error('SKU 不存在'), { status: 404 });
   }
 
-  const qty = resolveTransferShipQty(input.qty);
-  if (qty == null) {
+  const requested = resolveTransferShipQty(input.qty);
+  if (requested == null) {
     throw Object.assign(new Error('当前不需要发货'), { status: 400 });
   }
 
@@ -42,6 +43,32 @@ export async function upsertTransferSuggestionFromAlert(
   const platform = blankToNull(input.platform);
   const dest = blankToNull(input.warehouseCode);
   const remark = buildTransferRemark({ fulfillmentRegion: region, platform });
+
+  const pools = await loadDomesticUntransferredBySkuCode([sku.code]);
+  const pool = pools.get(sku.code.trim().toUpperCase()) ?? 0;
+  const pending = await db
+    .select({
+      qty: transferSuggestions.qty,
+      fulfillmentRegion: transferSuggestions.fulfillmentRegion,
+      platform: transferSuggestions.platform,
+    })
+    .from(transferSuggestions)
+    .where(
+      and(
+        eq(transferSuggestions.skuId, sku.id),
+        eq(transferSuggestions.status, 'pending'),
+        isNull(transferSuggestions.supersededAt),
+      ),
+    );
+  const otherPending = pending.reduce((sum, row) => {
+    const sameRegion = (row.fulfillmentRegion ?? null) === region;
+    const samePlatform = (row.platform ?? null) === platform;
+    return sameRegion && samePlatform ? sum : sum + row.qty;
+  }, 0);
+  const qty = capRequestedTransferQty(requested, pool, otherPending);
+  if (qty <= 0) {
+    throw Object.assign(new Error('国内未调拨数量不足，不能加入调拨'), { status: 400 });
+  }
 
   const [existing] = await db
     .select({ id: transferSuggestions.id })

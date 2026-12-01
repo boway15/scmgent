@@ -2,11 +2,35 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   coverageAlongForecast,
+  forecastQuantityShare,
   meanOfForecastPeriods,
   publishedNetworkAvgDaily,
   resolveNetworkForecastCoverage,
   sumForecastDemand,
 } from './alert-network-coverage.js';
+
+describe('forecastQuantityShare', () => {
+  it('splits the network mass across region and platform leaves', () => {
+    const network = new Map([
+      ['2026-10', 6],
+      ['2026-11', 0],
+      ['2026-12', 12],
+    ]);
+    const eu = new Map([
+      ['2026-10', 1],
+      ['2026-11', 0],
+      ['2026-12', 4],
+    ]);
+    const us = new Map([
+      ['2026-10', 5],
+      ['2026-12', 8],
+    ]);
+    assert.equal(forecastQuantityShare(eu, network), 5 / 18);
+    assert.equal(forecastQuantityShare(us, network), 13 / 18);
+    assert.equal(forecastQuantityShare(new Map(), network), 0);
+    assert.equal(forecastQuantityShare(eu, new Map()), null);
+  });
+});
 
 describe('sumForecastDemand far horizon', () => {
   it('applies the A class buffer only when a profile class is supplied', () => {

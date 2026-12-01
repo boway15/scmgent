@@ -27,7 +27,7 @@ import {
 import { downloadAlertListCsv } from '@/lib/alert-list-csv';
 import { PublishedForecastDrawer } from '@/components/PublishedForecastDrawer';
 import { InventoryPoolsSkuDrawer } from '@/components/InventoryPoolsSkuDrawer';
-import { formatCoverageBasis } from '@/lib/alert-list-view';
+import { formatCoverageBasis, networkTransferTotal, unitShareQty } from '@/lib/alert-list-view';
 import { useMyMenus, useCurrentUser } from '@/hooks/useAuth';
 import { canAccessPath, flattenMenuPaths } from '@/lib/menu-utils';
 
@@ -328,7 +328,7 @@ export function AlertsPage() {
   const [actionHint, setActionHint] = useState<string | null>(null);
   const [hintKind, setHintKind] = useState<'replenish' | 'transfer'>('replenish');
   const [addingSkuId, setAddingSkuId] = useState<string | null>(null);
-  const [forecastSku, setForecastSku] = useState<{ skuId: string; skuCode: string } | null>(null);
+  const [forecastSku, setForecastSku] = useState<ForecastDrawerTarget | null>(null);
   const [detailSku, setDetailSku] = useState<SkuDetailDrawerTarget | null>(null);
   const [addingAction, setAddingAction] = useState<'replenish' | 'transfer' | null>(null);
 
@@ -469,7 +469,7 @@ export function AlertsPage() {
     mutationFn: (row: AlertItem) =>
       api.createTransferSuggestionFromAlert({
         skuId: row.skuId,
-        qty: Math.round(row.shipQty ?? 0),
+        qty: Math.round(row.transferQty ?? 0),
         fulfillmentRegion: row.fulfillmentRegion,
         platform: row.platform,
         warehouseCode: row.warehouseCode,
@@ -500,7 +500,7 @@ export function AlertsPage() {
   });
 
   const onAddTransfer = (row: AlertItem) => {
-    if (!shipRecommendationFields(row).yes) return;
+    if ((row.transferQty ?? 0) <= 0) return;
     addTransfer.mutate(row);
   };
 
@@ -883,6 +883,8 @@ export function AlertsPage() {
         <PublishedForecastDrawer
           skuId={forecastSku.skuId}
           skuCode={forecastSku.skuCode}
+          salesRegion={forecastSku.salesRegion}
+          platform={forecastSku.platform}
           onClose={() => setForecastSku(null)}
         />
       ) : null}
@@ -951,45 +953,80 @@ function AvgDailyCell({ value }: { value: number | null | undefined }) {
 const FORECAST_AVG_DAILY_TIP =
   '已发布销售预测全周期日均的算术平均，0 也计入。每个周期是各销售区域、各平台生效日均的合计。点击查看各周期、销售区域和平台。';
 
+const UNIT_FORECAST_AVG_DAILY_TIP =
+  '本单元口径：该区域×平台已发布销售预测全周期日均的算术平均，0 也计入。点击先看本单元各周期，再看全渠道全平台。';
+
+type ForecastDrawerTarget = {
+  skuId: string;
+  skuCode: string;
+  salesRegion?: string | null;
+  platform?: string | null;
+};
+
+function transferQtyTitle(row: AlertItem): string {
+  const gap = shipRecommendationFields(row).yes ? Math.round(row.shipQty ?? 0) : 0;
+  const pool = row.domesticUntransferredQty ?? 0;
+  const qty = row.transferQty ?? 0;
+  if (qty <= 0) {
+    return gap > 0
+      ? `发货缺口 ${gap}，国内未调拨 ${pool}，当前不能调拨`
+      : '当前不需要发货';
+  }
+  if (gap > qty) return `已按国内未调拨 ${pool.toLocaleString('zh-CN')} 封顶，发货缺口 ${gap.toLocaleString('zh-CN')}`;
+  return `建议调拨 ${qty.toLocaleString('zh-CN')}，国内未调拨 ${pool.toLocaleString('zh-CN')}`;
+}
+
 function PlanningMetricCells({
   row,
   onOpenForecast,
+  scope,
 }: {
   row: AlertItem;
-  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+  onOpenForecast: (sku: ForecastDrawerTarget) => void;
+  scope: 'network' | 'unit';
 }) {
-  const sourceLabel =
-    row.planningDemandSource === 'demand_plan'
-      ? '需求计划'
-      : row.planningDemandSource === 'forecast'
-        ? '销售预测'
-        : '';
-  const planningTitle = [
-    '规划日均：当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入（网络口径）',
-    sourceLabel ? `来源：${sourceLabel}` : null,
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const daily = scope === 'unit' ? row.unitForecastPeriodAvg : row.forecastAvgDaily;
+  const suggested = scope === 'unit' ? unitShareQty(row.suggestedQty, row.unitForecastShare) : row.suggestedQty;
+  const transfer =
+    scope === 'unit' ? unitShareQty(networkTransferTotal(row), row.unitForecastShare) : row.transferQty;
   return (
     <>
       <td className={cn(alertTdNum, 'border-l-2 border-l-border')}>
         <button
           type="button"
           className="cursor-pointer font-mono tabular-nums text-text-main hover:text-primary"
-          title={FORECAST_AVG_DAILY_TIP}
-          onClick={() => onOpenForecast({ skuId: row.skuId, skuCode: row.skuCode })}
+          title={scope === 'unit' ? UNIT_FORECAST_AVG_DAILY_TIP : FORECAST_AVG_DAILY_TIP}
+          onClick={() =>
+            onOpenForecast({
+              skuId: row.skuId,
+              skuCode: row.skuCode,
+              salesRegion: scope === 'unit' ? row.fulfillmentRegion : null,
+              platform: scope === 'unit' ? row.platform : null,
+            })
+          }
         >
-          <AvgDailyCell value={row.forecastAvgDaily} />
+          <AvgDailyCell value={daily} />
         </button>
       </td>
-      <td className={alertTdNum} title={planningTitle}>
-        <AvgDailyCell value={row.planningAvgDaily} />
+      <td
+        className={alertTdNum}
+        title={
+          scope === 'unit'
+            ? '本单元补货量：全网规划建议按该区域×平台预测件数占比分摊。全网视图是各单元合计。'
+            : '各区域×平台补货量的合计，与规划详情同口径'
+        }
+      >
+        <QtyCell value={suggested} />
       </td>
-      <td className={alertTdNum} title="网络规划建议补货量（与规划详情同口径）">
-        <QtyCell value={row.suggestedQty} />
-      </td>
-      <td className={alertTdNum} title="建议发货数量：海外已经要出货的件数">
-        <QtyCell value={shipRecommendationFields(row).yes ? row.shipQty : null} />
+      <td
+        className={alertTdNum}
+        title={
+          scope === 'unit'
+            ? '本单元调拨量：全网建议调拨按该区域×平台预测件数占比分摊。全网视图是各单元合计。'
+            : transferQtyTitle(row)
+        }
+      >
+        <QtyCell value={transfer} />
       </td>
     </>
   );
@@ -1026,6 +1063,8 @@ function RowActions({
   const replenishBusy = addingSkuId === alertDraftKey(row) && addingAction === 'replenish';
   const transferBusy = addingSkuId === alertDraftKey(row) && addingAction === 'transfer';
   const shipYes = shipRecommendationFields(row).yes;
+  const transferQty = Math.round(row.transferQty ?? 0);
+  const canTransfer = transferQty > 0;
   const showShip =
     row.action === 'ship_urgent' ||
     row.action === 'ship' ||
@@ -1071,9 +1110,15 @@ function RowActions({
       {canAddTransfer ? (
         <button
           type="button"
-          className={cn(actionLinkPrimary, !shipYes && 'cursor-not-allowed opacity-50')}
-          disabled={locked || !shipYes}
-          title={shipYes ? '按建议发货数量加入调拨' : '当前不需要发货'}
+          className={cn(actionLinkPrimary, !canTransfer && 'cursor-not-allowed opacity-50')}
+          disabled={locked || !canTransfer}
+          title={
+            canTransfer
+              ? `按国内未调拨封顶后的 ${transferQty.toLocaleString('zh-CN')} 件加入调拨`
+              : shipYes
+                ? '国内未调拨数量不足，不能加入调拨'
+                : '当前不需要发货'
+          }
           onClick={() => onAddTransfer(row)}
         >
           {transferBusy ? '加入中…' : '加入调拨'}
@@ -1106,7 +1151,7 @@ function SkuNetworkTable({
   onAddReplenish: (row: AlertItem) => void;
   onAddTransfer: (row: AlertItem) => void;
   addingSkuId: string | null;
-  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+  onOpenForecast: (sku: ForecastDrawerTarget) => void;
   onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
 }) {
@@ -1148,9 +1193,9 @@ function SkuNetworkTable({
               建议发货
             </th>
             <th
-              colSpan={4}
+              colSpan={3}
               className={alertThGroup}
-              title="网络口径：预测日均为已发布销售预测全周期平均，点击看区域和平台；规划日均与建议补货同规划详情"
+              title="预测日均是全网全周期平均。建议补货、建议调拨是各区域×平台数量的合计。"
             >
               规划（网络口径）
             </th>
@@ -1198,14 +1243,8 @@ function SkuNetworkTable({
             >
               预测日均
             </th>
-            <th
-              className={alertThNum}
-              title="当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入。已采纳需求计划优先，否则用已发布销售预测。"
-            >
-              规划日均
-            </th>
             <th className={alertThNum}>建议补货</th>
-            <th className={alertThText} title="建议发货数量，表示已经要出货">
+            <th className={alertThText} title="发货缺口与国内未调拨数量取小。同一 SKU 多行按缺口分摊，合计不超过未调拨">
               建议调拨
             </th>
           </tr>
@@ -1280,7 +1319,7 @@ function SkuNetworkTable({
               </td>
               <RecommendationCells rec={orderRec} />
               <RecommendationCells rec={shipRec} />
-              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} />
+              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} scope="network" />
               <td className={stickyActionsTd}>
                 <RowActions
                   row={a}
@@ -1297,7 +1336,7 @@ function SkuNetworkTable({
           })}
           {!rows.length && (
             <tr>
-              <td colSpan={30} className="p-4 text-center text-text-hint">
+              <td colSpan={29} className="p-4 text-center text-text-hint">
                 暂无记录
               </td>
             </tr>
@@ -1327,7 +1366,7 @@ function WarehouseAlertTable({
   onAddReplenish: (row: AlertItem) => void;
   onAddTransfer: (row: AlertItem) => void;
   addingSkuId: string | null;
-  onOpenForecast: (sku: { skuId: string; skuCode: string }) => void;
+  onOpenForecast: (sku: ForecastDrawerTarget) => void;
   onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
 }) {
@@ -1355,11 +1394,11 @@ function WarehouseAlertTable({
               全网
             </th>
             <th
-              colSpan={4}
+              colSpan={3}
               className={alertThGroup}
-              title="网络口径：预测日均为已发布销售预测全周期平均，点击看区域和平台；规划日均与建议补货同规划详情"
+              title="本单元口径：预测日均、建议补货、建议调拨都按该区域×平台。全网视图是各单元合计。"
             >
-              规划（网络口径）
+              规划（本单元口径）
             </th>
             <th rowSpan={2} className={stickyActionsTh}>
               操作
@@ -1392,18 +1431,12 @@ function WarehouseAlertTable({
             <th className={alertThDate}>预计缺货</th>
             <th
               className={cn(alertThNum, 'border-l-2 border-l-border')}
-              title={FORECAST_AVG_DAILY_TIP}
+              title={UNIT_FORECAST_AVG_DAILY_TIP}
             >
               预测日均
             </th>
-            <th
-              className={alertThNum}
-              title="当前周期起连续 6 个周期（当前和其后 5 个）日均的算术平均，0 也计入。已采纳需求计划优先，否则用已发布销售预测。"
-            >
-              规划日均
-            </th>
-            <th className={alertThNum}>建议补货</th>
-            <th className={alertThText} title="建议发货数量，表示已经要出货">
+            <th className={alertThNum} title="全网规划建议按该区域×平台预测件数占比分摊">建议补货</th>
+            <th className={alertThText} title="全网建议调拨按该区域×平台预测件数占比分摊">
               建议调拨
             </th>
           </tr>
@@ -1451,7 +1484,7 @@ function WarehouseAlertTable({
               <td className={alertTdNum}><QtyCell value={a.networkOverseasQty} /></td>
               <td className={alertTdNum}><QtyCell value={a.networkFutureNeedQty} /></td>
               <td className={alertTdDate}><DateCell value={a.networkStockoutDate} /></td>
-              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} />
+              <PlanningMetricCells row={a} onOpenForecast={onOpenForecast} scope="unit" />
               <td className={stickyActionsTd}>
                 <RowActions
                   row={a}

@@ -1538,6 +1538,7 @@ export type PublishedForecastBreakdown = {
     salesRegion: string;
     platform: string;
     values: Array<number | null>;
+    avg: number | null;
   }>;
 };
 
@@ -3268,9 +3269,17 @@ export const api = {
         shipByDate?: string | null;
         shipQty?: number | null;
         shipNow?: boolean;
+        /** 建议调拨：发货缺口按国内未调拨数量封顶后的件数。0 或不需要发货时为 null */
+        transferQty?: number | null;
+        /** 跟单待入库/部分入库/生产中的未调拨数量合计 */
+        domesticUntransferredQty?: number | null;
         orderWindowCovered?: boolean;
         shipWindowCovered?: boolean;
         isResolved: boolean;
+        /** 区域×平台已发布预测全周期算术平均；SKU 全网行通常为空 */
+        unitForecastPeriodAvg?: number | null;
+        /** 本单元预测件数占全网的比例；SKU 全网行通常为空 */
+        unitForecastShare?: number | null;
         forecastAvgDaily?: number | null;
         planningAvgDaily?: number | null;
         planningDemandSource?: 'demand_plan' | 'forecast' | null;

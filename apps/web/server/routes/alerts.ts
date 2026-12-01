@@ -38,6 +38,7 @@ import {
 import { requireMenu } from '../lib/rbac.js';
 import { writeAuditLog } from '../lib/audit-log.js';
 import { parseListPagination } from '../lib/list-pagination.js';
+import { withDomesticTransferQty } from '../lib/transfer-pool.js';
 import { parseProductScope, productScopeSql } from '../lib/planning-accessory-filter.js';
 import {
   filterAlertsByRecommendation,
@@ -429,7 +430,7 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         };
       });
       return c.json({
-        items,
+        items: await withDomesticTransferQty(items),
         total: listed.length,
         page,
         pageSize,
@@ -667,10 +668,12 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         daysToStockout: classifiedRow?.daysToStockout ?? null,
         coverageDays: classifiedRow?.coverageDays ?? null,
         bandDays: unitCoverage.bandDays,
+        unitForecastPeriodAvg: supply?.unitForecastPeriodAvg ?? null,
+        unitForecastShare: supply?.unitForecastShare ?? null,
       };
     });
     return c.json({
-      items,
+      items: await withDomesticTransferQty(items),
       total: listed.length,
       page,
       pageSize,

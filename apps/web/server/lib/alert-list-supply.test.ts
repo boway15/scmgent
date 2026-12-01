@@ -33,6 +33,8 @@ describe('resolveAlertListSupply', () => {
       turnoverSales30d: null,
       warehouseAvgDaily: null,
       unitForecastAvgDaily: null,
+      unitForecastPeriodAvg: null,
+      unitForecastShare: null,
       totalLeadDays: null,
       inTransitUndatedQty: 0,
       inTransitWithin45: 0,
@@ -245,6 +247,18 @@ describe('resolveAlertListSupply', () => {
       unitForecastAvgDaily: 3.2,
     });
     assert.equal(supply.unitForecastAvgDaily, 3.2);
+    assert.equal(supply.unitForecastPeriodAvg, null);
+  });
+
+  it('keeps a zero unit period average because zeros count', () => {
+    const supply = resolveAlertListSupply({
+      hasOpenLots: true,
+      lotPools: { local: 0, overseas: 10, inTransit: 5 },
+      suggestionQty: null,
+      metrics: null,
+      unitForecastPeriodAvg: 0,
+    });
+    assert.equal(supply.unitForecastPeriodAvg, 0);
   });
 
   it('keeps the awaiting-inbound total instead of the platform share', () => {

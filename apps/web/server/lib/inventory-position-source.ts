@@ -25,6 +25,37 @@ const LOGIC_WAREHOUSE_CODES = new Set([
   'ALL',
 ]);
 
+const POSITION_SNAPSHOT_TTL_MS = 15_000;
+
+export type SnapshotLoadCache<T> = Map<string, { at: number; promise: Promise<T> }>;
+
+type AuthorityStockLoader = typeof loadLatestAuthorityStockPositions;
+
+const positionSnapshotCache: SnapshotLoadCache<Map<string, InventorySnapshot>> = new Map();
+
+/** 同一 SKU 在 TTL 内只打一次头寸查询。规划列按仓展开时复用这一次结果。 */
+export function shareSnapshotLoad<T>(
+  cache: SnapshotLoadCache<T>,
+  key: string,
+  ttlMs: number,
+  load: () => Promise<T>,
+  now = Date.now(),
+): Promise<T> {
+  const hit = cache.get(key);
+  if (hit && now - hit.at < ttlMs) return hit.promise;
+  const promise = load().catch((err) => {
+    const current = cache.get(key);
+    if (current?.promise === promise) cache.delete(key);
+    throw err;
+  });
+  cache.set(key, { at: now, promise });
+  return promise;
+}
+
+export function clearPositionSnapshotCache(): void {
+  positionSnapshotCache.clear();
+}
+
 export type ExtendedInventoryPositionSourceMode =
   | InventoryPositionSourceMode
   | 'stock_position';
@@ -100,23 +131,29 @@ export function getSupplyLotSourceMode(
   return 'stock_position';
 }
 
-async function loadStockPositionSnapshotMap(
+export async function loadStockPositionSnapshotMap(
   skuIds: string[],
   snapshotDate?: string,
+  loadAuthority: AuthorityStockLoader = loadLatestAuthorityStockPositions,
 ): Promise<{
   map: Map<string, InventorySnapshot>;
   status: string | null;
   staleStages: Set<string>;
 }> {
-  const authority = await loadLatestAuthorityStockPositions(snapshotDate);
   const map = new Map<string, InventorySnapshot>();
+  if (skuIds.length === 0) {
+    return { map, status: null, staleStages: new Set() };
+  }
+
+  const authority = await loadAuthority(snapshotDate, skuIds);
   if (!authority.rows.length) {
     return { map, status: authority.status, staleStages: new Set() };
   }
 
+  const wanted = new Set(skuIds);
   const bySku = new Map<string, typeof authority.rows>();
   for (const row of authority.rows) {
-    if (!row.skuId || !skuIds.includes(row.skuId)) continue;
+    if (!row.skuId || !wanted.has(row.skuId)) continue;
     const list = bySku.get(row.skuId) ?? [];
     list.push(row);
     bySku.set(row.skuId, list);
@@ -159,6 +196,17 @@ export async function loadPositionSnapshots(
   }
 
   const date = getShanghaiBusinessDate();
+  if (skuIds.length === 0) return new Map();
+  const key = `${date}|${[...skuIds].sort().join(',')}`;
+  return shareSnapshotLoad(positionSnapshotCache, key, POSITION_SNAPSHOT_TTL_MS, () =>
+    loadPositionSnapshotsFromAuthority(skuIds, date),
+  );
+}
+
+async function loadPositionSnapshotsFromAuthority(
+  skuIds: string[],
+  date: string,
+): Promise<Map<string, InventorySnapshot>> {
   const { map, status } = await loadStockPositionSnapshotMap(skuIds, date);
   if (status === 'partial' || map.size === 0) {
     const legacy = await loadLatestRawSnapshotsFromRecords(skuIds);

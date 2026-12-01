@@ -284,8 +284,8 @@ async function loadClassifiedAlerts(productScope: ProductScope): Promise<Classif
 
 async function queryClassifiedAlerts(productScope: ProductScope): Promise<ClassifiedAlert[]> {
   const today = getShanghaiBusinessDate();
-  // 区域×渠道预警 warehouse_code 为 null：先按开放预警 SKU 取各仓最新健康快照，再按履约区汇总。
-  // 避免对每条 alert 在 百万级 history 上做 DISTINCT ON LATERAL（冷启动可达分钟级）。
+  // 只取开放预警 SKU 的最新健康快照、供给批次和已发布预测档。
+  // 列表按风险等级排序，排序键在分类之后才有，所以先建成按 productScope 缓存的快照，再在内存里分页。
   const queryResult = await db.execute(sql`
     WITH open_alert_skus AS (
       SELECT DISTINCT a.sku_id
@@ -295,7 +295,7 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       ${productScopeOnSkuAlias(productScope, 's')}
     ),
     latest_health AS (
-      SELECT
+      SELECT DISTINCT ON (h.sku_id, h.warehouse_code)
         h.sku_id,
         h.warehouse_code,
         m.fulfillment_region,
@@ -311,6 +311,7 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       INNER JOIN open_alert_skus o ON o.sku_id = h.sku_id
       LEFT JOIN warehouse_fulfillment_region_maps m
         ON m.warehouse_code = h.warehouse_code
+      ORDER BY h.sku_id, h.warehouse_code, h.computed_at DESC
     ),
     region_health AS (
       SELECT
@@ -335,24 +336,25 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
     ),
     lots AS (
       SELECT
-        sku_id,
-        warehouse_code,
+        l.sku_id,
+        l.warehouse_code,
         true AS has_open,
         bool_or(
-          pool = 'local'
-          AND warehouse_code <> ${IN_PRODUCTION_WAREHOUSE}
-          AND coalesce(production_status::text, '') <> 'qc_pending'
+          l.pool = 'local'
+          AND l.warehouse_code <> ${IN_PRODUCTION_WAREHOUSE}
+          AND coalesce(l.production_status::text, '') <> 'qc_pending'
           AND (
-            production_status::text = 'completed'
-            OR (ship_ready_at IS NOT NULL AND ship_ready_at <= ${today}::date)
+            l.production_status::text = 'completed'
+            OR (l.ship_ready_at IS NOT NULL AND l.ship_ready_at <= ${today}::date)
           )
         ) AS shippable,
-        coalesce(sum(CASE WHEN pool = 'local' THEN qty ELSE 0 END), 0)::int AS local_qty,
-        coalesce(sum(CASE WHEN pool = 'overseas' THEN qty ELSE 0 END), 0)::int AS overseas_qty,
-        coalesce(sum(CASE WHEN pool = 'in_transit' THEN qty ELSE 0 END), 0)::int AS in_transit_qty
-      FROM inventory_supply_lots
-      WHERE status = 'open'
-      GROUP BY sku_id, warehouse_code
+        coalesce(sum(CASE WHEN l.pool = 'local' THEN l.qty ELSE 0 END), 0)::int AS local_qty,
+        coalesce(sum(CASE WHEN l.pool = 'overseas' THEN l.qty ELSE 0 END), 0)::int AS overseas_qty,
+        coalesce(sum(CASE WHEN l.pool = 'in_transit' THEN l.qty ELSE 0 END), 0)::int AS in_transit_qty
+      FROM inventory_supply_lots l
+      INNER JOIN open_alert_skus o ON o.sku_id = l.sku_id
+      WHERE l.status = 'open'
+      GROUP BY l.sku_id, l.warehouse_code
     ),
     lots_by_sku AS (
       SELECT
@@ -366,18 +368,20 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       GROUP BY sku_id
     ),
     unallocated AS (
-      SELECT sku_id, coalesce(sum(qty), 0)::int AS unallocated_local
-      FROM inventory_supply_lots
-      WHERE status = 'open'
-        AND pool = 'local'
-        AND warehouse_code = ${IN_PRODUCTION_WAREHOUSE}
-      GROUP BY sku_id
+      SELECT l.sku_id, coalesce(sum(l.qty), 0)::int AS unallocated_local
+      FROM inventory_supply_lots l
+      INNER JOIN open_alert_skus o ON o.sku_id = l.sku_id
+      WHERE l.status = 'open'
+        AND l.pool = 'local'
+        AND l.warehouse_code = ${IN_PRODUCTION_WAREHOUSE}
+      GROUP BY l.sku_id
     ),
     published_profile AS (
       SELECT DISTINCT ON (m.sku_id)
         m.sku_id,
         m.forecast_profile_class AS profile_class
       FROM sales_forecast_monthly m
+      INNER JOIN open_alert_skus o ON o.sku_id = m.sku_id
       INNER JOIN sales_forecast_versions v ON v.id = m.version_id
       WHERE v.status = 'published'
         AND m.forecast_profile_class IS NOT NULL
@@ -409,22 +413,10 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       u.unallocated_local AS "unallocatedLocalQty"
     FROM stock_alerts a
     JOIN skus s ON s.id = a.sku_id
-    LEFT JOIN LATERAL (
-      SELECT
-        avg_daily,
-        coverage_days,
-        total_lead_days,
-        CASE
-          WHEN jsonb_typeof(metrics) = 'string' THEN (metrics #>> '{}')::jsonb
-          WHEN jsonb_typeof(metrics) = 'object' THEN metrics
-          ELSE NULL
-        END AS j
-      FROM inventory_health_snapshots
-      WHERE sku_id = a.sku_id
-        AND warehouse_code = a.warehouse_code
-      ORDER BY computed_at DESC
-      LIMIT 1
-    ) h_wh ON a.warehouse_code IS NOT NULL
+    LEFT JOIN latest_health h_wh
+      ON a.warehouse_code IS NOT NULL
+     AND h_wh.sku_id = a.sku_id
+     AND h_wh.warehouse_code = a.warehouse_code
     LEFT JOIN region_health h_rc
       ON a.warehouse_code IS NULL
       AND a.fulfillment_region IS NOT NULL

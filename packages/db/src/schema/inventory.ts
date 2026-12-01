@@ -14,7 +14,7 @@ import {
   unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { users } from './auth';
 import { spus } from './products';
 
@@ -656,6 +656,9 @@ export const salesForecastMonthly = pgTable(
     ),
     platformIdx: index('sales_forecast_monthly_platform_idx').on(table.platform, table.station),
     skuStationIdx: index('sales_forecast_monthly_sku_station_idx').on(table.skuId, table.station),
+    versionSkuIdx: index('sales_forecast_monthly_version_sku_idx')
+      .on(table.versionId, table.station, table.skuId)
+      .where(sql`${table.versionId} IS NOT NULL`),
   }),
 );
 

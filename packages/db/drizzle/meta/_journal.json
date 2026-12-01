@@ -1156,6 +1156,13 @@
       "when": 1791250400000,
       "tag": "0162_data_forecast_menu",
       "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "6",
+      "when": 1791336800000,
+      "tag": "0163_sales_forecast_monthly_version_sku_idx",
+      "breakpoints": true
     }
   ]
 }

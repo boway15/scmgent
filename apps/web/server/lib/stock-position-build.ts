@@ -434,7 +434,12 @@ export async function buildStockPosition(snapshotDateArg?: string): Promise<Buil
   };
 }
 
-export async function loadLatestAuthorityStockPositions(snapshotDate?: string): Promise<{
+const AUTHORITY_SKU_CHUNK = 1000;
+
+export async function loadLatestAuthorityStockPositions(
+  snapshotDate?: string,
+  skuIds?: readonly string[],
+): Promise<{
   snapshotDate: string | null;
   status: string | null;
   rows: Array<{
@@ -510,26 +515,45 @@ export async function loadLatestAuthorityStockPositions(snapshotDate?: string): 
     return { snapshotDate: null, status: null, rows: [] };
   }
 
-  const rows = await db
-    .select({
-      skuId: stockPositionDaily.skuId,
-      skuCode: stockPositionDaily.skuCode,
-      stage: stockPositionDaily.stage,
-      locationCode: stockPositionDaily.locationCode,
-      locationBasis: stockPositionDaily.locationBasis,
-      qty: stockPositionDaily.qty,
-      availableAt: stockPositionDaily.availableAt,
-      dateBasis: stockPositionDaily.dateBasis,
-      source: stockPositionDaily.source,
-      sourceRef: stockPositionDaily.sourceRef,
-    })
-    .from(stockPositionDaily)
-    .where(
-      and(
-        eq(stockPositionDaily.snapshotDate, run.snapshotDate),
-        eq(stockPositionDaily.role, 'authority'),
-      ),
-    );
+  if (skuIds && skuIds.length === 0) {
+    return { snapshotDate: run.snapshotDate, status: run.status, rows: [] };
+  }
+
+  const selectRows = (ids?: readonly string[]) =>
+    db
+      .select({
+        skuId: stockPositionDaily.skuId,
+        skuCode: stockPositionDaily.skuCode,
+        stage: stockPositionDaily.stage,
+        locationCode: stockPositionDaily.locationCode,
+        locationBasis: stockPositionDaily.locationBasis,
+        qty: stockPositionDaily.qty,
+        availableAt: stockPositionDaily.availableAt,
+        dateBasis: stockPositionDaily.dateBasis,
+        source: stockPositionDaily.source,
+        sourceRef: stockPositionDaily.sourceRef,
+      })
+      .from(stockPositionDaily)
+      .where(
+        and(
+          eq(stockPositionDaily.snapshotDate, run.snapshotDate),
+          eq(stockPositionDaily.role, 'authority'),
+          ids ? inArray(stockPositionDaily.skuId, [...ids]) : undefined,
+        ),
+      );
+
+  if (!skuIds) {
+    return {
+      snapshotDate: run.snapshotDate,
+      status: run.status,
+      rows: await selectRows(),
+    };
+  }
+
+  const rows: Awaited<ReturnType<typeof selectRows>> = [];
+  for (let offset = 0; offset < skuIds.length; offset += AUTHORITY_SKU_CHUNK) {
+    rows.push(...(await selectRows(skuIds.slice(offset, offset + AUTHORITY_SKU_CHUNK))));
+  }
 
   return {
     snapshotDate: run.snapshotDate,

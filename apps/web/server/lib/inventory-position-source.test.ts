@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  loadStockPositionSnapshotMap,
   mergeLegacyPositionSnapshots,
+  shareSnapshotLoad,
   shouldMergeLegacyPositionKey,
 } from './inventory-position-source.js';
 import type { InventorySnapshot } from './inventory-snapshot.js';
@@ -46,6 +48,74 @@ describe('shouldMergeLegacyPositionKey', () => {
       }),
       false,
     );
+  });
+});
+
+describe('loadStockPositionSnapshotMap', () => {
+  it('asks the authority loader only for the requested sku ids', async () => {
+    const seen: Array<readonly string[] | undefined> = [];
+    const { map } = await loadStockPositionSnapshotMap(['sku-1'], '2026-12-01', async (_date, skuIds) => {
+      seen.push(skuIds);
+      return {
+        snapshotDate: '2026-12-01',
+        status: 'published',
+        rows: [
+          {
+            skuId: 'sku-1',
+            skuCode: 'A',
+            stage: 'factory_ready',
+            locationCode: 'US-EAST',
+            locationBasis: 'actual',
+            qty: 4,
+            availableAt: null,
+            dateBasis: 'unknown',
+            source: 'test',
+            sourceRef: '',
+          },
+          {
+            skuId: 'sku-2',
+            skuCode: 'B',
+            stage: 'factory_ready',
+            locationCode: 'US-EAST',
+            locationBasis: 'actual',
+            qty: 9,
+            availableAt: null,
+            dateBasis: 'unknown',
+            source: 'test',
+            sourceRef: '',
+          },
+        ],
+      };
+    });
+    assert.deepEqual(seen, [['sku-1']]);
+    assert.equal(map.get('sku-1::IN-PRODUCTION')?.qtyInProduction, 4);
+    assert.equal(map.has('sku-2::IN-PRODUCTION'), false);
+  });
+
+  it('does not load authority rows when no sku is requested', async () => {
+    let calls = 0;
+    const { map } = await loadStockPositionSnapshotMap([], '2026-12-01', async () => {
+      calls += 1;
+      return { snapshotDate: '2026-12-01', status: 'published', rows: [] };
+    });
+    assert.equal(calls, 0);
+    assert.equal(map.size, 0);
+  });
+});
+
+describe('shareSnapshotLoad', () => {
+  it('runs the loader once for the same key inside the ttl', async () => {
+    let calls = 0;
+    const cache = new Map();
+    const load = () => {
+      calls += 1;
+      return Promise.resolve(calls);
+    };
+    const first = await shareSnapshotLoad(cache, 'sku-1|2026-12-01', 15_000, load, 1_000);
+    const second = await shareSnapshotLoad(cache, 'sku-1|2026-12-01', 15_000, load, 1_100);
+    assert.equal(first, 1);
+    assert.equal(second, 1);
+    assert.equal(calls, 1);
   });
 });
 

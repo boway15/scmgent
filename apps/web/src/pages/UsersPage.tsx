@@ -28,6 +28,9 @@ export function UsersPage() {
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeLabelMap, setScopeLabelMap] = useState<Record<string, string>>({});
+  const [nameUserId, setNameUserId] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState('');
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['users', page, pageSize, appliedKeyword],
@@ -74,6 +77,19 @@ export function UsersPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['users'] }),
   });
 
+  const saveName = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => api.updateUser(id, { name }),
+    onSuccess: () => {
+      setNameUserId(null);
+      setNameDraft('');
+      setNameError(null);
+      qc.invalidateQueries({ queryKey: ['users'] });
+    },
+    onError: (err: Error) => {
+      setNameError(err.message);
+    },
+  });
+
   const resetPassword = useMutation({
     mutationFn: ({ id, password }: { id: string; password: string }) => api.resetUserPassword(id, password),
     onSuccess: () => {
@@ -109,8 +125,40 @@ export function UsersPage() {
     resetPassword.mutate({ id: userId, password: newPassword });
   };
 
+  const openNameEditor = (user: (typeof users)[number]) => {
+    setScopeUserId(null);
+    setResetUserId(null);
+    setResetError(null);
+    setNewPassword('');
+    if (nameUserId === user.id) {
+      setNameUserId(null);
+      setNameDraft('');
+      setNameError(null);
+      return;
+    }
+    setNameUserId(user.id);
+    setNameDraft(user.name);
+    setNameError(null);
+  };
+
+  const handleNameSubmit = (userId: string) => {
+    setNameError(null);
+    const trimmed = nameDraft.trim();
+    if (!trimmed) {
+      setNameError('姓名不能为空');
+      return;
+    }
+    if (trimmed.length > 100) {
+      setNameError('姓名不能超过 100 个字符');
+      return;
+    }
+    saveName.mutate({ id: userId, name: trimmed });
+  };
+
   const openScopeEditor = (userId: string) => {
     setResetUserId(null);
+    setNameUserId(null);
+    setNameError(null);
     setScopeUserId(scopeUserId === userId ? null : userId);
     setScopeSearch('');
     setScopeOpen(false);
@@ -178,6 +226,9 @@ export function UsersPage() {
                         >
                           {u.isActive ? '禁用' : '启用'}
                         </Button>
+                        <Button size="sm" variant="outline" onClick={() => openNameEditor(u)}>
+                          {nameUserId === u.id ? '取消' : '编辑姓名'}
+                        </Button>
                         <Button size="sm" variant="outline" onClick={() => openScopeEditor(u.id)}>
                           {scopeUserId === u.id ? '收起范围' : '数据范围'}
                         </Button>
@@ -187,6 +238,8 @@ export function UsersPage() {
                             variant="outline"
                             onClick={() => {
                               setScopeUserId(null);
+                              setNameUserId(null);
+                              setNameError(null);
                               setResetUserId(resetUserId === u.id ? null : u.id);
                               setNewPassword('');
                               setResetError(null);
@@ -198,6 +251,47 @@ export function UsersPage() {
                       </div>
                     </td>
                   </tr>
+                  {nameUserId === u.id && (
+                    <tr className="border-b border-border/60 bg-muted/30">
+                      <td colSpan={6} className="p-3">
+                        {u.feishuUserId ? (
+                          <div className="space-y-2 text-sm">
+                            <p className="text-text-main">{u.name}</p>
+                            <p className="text-text-sub">飞书用户姓名由飞书同步，不支持在此修改</p>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-end gap-3">
+                            <div className="space-y-1">
+                              <label className="text-xs text-text-sub">为 {u.email} 修改姓名</label>
+                              <Input
+                                value={nameDraft}
+                                onChange={(e) => setNameDraft(e.target.value)}
+                                placeholder="显示姓名"
+                                className="w-64"
+                                maxLength={100}
+                              />
+                            </div>
+                            <Button
+                              size="sm"
+                              onClick={() => handleNameSubmit(u.id)}
+                              disabled={saveName.isPending}
+                            >
+                              {saveName.isPending ? '保存中...' : '保存'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openNameEditor(u)}
+                              disabled={saveName.isPending}
+                            >
+                              取消
+                            </Button>
+                            {nameError && <p className="text-sm text-red-600">{nameError}</p>}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )}
                   {scopeUserId === u.id && (
                     <tr className="border-b border-border/60 bg-muted/30">
                       <td colSpan={6} className="p-3">

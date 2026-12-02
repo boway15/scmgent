@@ -11,6 +11,7 @@ import {
   replaceUserProjectGroupScopes,
 } from '../lib/data-scope.js';
 import { searchActiveLogicalProjectGroups } from '../lib/project-groups-service.js';
+import { validateAdminUserNameUpdate } from '../lib/user-name-update.js';
 
 export const userRoutes = new Hono();
 
@@ -91,6 +92,7 @@ userRoutes.patch('/users/:id', requireSuperAdmin, async (c) => {
       email: users.email,
       roleId: users.roleId,
       isActive: users.isActive,
+      feishuUserId: users.feishuUserId,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -98,12 +100,19 @@ userRoutes.patch('/users/:id', requireSuperAdmin, async (c) => {
 
   if (!before) return c.json({ message: 'User not found' }, 404);
 
+  let nextName: string | undefined;
+  if (body.name != null) {
+    const checked = validateAdminUserNameUpdate(before.feishuUserId, body.name);
+    if (!checked.ok) return c.json({ message: checked.message }, 400);
+    nextName = checked.name;
+  }
+
   const [row] = await db
     .update(users)
     .set({
       ...(body.roleId != null ? { roleId: body.roleId } : {}),
       ...(body.isActive != null ? { isActive: body.isActive } : {}),
-      ...(body.name != null ? { name: body.name.trim() } : {}),
+      ...(nextName != null ? { name: nextName } : {}),
     })
     .where(eq(users.id, userId))
     .returning();
@@ -122,7 +131,7 @@ userRoutes.patch('/users/:id', requireSuperAdmin, async (c) => {
       after: {
         ...(body.roleId != null ? { roleId: body.roleId } : {}),
         ...(body.isActive != null ? { isActive: body.isActive } : {}),
-        ...(body.name != null ? { name: body.name.trim() } : {}),
+        ...(nextName != null ? { name: nextName } : {}),
       },
     },
   });

@@ -1,5 +1,5 @@
 import { runReplenishmentForecast } from './replenishmentForecast.js';
-import { runStockAlert } from './stockAlert.js';
+import { runStockAlert, type StockAlertRunOptions } from './stockAlert.js';
 import { runPurchaseFollowUp } from './purchaseFollowUp.js';
 import { sendFeishuGroupMessage } from '../integrations/feishu.js';
 import { db, reorderSuggestions, stockAlerts } from '@scm/db';
@@ -8,12 +8,20 @@ import { syncInventorySupplyLots } from '../lib/inventory-supply-lot-sync.js';
 import { buildStockPosition } from '../lib/stock-position-build.js';
 import { runStockPositionCompare } from '../lib/stock-position-compare.js';
 import { runInventorySalesCubeRebuild } from './inventorySalesCubeRebuild.js';
+import type { SkuHealthRow } from '../lib/inventory-health-service.js';
+import {
+  formatUpstreamGateSummary,
+  waitForUpstreamSourcesReady,
+  type UpstreamGateResult,
+} from '../lib/pipeline-upstream-gate.js';
+import { listUnmappedStations, listUnmappedWarehouses } from '../lib/region-unmapped-scan.js';
 
 export type DailyPipelineStep = {
   name: string;
   success: boolean;
   summary?: string;
   error?: string;
+  durationMs?: number;
 };
 
 const CUBE_ALREADY_RUNNING = /already running|进行中/i;
@@ -22,137 +30,165 @@ function isInventorySalesCubeAlreadyRunning(message?: string | null): boolean {
   return Boolean(message && CUBE_ALREADY_RUNNING.test(message));
 }
 
-function pushInventorySalesCubeAlreadyRunningStep(steps: DailyPipelineStep[]) {
+function pushInventorySalesCubeAlreadyRunningStep(steps: DailyPipelineStep[], durationMs = 0) {
   steps.push({
     name: 'inventory_sales_cube',
     success: true,
     summary: 'skipped:already running',
+    durationMs,
   });
+}
+
+function formatStepLine(step: DailyPipelineStep): string {
+  const status = step.success ? (step.summary ?? 'ok') : `失败 ${step.error ?? 'failed'}`;
+  const timing =
+    typeof step.durationMs === 'number' ? ` (${Math.round(step.durationMs / 1000)}s)` : '';
+  return `- ${step.name}: ${status}${timing}`;
+}
+
+/** 供 task_runs.result_summary：含 ok/fail 与秒级耗时。 */
+export function formatDailyPipelineResultSummary(steps: DailyPipelineStep[]): string {
+  return steps
+    .map((s) => {
+      const status = s.success ? 'ok' : 'fail';
+      const sec =
+        typeof s.durationMs === 'number' ? `${Math.round(s.durationMs / 1000)}s` : '?s';
+      return `${s.name}:${status}:${sec}`;
+    })
+    .join('; ');
+}
+
+/**
+ * 补货成功且有健康行 → 预警复用并跳过二次写快照；
+ * 补货成功但无健康行 → 仅跳过三池同步；
+ * 补货失败 → 预警独立全量执行。
+ */
+export function resolveStockAlertPipelineOptions(
+  forecastSucceeded: boolean,
+  healthRows: SkuHealthRow[] | undefined,
+): StockAlertRunOptions {
+  if (forecastSucceeded && healthRows && healthRows.length > 0) {
+    return {
+      skipSupplyLotSync: true,
+      precomputedHealthRows: healthRows,
+      skipHealthSnapshotWrite: true,
+    };
+  }
+  if (forecastSucceeded) {
+    return { skipSupplyLotSync: true };
+  }
+  return {};
+}
+
+async function runTimedStep(
+  steps: DailyPipelineStep[],
+  name: string,
+  work: () => Promise<string | undefined>,
+): Promise<void> {
+  const started = Date.now();
+  try {
+    const summary = await work();
+    steps.push({
+      name,
+      success: true,
+      summary,
+      durationMs: Date.now() - started,
+    });
+  } catch (err) {
+    steps.push({
+      name,
+      success: false,
+      error: err instanceof Error ? err.message : 'failed',
+      durationMs: Date.now() - started,
+    });
+  }
 }
 
 export async function runDailyInventoryPipeline() {
   const steps: DailyPipelineStep[] = [];
+  let sharedHealthRows: SkuHealthRow[] | undefined;
+  let replenishmentSucceeded = false;
+  let upstreamGate: UpstreamGateResult | null = null;
 
-  try {
+  await runTimedStep(steps, 'upstream_gate', async () => {
+    upstreamGate = await waitForUpstreamSourcesReady();
+    return formatUpstreamGateSummary(upstreamGate);
+  });
+
+  await runTimedStep(steps, 'supply_lot_sync', async () => {
     const sync = await syncInventorySupplyLots();
-    steps.push({
-      name: 'supply_lot_sync',
-      success: true,
-      summary: `lots=${sync.lotCount}; eligible=${sync.eligibleCount}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'supply_lot_sync',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+    return `lots=${sync.lotCount}; eligible=${sync.eligibleCount}`;
+  });
 
   // Phase 3：影子长表步骤已移除；查询/全链拆列写入 stock_position_daily reference 行。
   // warehouse_stock_facts 表保留只读约 30 天后由迁移删除。
 
-  try {
+  await runTimedStep(steps, 'stock_position_build', async () => {
     const stock = await buildStockPosition();
-    steps.push({
-      name: 'stock_position_build',
-      success: true,
-      summary: `status=${stock.status}; rows=${stock.rowCount}; issues=${stock.issueCount}; stale=${stock.stale.join(',') || 'none'}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'stock_position_build',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+    return `status=${stock.status}; rows=${stock.rowCount}; issues=${stock.issueCount}; stale=${stock.stale.join(',') || 'none'}`;
+  });
 
-  try {
+  await runTimedStep(steps, 'stock_position_compare', async () => {
     const compare = await runStockPositionCompare();
-    steps.push({
-      name: 'stock_position_compare',
-      success: true,
-      summary: `rows=${compare.rowCount}; withinTol=${compare.withinTolerance}; lightChanged=${compare.lightChanged}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'stock_position_compare',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+    return `rows=${compare.rowCount}; withinTol=${compare.withinTolerance}; lightChanged=${compare.lightChanged}`;
+  });
 
-  try {
-    const cube = await runInventorySalesCubeRebuild(null);
-    if (isInventorySalesCubeAlreadyRunning(cube.message)) {
-      pushInventorySalesCubeAlreadyRunningStep(steps);
-    } else {
-      steps.push({
-        name: 'inventory_sales_cube',
-        success: cube.status !== 'failed',
-        summary:
-          cube.status === 'ready'
-            ? `rows=${cube.rowCount}`
-            : `${cube.status}:${cube.message ?? ''}`,
-        error: cube.status === 'failed' ? cube.message : undefined,
-      });
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'failed';
-    if (isInventorySalesCubeAlreadyRunning(message)) {
-      pushInventorySalesCubeAlreadyRunningStep(steps);
-    } else {
-      steps.push({
-        name: 'inventory_sales_cube',
-        success: false,
-        error: message,
-      });
+  {
+    const started = Date.now();
+    try {
+      const cube = await runInventorySalesCubeRebuild(null);
+      const durationMs = Date.now() - started;
+      if (isInventorySalesCubeAlreadyRunning(cube.message)) {
+        pushInventorySalesCubeAlreadyRunningStep(steps, durationMs);
+      } else {
+        steps.push({
+          name: 'inventory_sales_cube',
+          success: cube.status !== 'failed',
+          summary:
+            cube.status === 'ready'
+              ? `rows=${cube.rowCount}`
+              : `${cube.status}:${cube.message ?? ''}`,
+          error: cube.status === 'failed' ? cube.message : undefined,
+          durationMs,
+        });
+      }
+    } catch (err) {
+      const durationMs = Date.now() - started;
+      const message = err instanceof Error ? err.message : 'failed';
+      if (isInventorySalesCubeAlreadyRunning(message)) {
+        pushInventorySalesCubeAlreadyRunningStep(steps, durationMs);
+      } else {
+        steps.push({
+          name: 'inventory_sales_cube',
+          success: false,
+          error: message,
+          durationMs,
+        });
+      }
     }
   }
 
-  try {
-    const forecast = await runReplenishmentForecast();
-    steps.push({
-      name: 'replenishment_forecast',
-      success: true,
-      summary: `suggestions=${forecast.suggestionCount}; snapshots=${forecast.snapshotCount}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'replenishment_forecast',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+  await runTimedStep(steps, 'replenishment_forecast', async () => {
+    const forecast = await runReplenishmentForecast({ skipSupplyLotSync: true });
+    sharedHealthRows = forecast.healthRows;
+    replenishmentSucceeded = true;
+    return `suggestions=${forecast.suggestionCount}; snapshots=${forecast.snapshotCount}`;
+  });
 
-  try {
-    const alert = await runStockAlert();
-    steps.push({
-      name: 'stock_alert',
-      success: true,
-      summary: `alerts=${alert.alertCount}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'stock_alert',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+  await runTimedStep(steps, 'stock_alert', async () => {
+    const alertOptions = resolveStockAlertPipelineOptions(
+      replenishmentSucceeded,
+      sharedHealthRows,
+    );
+    const alert = await runStockAlert(alertOptions);
+    const reuseNote = alertOptions.skipHealthSnapshotWrite ? '; reusedHealth=1' : '';
+    return `alerts=${alert.alertCount}${reuseNote}`;
+  });
 
-  try {
+  await runTimedStep(steps, 'purchase_follow_up', async () => {
     const followUp = await runPurchaseFollowUp();
-    steps.push({
-      name: 'purchase_follow_up',
-      success: true,
-      summary: `reminders=${followUp.reminderCount}`,
-    });
-  } catch (err) {
-    steps.push({
-      name: 'purchase_follow_up',
-      success: false,
-      error: err instanceof Error ? err.message : 'failed',
-    });
-  }
+    return `reminders=${followUp.reminderCount}`;
+  });
 
   const [pendingSuggestions] = await db
     .select({ count: sql<number>`count(*)::int` })
@@ -166,14 +202,41 @@ export async function runDailyInventoryPipeline() {
     .from(stockAlerts)
     .where(eq(stockAlerts.isResolved, false));
 
-  const digest = [
+  let unmappedStations: string[] = [];
+  let unmappedWarehouses: string[] = [];
+  try {
+    [unmappedStations, unmappedWarehouses] = await Promise.all([
+      listUnmappedStations(),
+      listUnmappedWarehouses(),
+    ]);
+  } catch (err) {
+    console.warn('[dailyPipeline] unmapped region scan skipped:', err);
+  }
+
+  const digestLines = [
     '【供应链日 digest】',
     `待处理补货建议：${pendingSuggestions?.count ?? 0}`,
     `未处理缺货预警：${openAlerts?.count ?? 0}`,
-    '',
-    '任务执行：',
-    ...steps.map((s) => `- ${s.name}: ${s.success ? s.summary : `失败 ${s.error}`}`),
-  ].join('\n');
+  ];
+
+  if (upstreamGate?.status === 'degraded' && upstreamGate.degradedSources.length > 0) {
+    digestLines.push(
+      `⚠️ 前置源未就绪（降级运行）：${upstreamGate.degradedSources.join(', ')}`,
+    );
+  }
+
+  if (unmappedStations.length > 0 || unmappedWarehouses.length > 0) {
+    const stationPreview = unmappedStations.slice(0, 5).join('、') || '无';
+    const warehousePreview = unmappedWarehouses.slice(0, 5).join('、') || '无';
+    digestLines.push(
+      `基础映射提醒：未映射站点 ${unmappedStations.length} 个、未映射仓库 ${unmappedWarehouses.length} 个，请前往「区域映射」维护`,
+      `示例站点：${stationPreview}`,
+      `示例仓库：${warehousePreview}`,
+    );
+  }
+
+  digestLines.push('', '任务执行：', ...steps.map(formatStepLine));
+  const digest = digestLines.join('\n');
 
   try {
     await sendFeishuGroupMessage(digest);

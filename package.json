@@ -1,6 +1,6 @@
 {
   "name": "scm-agent",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "scripts": {
     "dev": "pnpm --filter @scm/web dev",
@@ -15,10 +15,12 @@
     "zip:miaoda": "pnpm db:seed:sql && pnpm miaoda:init-sql && pnpm --filter @scm/web zip:miaoda",
     "docker:build": "docker compose build web cron",
     "docker:start": "docker compose up -d",
-    "docker:up": "docker compose build web cron && docker compose up -d",
-    "docker:rebuild": "docker compose build --no-cache web cron && docker compose up -d",
+    "docker:up": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker-up-guard.ps1 && docker compose build web cron && docker compose up -d",
+    "docker:up:web": "docker compose build web && docker compose up -d --no-deps web",
+    "docker:up:force": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker-up-guard.ps1 -Force && docker compose build web cron && docker compose up -d",
+    "docker:rebuild": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker-up-guard.ps1 && docker compose build --no-cache web cron && docker compose up -d",
     "docker:down": "docker compose down",
-    "docker:logs": "docker compose logs -f web cron",
+    "docker:logs": "docker compose logs -f web worker cron",
     "samples:fob": "pnpm --filter @scm/web exec tsx server/scripts/generate-fob-samples.ts",
     "forecast:walkforward": "pnpm --filter @scm/web exec tsx scripts/run-forecast-walkforward-backtest.ts",
     "forecast:walkforward:abcd": "pnpm forecast:walkforward -- --algo monthly_abcd",

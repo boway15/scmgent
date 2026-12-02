@@ -20,6 +20,14 @@ services:
       - maintenance_work_mem=128MB
       - -c
       - max_connections=40
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - log_min_duration_statement=2000
+      - -c
+      - log_temp_files=10240
     environment:
       POSTGRES_DB: scm_dev
       POSTGRES_USER: scm
@@ -40,14 +48,15 @@ services:
       context: .
       dockerfile: Dockerfile
     image: scm-agent-web:latest
-    mem_limit: 6144m
-    cpus: "4.0"
+    mem_limit: 2560m
+    cpus: "2.0"
     ports:
       # 宿主机与容器均使用 8081（不占用常被 Dify 等占用的 8080）
       - "0.0.0.0:8081:8081"
     env_file:
       - .env
     environment:
+      SERVICE_ROLE: "web"
       DATABASE_URL: postgresql://scm:scm_dev_pass@postgres:5432/scm_dev
       DB_HOST: postgres
       DB_USER: scm
@@ -71,13 +80,13 @@ services:
       ENFORCE_RBAC: "true"
       # 允许 .env 的 CRON_SECRET 生效；未设置时本地默认值
       CRON_SECRET: ${CRON_SECRET:-dev-cron-secret-local}
-      NODE_OPTIONS: "--max-old-space-size=3584"
+      NODE_OPTIONS: "--max-old-space-size=1792"
       # DIFY_BASE_URL / DIFY_API_KEY_* 由 .env 注入；容器内 127.0.0.1 会在代码中改写为 host.docker.internal
       RUNNING_IN_DOCKER: "true"
       DOWNLOAD_DATA_DIR: /data/downloads
       DIFY_WORKFLOW_TIMEOUT_MS: ${DIFY_WORKFLOW_TIMEOUT_MS:-300000}
-      # 导入与 HTTP 同进程；生产默认 max=1 会卡死页面
-      DB_POOL_MAX: "10"
+      # 与 worker 共享 PG（max_connections=40），web 占 8 + worker 占 6
+      DB_POOL_MAX: "8"
       # 日表 + 月表双轨（见 apps/web/server/lib/sales-history-config.ts）
       # 全量初始化完成后启用：仅展开 >= 该日期的宽表列（上线日常人工导入）
       # SALES_IMPORT_MIN_DATE: "2026-01-01"
@@ -108,7 +117,57 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  # 定时任务：Compose 内网调用 web（不映射宿主机端口）
+  # 批处理 Worker：复用 web 镜像，专职承接 cron 定时拉取与每日流水线，与在线 web 隔离内存/连接池
+  worker:
+    image: scm-agent-web:latest
+    mem_limit: 3840m
+    cpus: "2.0"
+    env_file:
+      - .env
+    environment:
+      SERVICE_ROLE: "worker"
+      SKIP_DB_BOOTSTRAP: "true"
+      DATABASE_URL: postgresql://scm:scm_dev_pass@postgres:5432/scm_dev
+      DB_HOST: postgres
+      DB_USER: scm
+      DB_NAME: scm_dev
+      PORT: 8081
+      HOST: 0.0.0.0
+      APP_BASE_URL: http://127.0.0.1:8081
+      NODE_ENV: production
+      COOKIE_SECURE: "false"
+      SERVE_STATIC: "false"
+      JWT_SECRET: local-docker-jwt-secret-scm-agent-dev
+      AUTH_DEV_MODE: "false"
+      AUTH_REQUIRE_LOGIN: "true"
+      EMAIL_AUTH_ENABLED: "true"
+      FEISHU_AUTH_ENABLED: "false"
+      ENFORCE_RBAC: "true"
+      CRON_SECRET: ${CRON_SECRET:-dev-cron-secret-local}
+      NODE_OPTIONS: "--max-old-space-size=2560"
+      RUNNING_IN_DOCKER: "true"
+      DOWNLOAD_DATA_DIR: /data/downloads
+      DIFY_WORKFLOW_TIMEOUT_MS: ${DIFY_WORKFLOW_TIMEOUT_MS:-300000}
+      DB_POOL_MAX: "6"
+    volumes:
+      - downloadsdata:/data/downloads
+    depends_on:
+      web:
+        condition: service_healthy
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"require('http').get('http://127.0.0.1:8081/api/health',(r)=>process.exit(r.statusCode&&r.statusCode<500?0:1)).on('error',()=>process.exit(1))\"",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
+    restart: unless-stopped
+
+  # 定时任务：Compose 内网调用 worker（不映射宿主机端口）
   cron:
     build:
       context: ./deploy/cron
@@ -119,12 +178,12 @@ services:
       - .env
     environment:
       TZ: Asia/Shanghai
-      CRON_BASE_URL: http://web:8081
+      CRON_BASE_URL: http://worker:8081
       CRON_SECRET: ${CRON_SECRET:-dev-cron-secret-local}
       # 本地临时关掉调度：CRON_ENABLED=false 或 docker compose stop cron
       CRON_ENABLED: "true"
     depends_on:
-      web:
+      worker:
         condition: service_healthy
     restart: unless-stopped
 

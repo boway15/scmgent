@@ -258,6 +258,10 @@ function buildSkuFilters(query: InventoryOverviewQuery) {
  * Approach A: SQL subquery of SKUs whose worst (cross-warehouse) health is in statuses.
  * Priority mirrors HEALTH_PRIORITY (red=5 … gray=1).
  */
+/**
+ * Approach A: SQL subquery of SKUs whose worst (cross-warehouse) health is in statuses.
+ * 0164 起每 SKU×仓仅一行（唯一索引 + upsert），无需 DISTINCT ON / 全表排序。
+ */
 function buildWorstHealthSkuFilter(statuses: InventoryHealth[] | undefined) {
   if (!statuses?.length) return sql``;
   return sql`AND s.id IN (
@@ -282,13 +286,7 @@ function buildWorstHealthSkuFilter(statuses: InventoryHealth[] | undefined) {
           WHEN 1 THEN 'gray'
           ELSE NULL
         END AS worst_health
-      FROM (
-        SELECT DISTINCT ON (sku_id, warehouse_code)
-          sku_id,
-          health_status
-        FROM inventory_health_snapshots
-        ORDER BY sku_id, warehouse_code, computed_at DESC, id DESC
-      ) latest_health
+      FROM inventory_health_snapshots
       GROUP BY sku_id
     ) sku_worst
     WHERE worst_health IN (${sql.join(

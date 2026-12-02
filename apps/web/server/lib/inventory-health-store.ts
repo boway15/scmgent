@@ -33,13 +33,26 @@ export function chunkRowsForInsert<T>(items: T[], chunkSize: number): T[][] {
   return chunks;
 }
 
+/** 同 SKU×仓只保留最后一条，避免一轮写入重复键。 */
+export function dedupeHealthSnapshotRows<T extends { skuId: string; warehouseCode: string }>(
+  rows: T[],
+): T[] {
+  if (rows.length <= 1) return rows;
+  const byKey = new Map<string, T>();
+  for (const row of rows) {
+    byKey.set(`${row.skuId}::${row.warehouseCode}`, row);
+  }
+  return Array.from(byKey.values());
+}
+
 export async function saveHealthSnapshots(
   rows: SkuHealthRow[],
   runId?: string,
 ): Promise<number> {
   if (!rows.length) return 0;
   const computedAt = new Date();
-  const values = rows.map((row) => ({
+  const uniqueRows = dedupeHealthSnapshotRows(rows);
+  const values = uniqueRows.map((row) => ({
     skuId: row.skuId,
     warehouseCode: row.warehouseCode,
     healthStatus: row.healthStatus,
@@ -56,22 +69,28 @@ export async function saveHealthSnapshots(
     runId: runId ?? null,
   }));
 
+  // upsert：唯一键 (sku_id, warehouse_code)。旧版「先插后删」在 DELETE 失败时会留下 2～3 倍冗余。
   for (const chunk of chunkRowsForInsert(values, HEALTH_SNAPSHOT_INSERT_CHUNK)) {
-    await db.insert(inventoryHealthSnapshots).values(chunk);
+    await db
+      .insert(inventoryHealthSnapshots)
+      .values(chunk)
+      .onConflictDoUpdate({
+        target: [inventoryHealthSnapshots.skuId, inventoryHealthSnapshots.warehouseCode],
+        set: {
+          healthStatus: sql`excluded.health_status`,
+          coverageDays: sql`excluded.coverage_days`,
+          effectiveQty: sql`excluded.effective_qty`,
+          avgDaily: sql`excluded.avg_daily`,
+          demandSource: sql`excluded.demand_source`,
+          totalLeadDays: sql`excluded.total_lead_days`,
+          latestOrderDays: sql`excluded.latest_order_days`,
+          metrics: sql`excluded.metrics`,
+          computedAt: sql`excluded.computed_at`,
+          runId: sql`excluded.run_id`,
+        },
+      });
   }
-
-  // 每次写入后删掉同 SKU×仓的旧历史，避免表膨胀拖垮库存概览分类查询。
-  for (const chunk of chunkRowsForInsert(values, HEALTH_SNAPSHOT_INSERT_CHUNK)) {
-    await db.execute(sql`
-      DELETE FROM inventory_health_snapshots AS h
-      WHERE h.computed_at < ${computedAt}
-        AND (h.sku_id, h.warehouse_code) IN (${sql.join(
-          chunk.map((row) => sql`(${row.skuId}::uuid, ${row.warehouseCode})`),
-          sql`, `,
-        )})
-    `);
-  }
-  return rows.length;
+  return uniqueRows.length;
 }
 
 export async function getLatestHealthSnapshots(params?: {

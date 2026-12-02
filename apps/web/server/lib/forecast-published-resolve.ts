@@ -75,9 +75,24 @@ export async function resolvePublishedVersionIdBySkuIds(
   if (!skuIds.length) return new Map();
 
   const preferRegion = options?.preferRegionLeaves ?? true;
+  // 先取已发布版本 id（通常只有少数几个），再按 version_id + sku_id 走 version_sku_idx。
+  const publishedVersions = await db
+    .select({
+      id: salesForecastVersions.id,
+      publishedAt: salesForecastVersions.publishedAt,
+    })
+    .from(salesForecastVersions)
+    .where(eq(salesForecastVersions.status, 'published'));
+  if (!publishedVersions.length) return new Map();
+
+  const publishedAtById = new Map(
+    publishedVersions.map((row) => [row.id, row.publishedAt] as const),
+  );
+  const publishedIds = publishedVersions.map((row) => row.id);
+
   const rows: Array<{
     skuId: string;
-    versionId: string | null;
+    versionId: string;
     publishedAt: Date | null;
   }> = [];
 
@@ -87,38 +102,28 @@ export async function resolvePublishedVersionIdBySkuIds(
       .selectDistinct({
         skuId: salesForecastMonthly.skuId,
         versionId: salesForecastMonthly.versionId,
-        publishedAt: salesForecastVersions.publishedAt,
       })
       .from(salesForecastMonthly)
-      .innerJoin(
-        salesForecastVersions,
-        and(
-          eq(salesForecastVersions.id, salesForecastMonthly.versionId),
-          eq(salesForecastVersions.status, 'published'),
-        ),
-      )
       .where(
         and(
+          inArray(salesForecastMonthly.versionId, publishedIds),
           inArray(salesForecastMonthly.skuId, chunk),
           eq(salesForecastMonthly.station, station),
           preferRegion ? ne(salesForecastMonthly.salesRegion, 'ALL') : undefined,
         ),
       );
-    rows.push(...chunkRows);
-  }
-
-  const resolved = pickLatestPublishedVersionPerSku(
-    rows
-      .filter((row): row is typeof row & { versionId: string } => Boolean(row.versionId))
-      .map((row) => ({
+    for (const row of chunkRows) {
+      if (!row.versionId) continue;
+      rows.push({
         skuId: row.skuId,
         versionId: row.versionId,
-        publishedAt: row.publishedAt,
-      })),
-  );
+        publishedAt: publishedAtById.get(row.versionId) ?? null,
+      });
+    }
+  }
 
   // 新主路径不回退遗留 sales_region='ALL'（迁移前全站口径仅只读查看）
-  return resolved;
+  return pickLatestPublishedVersionPerSku(rows);
 }
 
 export async function resolvePublishedVersionIdForSku(
@@ -132,15 +137,21 @@ export async function resolvePublishedVersionIdForSku(
 export async function loadMergedPublishedForecastBySkuIds(
   skuIds: string[],
   station: string = FORECAST_GLOBAL_STATION,
-  options?: { preferRegionLeaves?: boolean },
+  options?: {
+    preferRegionLeaves?: boolean;
+    /** 调用方已解析的版本映射，避免补货流水线 merged+leaf 各查一遍 */
+    versionBySkuId?: Map<string, string>;
+  },
 ): Promise<Map<string, PublishedForecastEntry>> {
   const result = new Map<string, PublishedForecastEntry>();
   if (!skuIds.length) return result;
 
   const preferRegion = options?.preferRegionLeaves ?? true;
-  const versionBySkuId = await resolvePublishedVersionIdBySkuIds(skuIds, station, {
-    preferRegionLeaves: preferRegion,
-  });
+  const versionBySkuId =
+    options?.versionBySkuId ??
+    (await resolvePublishedVersionIdBySkuIds(skuIds, station, {
+      preferRegionLeaves: preferRegion,
+    }));
   const empty: PublishedForecastEntry = { map: new Map(), lifecycle: undefined, versionId: null };
 
   for (const skuId of skuIds) {
@@ -370,14 +381,17 @@ export function buildPublishedLeafEntries(
 export async function loadPublishedLeafForecastBySkuIds(
   skuIds: string[],
   station: string = FORECAST_GLOBAL_STATION,
+  options?: { versionBySkuId?: Map<string, string> },
 ): Promise<Map<string, Map<string, PublishedLeafEntry>>> {
   const result = new Map<string, Map<string, PublishedLeafEntry>>();
   if (!skuIds.length) return result;
   for (const skuId of skuIds) result.set(skuId, new Map());
 
-  const versionBySkuId = await resolvePublishedVersionIdBySkuIds(skuIds, station, {
-    preferRegionLeaves: true,
-  });
+  const versionBySkuId =
+    options?.versionBySkuId ??
+    (await resolvePublishedVersionIdBySkuIds(skuIds, station, {
+      preferRegionLeaves: true,
+    }));
   const skuIdsByVersion = new Map<string, string[]>();
   for (const [skuId, versionId] of versionBySkuId) {
     const list = skuIdsByVersion.get(versionId) ?? [];

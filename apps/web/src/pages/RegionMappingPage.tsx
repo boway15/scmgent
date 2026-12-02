@@ -99,6 +99,7 @@ export function RegionMappingPage() {
   const [rowZone, setRowZone] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [backfillMessage, setBackfillMessage] = useState('');
+  const [showBackfillHint, setShowBackfillHint] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [regionFilter, setRegionFilter] = useState('');
@@ -133,6 +134,7 @@ export function RegionMappingPage() {
     onSuccess: () => {
       setError('');
       setDraftKey('');
+      setShowBackfillHint(true);
       invalidate();
     },
     onError: (err: Error) => setError(err.message),
@@ -142,6 +144,7 @@ export function RegionMappingPage() {
     onSuccess: () => {
       setError('');
       setDraftKey('');
+      setShowBackfillHint(true);
       invalidate();
     },
     onError: (err: Error) => setError(err.message),
@@ -166,6 +169,7 @@ export function RegionMappingPage() {
     mutationFn: api.importStationRegionMappings,
     onSuccess: () => {
       setError('');
+      setShowBackfillHint(true);
       invalidate();
     },
     onError: (err: Error) => setError(err.message),
@@ -174,6 +178,7 @@ export function RegionMappingPage() {
     mutationFn: api.importWarehouseRegionMappings,
     onSuccess: () => {
       setError('');
+      setShowBackfillHint(true);
       invalidate();
     },
     onError: (err: Error) => setError(err.message),
@@ -182,6 +187,7 @@ export function RegionMappingPage() {
     mutationFn: api.backfillSalesHistoryRegionsFromStations,
     onSuccess: (result) => {
       setError('');
+      setShowBackfillHint(false);
       setBackfillMessage(`已按站点映射补全 ${result.updated} 条历史销量的销售区域。`);
     },
     onError: (err: Error) => setError(err.message),
@@ -190,6 +196,7 @@ export function RegionMappingPage() {
     mutationFn: api.backfillSalesHistoryRegionsFromWarehouses,
     onSuccess: (result) => {
       setError('');
+      setShowBackfillHint(false);
       setBackfillMessage(`已按仓库映射补全 ${result.updated} 条历史销量的销售区域。`);
     },
     onError: (err: Error) => setError(err.message),
@@ -485,6 +492,26 @@ export function RegionMappingPage() {
       </div>
 
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
+      {showBackfillHint ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>映射已保存。若历史销量仍有未归属区域，可一键回填。</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                tab === 'stations' ? backfillStations.mutate() : backfillWarehouses.mutate()
+              }
+            >
+              一键回填历史销量
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setShowBackfillHint(false)}>
+              稍后
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {backfillMessage ? <p className="text-sm text-text-sub">{backfillMessage}</p> : null}
       {activeQuery.isError ? (
         <p className="text-sm text-destructive">

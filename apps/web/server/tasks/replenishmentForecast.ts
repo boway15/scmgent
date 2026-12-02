@@ -1,4 +1,4 @@
-import { eq, and, desc, inArray } from 'drizzle-orm';
+import { eq, and, desc, inArray, sql, ne } from 'drizzle-orm';
 import {
   db,
   skus,
@@ -11,7 +11,10 @@ import {
   demandPlanVersions,
 } from '@scm/db';
 import { formatCoverageReason, type InventoryHealth } from '../lib/replenishment-coverage.js';
-import { loadLatestRawSnapshotsBySkuIds } from '../lib/inventory-snapshot.js';
+import {
+  emptyInventorySnapshot,
+  loadLatestRawSnapshotsBySkuIds,
+} from '../lib/inventory-snapshot.js';
 import { type ReplenishmentCandidate } from '../lib/network-replenishment.js';
 import {
   loadRegionMappingTables,
@@ -52,6 +55,7 @@ import { replenishmentSalesLookbackDays } from '../lib/sales-history-config.js';
 import {
   loadMergedPublishedForecastBySkuIds,
   loadPublishedLeafForecastBySkuIds,
+  resolvePublishedVersionIdBySkuIds,
 } from '../lib/forecast-published-resolve.js';
 import { buildSkuWarehouseTimeline } from '../lib/inventory-timeline-service.js';
 import { resolveLeadTimeFromCaches } from '../lib/lead-time-resolver.js';
@@ -87,45 +91,99 @@ import {
   replenishmentRule,
 } from '../rules/replenishment/index.js';
 
-/** 回写本轮规划口径的件数 / ROP；人工配置（calcMethod=manual）不覆盖 */
-async function upsertSafetyStock(
-  skuId: string,
-  warehouseCode: string,
-  calc: { safetyStockQty: number; reorderPoint: number; reorderQty: number },
-) {
-  const [existing] = await db
-    .select()
-    .from(safetyStockConfig)
-    .where(
-      and(eq(safetyStockConfig.skuId, skuId), eq(safetyStockConfig.warehouseCode, warehouseCode)),
-    )
-    .limit(1);
+export const SAFETY_STOCK_UPSERT_CHUNK = 500;
 
-  if (existing?.calcMethod === 'manual') return;
+export type SafetyStockUpsertRow = {
+  skuId: string;
+  warehouseCode: string;
+  safetyStockQty: number;
+  reorderPoint: number;
+  reorderQty: number;
+};
 
-  if (existing) {
-    await db
-      .update(safetyStockConfig)
-      .set({
-        safetyStockQty: calc.safetyStockQty,
-        reorderPoint: calc.reorderPoint,
-        reorderQty: calc.reorderQty,
-        calcMethod: 'eoq',
-        lastCalcAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(safetyStockConfig.id, existing.id));
-  } else {
-    await db.insert(safetyStockConfig).values({
-      skuId,
-      warehouseCode,
-      safetyStockQty: calc.safetyStockQty,
-      reorderPoint: calc.reorderPoint,
-      reorderQty: calc.reorderQty,
-      calcMethod: 'eoq',
-      lastCalcAt: new Date(),
-    });
+/** 同 SKU×仓只留最后一条，供批量回写前去重。 */
+export function dedupeSafetyStockUpserts(rows: SafetyStockUpsertRow[]): SafetyStockUpsertRow[] {
+  if (rows.length <= 1) return rows;
+  const byKey = new Map<string, SafetyStockUpsertRow>();
+  for (const row of rows) {
+    byKey.set(`${row.skuId}::${row.warehouseCode}`, row);
   }
+  return Array.from(byKey.values());
+}
+
+/** 预加载 manual 键，批量 upsert 时跳过，避免覆盖人工配置。 */
+async function loadManualSafetyStockKeys(skuIds: string[]): Promise<Set<string>> {
+  const manual = new Set<string>();
+  if (!skuIds.length) return manual;
+  for (let offset = 0; offset < skuIds.length; offset += SAFETY_STOCK_UPSERT_CHUNK) {
+    const chunk = skuIds.slice(offset, offset + SAFETY_STOCK_UPSERT_CHUNK);
+    const rows = await db
+      .select({
+        skuId: safetyStockConfig.skuId,
+        warehouseCode: safetyStockConfig.warehouseCode,
+      })
+      .from(safetyStockConfig)
+      .where(
+        and(
+          inArray(safetyStockConfig.skuId, chunk),
+          eq(safetyStockConfig.calcMethod, 'manual'),
+        ),
+      );
+    for (const row of rows) {
+      manual.add(`${row.skuId}::${row.warehouseCode}`);
+    }
+  }
+  return manual;
+}
+
+/**
+ * 批量回写规划口径件数 / ROP。
+ * 上一轮逐条 select+update 约 6.5 万次往返；改为 chunk upsert。
+ * 人工配置（calc_method=manual）不覆盖。
+ */
+export async function flushSafetyStockUpserts(
+  rows: SafetyStockUpsertRow[],
+  manualKeys: ReadonlySet<string>,
+): Promise<number> {
+  const unique = dedupeSafetyStockUpserts(rows).filter(
+    (row) => !manualKeys.has(`${row.skuId}::${row.warehouseCode}`),
+  );
+  if (!unique.length) return 0;
+
+  const now = new Date();
+  let written = 0;
+  for (let offset = 0; offset < unique.length; offset += SAFETY_STOCK_UPSERT_CHUNK) {
+    const chunk = unique.slice(offset, offset + SAFETY_STOCK_UPSERT_CHUNK);
+    await db
+      .insert(safetyStockConfig)
+      .values(
+        chunk.map((row) => ({
+          skuId: row.skuId,
+          warehouseCode: row.warehouseCode,
+          safetyStockQty: row.safetyStockQty,
+          reorderPoint: row.reorderPoint,
+          reorderQty: row.reorderQty,
+          calcMethod: 'eoq' as const,
+          lastCalcAt: now,
+          updatedAt: now,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [safetyStockConfig.skuId, safetyStockConfig.warehouseCode],
+        set: {
+          safetyStockQty: sql`excluded.safety_stock_qty`,
+          reorderPoint: sql`excluded.reorder_point`,
+          reorderQty: sql`excluded.reorder_qty`,
+          calcMethod: sql`'eoq'`,
+          lastCalcAt: sql`excluded.last_calc_at`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+        // 冲突行若仍是 manual（竞态），也不覆盖
+        setWhere: ne(safetyStockConfig.calcMethod, 'manual'),
+      });
+    written += chunk.length;
+  }
+  return written;
 }
 
 function positionKey(skuId: string, warehouseCode: string) {
@@ -139,6 +197,31 @@ export type ReplenishmentRunOptions = {
   /** 试算用：替代数据库 active 参数集 */
   paramSets?: ActiveParamSet[];
   trigger?: 'task' | 'simulation';
+  /** 流水线已同步三池时跳过入口 sync，避免同轮重复拉取 */
+  skipSupplyLotSync?: boolean;
+};
+
+export type ReplenishmentRunResult = {
+  suggestionCount: number;
+  snapshotCount: number;
+  engine?: string;
+  difyEnhanced?: boolean;
+  results?: Array<{
+    skuCode: string;
+    warehouseCode: string;
+    suggestedQty: number;
+    healthStatus: InventoryHealth;
+    reason: string;
+  }>;
+  message?: string;
+  /** 本轮已算完的仓级健康行，供流水线透传给 stock_alert 去重 */
+  healthRows?: SkuHealthRow[];
+  dry?: {
+    suggestions: ReplenishmentDryRow[];
+    regionChannelHealth: ReplenishmentRegionChannelDryRow[];
+    demandRegionsWithoutWarehouse: Record<string, number>;
+    health: ReplenishmentHealthDryRow[];
+  };
 };
 
 export type ReplenishmentDryRow = {
@@ -184,9 +267,11 @@ export type ReplenishmentHealthDryRow = {
   suggestedDate: string;
 };
 
-export async function runReplenishmentForecast(options: ReplenishmentRunOptions = {}) {
+export async function runReplenishmentForecast(
+  options: ReplenishmentRunOptions = {},
+): Promise<ReplenishmentRunResult> {
   const dryRun = options.dryRun === true;
-  if (!dryRun) {
+  if (!dryRun && !options.skipSupplyLotSync) {
     try {
       await syncInventorySupplyLots();
     } catch (err) {
@@ -231,7 +316,12 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     .orderBy(warehouses.sortOrder);
 
   if (!activeSkus.length || !whRows.length) {
-    return { suggestionCount: 0, snapshotCount: 0, message: 'No active SKUs or warehouses' };
+    return {
+      suggestionCount: 0,
+      snapshotCount: 0,
+      message: 'No active SKUs or warehouses',
+      healthRows: [],
+    };
   }
 
   const skuIds = activeSkus.map((s) => s.id);
@@ -241,10 +331,14 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
   const physicalWarehouseCodes = whRows.map((wh) => wh.code);
   const demandWindowDays = replenishmentSalesLookbackDays();
 
+  const publishedVersionBySkuId = await resolvePublishedVersionIdBySkuIds(skuIds);
+
   const [salesBySkuId, forecastBySkuId, policyBySku, positionByKey, leadTimeCaches, planningBundle] =
     await Promise.all([
       loadDailySalesBySkuIds(skuIds),
-      loadMergedPublishedForecastBySkuIds(skuIds),
+      loadMergedPublishedForecastBySkuIds(skuIds, undefined, {
+        versionBySkuId: publishedVersionBySkuId,
+      }),
       loadPolicyMapsBySkuIds(skuIds),
       loadLatestInventorySnapshotsBySkuIds(skuIds, physicalWarehouseCodes),
       loadLeadTimeCaches(skuIds),
@@ -254,7 +348,9 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
   // 履约区域 × 渠道：映射、发布叶子（不含 sales_region='ALL'）、仓快照与批次一次预加载
   const [regionTables, leafBySkuId, rawSnapshotByKey, openLotsByKey] = await Promise.all([
     loadRegionMappingTables(db),
-    loadPublishedLeafForecastBySkuIds(skuIds),
+    loadPublishedLeafForecastBySkuIds(skuIds, undefined, {
+      versionBySkuId: publishedVersionBySkuId,
+    }),
     loadLatestRawSnapshotsBySkuIds(skuIds),
     loadOpenLotsBySkuWarehouse(skuIds),
   ]);
@@ -348,6 +444,10 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     reason: string;
   }> = [];
   const pending: ReplenishmentCandidate[] = [];
+  const pendingSafetyStock: SafetyStockUpsertRow[] = [];
+  const manualSafetyKeys = dryRun
+    ? new Set<string>()
+    : await loadManualSafetyStockKeys(skuIds);
 
   for (const sku of activeSkus) {
     const replenishLight = normalizeReplenishLight(sku.replenishLight);
@@ -380,6 +480,10 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     const skuHealthRows: SkuHealthRow[] = [];
 
     const share = shareFromEncodingMeta(sku.encodingMeta);
+    const planningDemandByWh = new Map<
+      string,
+      Awaited<ReturnType<typeof loadPlanningDemandForSkuWarehouse>>
+    >();
     for (const wh of whRows) {
       const key = positionKey(sku.id, wh.code);
       const leadTime = resolveLeadTimeFromCaches(
@@ -399,6 +503,7 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
         },
         planningBundle.deps,
       );
+      planningDemandByWh.set(wh.code, planningDemand);
       const whParams = resolveRuleParams({ projectGroup: sku.projectGroup, warehouse: wh.code });
       whParams.paramSetIds.forEach((id) => usedParamSetIds.add(id));
       const health = await computeSkuWarehouseHealth({
@@ -430,11 +535,15 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
       coverageByWh[wh.code] = health.coverage;
 
       const reorderPoint = (health.metrics.reorderPoint as number) ?? 0;
-      if (!dryRun) await upsertSafetyStock(sku.id, wh.code, {
-        safetyStockQty: (health.metrics.safetyStockQty as number) ?? 0,
-        reorderPoint,
-        reorderQty: (health.metrics.eoqQty as number) ?? 0,
-      });
+      if (!dryRun) {
+        pendingSafetyStock.push({
+          skuId: sku.id,
+          warehouseCode: wh.code,
+          safetyStockQty: (health.metrics.safetyStockQty as number) ?? 0,
+          reorderPoint,
+          reorderQty: (health.metrics.eoqQty as number) ?? 0,
+        });
+      }
     }
 
     // 物理仓健康（快照 / 灯 / 安全库存回写）仍按仓；建议与预警按 履约区域 × 渠道（见下方 units）。
@@ -468,6 +577,8 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
 
       try {
         const safetyStockQty = (health.metrics.safetyStockQty as number) ?? 0;
+        const whKey = positionKey(sku.id, wh.code);
+        const overseasKey = positionKey(sku.id, 'OVERSEAS');
         const timelineResult = await buildSkuWarehouseTimeline({
           skuId: sku.id,
           warehouseCode: wh.code,
@@ -477,6 +588,16 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
           safetyStockQty,
           moq: effectiveMoq || undefined,
           coverDays: whParams.values.singleCoverDays,
+          // 复用本轮已加载数据，避免每个 SKU×仓再打月预测 / 批次 / 快照（曾放大到十余万次查询）
+          forecastMap: forecastEntry.map,
+          share,
+          encodingMeta: sku.encodingMeta,
+          planningDemand: planningDemandByWh.get(wh.code),
+          planningDeps: planningBundle.deps,
+          snapshot: rawSnapshotByKey.get(whKey) ?? emptyInventorySnapshot(wh.code),
+          overseasSnapshot:
+            rawSnapshotByKey.get(overseasKey) ?? emptyInventorySnapshot('OVERSEAS'),
+          openLots: openLotsByKey.get(whKey) ?? [],
         });
         suggestedQty = timelineResult.suggestedQty;
         suggestedDate =
@@ -830,6 +951,10 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
     }
   }
 
+  if (!dryRun && pendingSafetyStock.length) {
+    await flushSafetyStockUpserts(pendingSafetyStock, manualSafetyKeys);
+  }
+
   if (demandRegionsWithoutWarehouse.size > 0) {
     console.warn(
       '[replenishmentForecast] 有需求但无仓库映射的区域（一期不出建议）:',
@@ -903,6 +1028,7 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
       suggestionCount: eligibleItems.length,
       snapshotCount: 0,
       results: [],
+      healthRows,
       dry: {
         suggestions: eligibleItems.map(
           (item): ReplenishmentDryRow => ({
@@ -990,5 +1116,5 @@ export async function runReplenishmentForecast(options: ReplenishmentRunOptions 
 
   if (ruleRunId) await finishRuleRun(ruleRunId);
 
-  return { suggestionCount: count, snapshotCount, engine, difyEnhanced, results };
+  return { suggestionCount: count, snapshotCount, engine, difyEnhanced, results, healthRows };
 }

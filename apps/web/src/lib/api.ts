@@ -762,6 +762,29 @@ export type DemandPlanDetail = {
   championForecastVersion?: DemandPlanChampionForecastVersion | null;
 };
 
+export type DataFreshness = {
+  businessDate: string;
+  salesDaily: {
+    latestDate: string | null;
+    syncedAt: string | null;
+    status: 'ok' | 'stale' | 'missing';
+  };
+  stockPosition: {
+    snapshotDate: string | null;
+    status: 'published' | 'partial' | 'failed' | null;
+    stale: string[];
+    createdAt: string | null;
+  };
+  dailyPipeline: {
+    status: 'running' | 'success' | 'failed' | null;
+    finishedAt: string | null;
+    startedAt: string | null;
+    isToday: boolean;
+  };
+  overall: 'fresh' | 'partial' | 'stale' | 'running';
+  calculatedAt: string;
+};
+
 export type PlanningDashboard = {
   skuActiveCount: number;
   /** 近 30 天周转表 或 近 90 天有销量 */
@@ -2917,6 +2940,7 @@ export const api = {
       '/api/inventory/pools/sync',
       { method: 'POST' },
     ),
+  getDataFreshness: () => request<DataFreshness>('/api/inventory/data-freshness'),
   getPlanningDashboard: (params?: { productScope?: ProductScope }) => {
     const qs = new URLSearchParams();
     appendProductScopeQuery(qs, params?.productScope);

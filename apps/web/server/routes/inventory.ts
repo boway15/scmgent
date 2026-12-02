@@ -45,6 +45,12 @@ import { readProjectGroupsQuery } from '../lib/project-group-query.js';
 
 export const inventoryRoutes = new Hono();
 
+/** 规划看板 / 库存查询 / 补货建议共用；登录即可（全局 requireBusinessRead） */
+inventoryRoutes.get('/inventory/data-freshness', async (c) => {
+  const { getDataFreshness } = await import('../lib/data-freshness.js');
+  return c.json(await getDataFreshness());
+});
+
 function parseOverviewFilters(c: {
   req: {
     query: (k: string) => string | undefined;

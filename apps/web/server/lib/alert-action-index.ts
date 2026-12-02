@@ -294,8 +294,9 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
       WHERE a.is_resolved = false
       ${productScopeOnSkuAlias(productScope, 's')}
     ),
+    -- 0164 起每 SKU×仓仅一行；不再 DISTINCT ON / 按 jsonb 大排序（曾是最大 temp 来源）
     latest_health AS (
-      SELECT DISTINCT ON (h.sku_id, h.warehouse_code)
+      SELECT
         h.sku_id,
         h.warehouse_code,
         m.fulfillment_region,
@@ -306,12 +307,19 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
           WHEN jsonb_typeof(h.metrics) = 'string' THEN (h.metrics #>> '{}')::jsonb
           WHEN jsonb_typeof(h.metrics) = 'object' THEN h.metrics
           ELSE NULL
-        END AS j
+        END AS j,
+        nullif(
+          CASE
+            WHEN jsonb_typeof(h.metrics) = 'string' THEN ((h.metrics #>> '{}')::jsonb)->>'timelineStockoutDate'
+            WHEN jsonb_typeof(h.metrics) = 'object' THEN h.metrics->>'timelineStockoutDate'
+            ELSE NULL
+          END,
+          ''
+        ) AS stockout_date
       FROM inventory_health_snapshots h
       INNER JOIN open_alert_skus o ON o.sku_id = h.sku_id
       LEFT JOIN warehouse_fulfillment_region_maps m
         ON m.warehouse_code = h.warehouse_code
-      ORDER BY h.sku_id, h.warehouse_code, h.computed_at DESC
     ),
     region_health AS (
       SELECT
@@ -320,7 +328,7 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
         coalesce(sum(avg_daily), 0) AS avg_daily,
         min(coverage_days) AS coverage_days,
         max(total_lead_days) AS total_lead_days,
-        (array_agg(j ORDER BY nullif(j->>'timelineStockoutDate', '') ASC NULLS LAST))[1] AS j
+        (array_agg(j ORDER BY stockout_date ASC NULLS LAST))[1] AS j
       FROM latest_health
       GROUP BY sku_id, fulfillment_region
     ),
@@ -330,7 +338,7 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
         coalesce(sum(avg_daily), 0) AS avg_daily,
         min(coverage_days) AS coverage_days,
         max(total_lead_days) AS total_lead_days,
-        (array_agg(j ORDER BY nullif(j->>'timelineStockoutDate', '') ASC NULLS LAST))[1] AS j
+        (array_agg(j ORDER BY stockout_date ASC NULLS LAST))[1] AS j
       FROM latest_health
       GROUP BY sku_id
     ),
@@ -382,9 +390,13 @@ async function queryClassifiedAlerts(productScope: ProductScope): Promise<Classi
         m.forecast_profile_class AS profile_class
       FROM sales_forecast_monthly m
       INNER JOIN open_alert_skus o ON o.sku_id = m.sku_id
-      INNER JOIN sales_forecast_versions v ON v.id = m.version_id
-      WHERE v.status = 'published'
-        AND m.forecast_profile_class IS NOT NULL
+      INNER JOIN sales_forecast_versions v
+        ON v.id = m.version_id
+       AND v.status = 'published'
+      WHERE m.forecast_profile_class IS NOT NULL
+        AND m.version_id IN (
+          SELECT id FROM sales_forecast_versions WHERE status = 'published'
+        )
       ORDER BY m.sku_id, v.published_at DESC NULLS LAST
     )
     SELECT

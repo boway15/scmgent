@@ -92,7 +92,9 @@ type MappingDb = {
   };
 };
 
-let regionMappingCache: RegionMappingTables | null = null;
+export const REGION_MAPPING_CACHE_TTL_MS = 60_000;
+
+let regionMappingCache: { tables: RegionMappingTables; expiresAt: number } | null = null;
 let regionMappingGeneration = 0;
 
 export function invalidateRegionMappingCache(): void {
@@ -112,8 +114,14 @@ function rememberRegion(
   map.set(normalized, region);
 }
 
-export async function loadRegionMappingTables(db: unknown): Promise<RegionMappingTables> {
-  if (regionMappingCache) return regionMappingCache;
+export async function loadRegionMappingTables(
+  db: unknown,
+  options?: { nowMs?: number },
+): Promise<RegionMappingTables> {
+  const nowMs = options?.nowMs ?? Date.now();
+  if (regionMappingCache && regionMappingCache.expiresAt > nowMs) {
+    return regionMappingCache.tables;
+  }
   const loadGeneration = regionMappingGeneration;
   const reader = db as MappingDb;
   if (!reader || typeof reader.select !== 'function') {
@@ -147,7 +155,10 @@ export async function loadRegionMappingTables(db: unknown): Promise<RegionMappin
 
   const tables = { stations, warehouses, warehouseZones };
   if (loadGeneration === regionMappingGeneration) {
-    regionMappingCache = tables;
+    regionMappingCache = {
+      tables,
+      expiresAt: nowMs + REGION_MAPPING_CACHE_TTL_MS,
+    };
   }
   return tables;
 }

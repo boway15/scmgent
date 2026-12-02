@@ -133,6 +133,14 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     cronLabel: '每天 03:15',
     description: '清空超过 15 天有效期的下载记录与文件，并收尾超时任务',
   },
+  {
+    id: 'sales_history_maintenance',
+    name: '销售历史维护',
+    path: '/api/tasks/sales-history-maintenance',
+    cron: '30 3 * * 0',
+    cronLabel: '每周日 03:30',
+    description: '销量月表全量重聚合 + 日表超期滚动裁剪，防止日表无限膨胀',
+  },
 ];
 
 export const TASK_NAME_LABELS: Record<string, string> = {

@@ -570,7 +570,7 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
         )
         .orderBy(desc(reorderSuggestions.generatedAt)),
       db.execute(sql`
-        SELECT DISTINCT ON (sku_id, warehouse_code)
+        SELECT
           sku_id AS "skuId",
           warehouse_code AS "warehouseCode",
           metrics,
@@ -581,7 +581,6 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
           skuIds.map((id) => sql`${id}::uuid`),
           sql`, `,
         )})
-        ORDER BY sku_id, warehouse_code, computed_at DESC
       `),
       loadMergedPublishedForecastBySkuIds(skuIds),
       loadPlanningDemandDepsForSkus(skuIds),

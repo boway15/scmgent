@@ -34,8 +34,9 @@ services:
       # FEISHU_BITABLE_TABLE_PROCUREMENT_OPS: "tblWUnYLwD8UATAS"
 
   # cron 须显式注入 CRON_SECRET（与 web/.env 一致）；勿写死默认值以免盖掉 .env
+  # 批处理走 worker（同镜像 SERVICE_ROLE=worker）；勿改回 web
   cron:
     environment:
       CRON_ENABLED: "true"
-      CRON_BASE_URL: http://web:8081
+      CRON_BASE_URL: http://worker:8081
       CRON_SECRET: ${CRON_SECRET}

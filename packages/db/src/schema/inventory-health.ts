@@ -10,6 +10,7 @@ import {
   timestamp,
   jsonb,
   index,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 import { users } from './auth';
@@ -50,6 +51,10 @@ export const inventoryHealthSnapshots = pgTable(
     runId: uuid('run_id'),
   },
   (table) => ({
+    skuWhUniqueIdx: uniqueIndex('inventory_health_snapshots_sku_wh_unique_idx').on(
+      table.skuId,
+      table.warehouseCode,
+    ),
     skuWhIdx: index('inventory_health_snapshots_sku_wh_idx').on(
       table.skuId,
       table.warehouseCode,

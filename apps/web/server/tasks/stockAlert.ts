@@ -107,15 +107,28 @@ async function loadTimelineBundle(skuIds: string[]): Promise<TimelineBundle> {
   };
 }
 
-export async function runStockAlert() {
-  try {
-    await syncInventorySupplyLots();
-  } catch (err) {
-    console.warn('[stockAlert] supply lot sync skipped:', err);
+export type StockAlertRunOptions = {
+  /** 流水线已同步三池时跳过入口 sync */
+  skipSupplyLotSync?: boolean;
+  /** 复用补货任务已算完的健康行，避免同轮二次 computeAllInventoryHealth */
+  precomputedHealthRows?: SkuHealthRow[];
+  /** 上游已写入健康快照时跳过二次 save / 灯色同步 */
+  skipHealthSnapshotWrite?: boolean;
+};
+
+export async function runStockAlert(options: StockAlertRunOptions = {}) {
+  if (!options.skipSupplyLotSync) {
+    try {
+      await syncInventorySupplyLots();
+    } catch (err) {
+      console.warn('[stockAlert] supply lot sync skipped:', err);
+    }
   }
 
+  const reuseHealth =
+    Array.isArray(options.precomputedHealthRows) && options.precomputedHealthRows.length > 0;
   const [healthRows, eligibleSkuIds] = await Promise.all([
-    computeAllInventoryHealth(),
+    reuseHealth ? Promise.resolve(options.precomputedHealthRows!) : computeAllInventoryHealth(),
     loadPlanningEligibleSkuIds(),
   ]);
   const skuIds = [...new Set(healthRows.map((row) => row.skuId))];
@@ -197,8 +210,10 @@ export async function runStockAlert() {
     );
   }
 
-  await saveHealthSnapshots(healthRows);
-  await syncReplenishLightFromHealth(healthRows);
+  if (!options.skipHealthSnapshotWrite) {
+    await saveHealthSnapshots(healthRows);
+    await syncReplenishLightFromHealth(healthRows);
+  }
 
   const coverage = await applyStockAlertCoverageReplace(incoming);
   const { invalidateAlertActionCache, warmPlanningDashboardCaches } = await import(

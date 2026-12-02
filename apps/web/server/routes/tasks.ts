@@ -4,7 +4,10 @@ import { runStockAlert } from '../tasks/stockAlert.js';
 import { runReplenishmentForecast } from '../tasks/replenishmentForecast.js';
 import { runPurchaseFollowUp } from '../tasks/purchaseFollowUp.js';
 import { runInventoryExceptionScan } from '../tasks/inventoryExceptionScan.js';
-import { runDailyInventoryPipeline } from '../tasks/dailyInventoryPipeline.js';
+import {
+  formatDailyPipelineResultSummary,
+  runDailyInventoryPipeline,
+} from '../tasks/dailyInventoryPipeline.js';
 import { runForecastAccuracy } from '../tasks/forecastAccuracy.js';
 import { runNewsIngestTask } from '../tasks/newsIngest.js';
 import { runSalesHistoryMaintenance } from '../tasks/salesHistoryMaintenance.js';
@@ -20,6 +23,7 @@ import {
   tryAcquireForecastSlot,
 } from '../lib/task-run-lifecycle.js';
 import {
+  acquireExclusiveTaskRun,
   countRunningTaskRuns,
   failStaleRunningTaskRuns,
   finishTaskRun,
@@ -182,7 +186,7 @@ taskRoutes.post('/tasks/daily-inventory-pipeline', requireCronSecret, async (c) 
     const result = await runDailyInventoryPipeline();
     return {
       success: result.success,
-      resultSummary: result.steps.map((s) => `${s.name}:${s.success ? 'ok' : 'fail'}`).join('; '),
+      resultSummary: formatDailyPipelineResultSummary(result.steps),
       errorMessage: result.success ? undefined : 'one or more steps failed',
     };
   });
@@ -234,8 +238,16 @@ async function startBackgroundForecastTask(
 }
 
 taskRoutes.post('/tasks/supply-lot-sync', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('supply_lot_sync', triggeredBy);
+  const acquired = await acquireExclusiveTaskRun('supply_lot_sync', resolveTriggeredBy(c), {
+    staleAfterMs: 20 * 60 * 1000,
+  });
+  if (!acquired.ok) {
+    return c.json(
+      { message: '三池批次同步正在运行，请到任务记录查看，不要重复触发', skipped: true },
+      409,
+    );
+  }
+  const run = acquired.run;
   try {
     const { syncInventorySupplyLots } = await import('../lib/inventory-supply-lot-sync.js');
     const result = await syncInventorySupplyLots();
@@ -269,8 +281,18 @@ taskRoutes.post('/tasks/forecast-accuracy', requireCronSecret, async (c) => {
 });
 
 taskRoutes.post('/tasks/sales-history-maintenance', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('sales_history_maintenance', triggeredBy);
+  const acquired = await acquireExclusiveTaskRun(
+    'sales_history_maintenance',
+    resolveTriggeredBy(c),
+    { staleAfterMs: 45 * 60 * 1000 },
+  );
+  if (!acquired.ok) {
+    return c.json(
+      { message: '销售历史维护正在运行，请到任务记录查看，不要重复触发', skipped: true },
+      409,
+    );
+  }
+  const run = acquired.run;
   try {
     const result = await runSalesHistoryMaintenance();
     await finishTaskRun(run.id, {
@@ -349,8 +371,18 @@ taskRoutes.post('/tasks/transfer-detail-pull', requireCronSecret, async (c) => {
 });
 
 taskRoutes.post('/tasks/stock-position-build', requireCronSecret, async (c) => {
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('stock_position_build', triggeredBy);
+  const acquired = await acquireExclusiveTaskRun(
+    'stock_position_build',
+    resolveTriggeredBy(c),
+    { staleAfterMs: 30 * 60 * 1000 },
+  );
+  if (!acquired.ok) {
+    return c.json(
+      { message: '库存事实表构建正在运行，请到任务记录查看，不要重复触发', skipped: true },
+      409,
+    );
+  }
+  const run = acquired.run;
   try {
     const result = await buildStockPosition();
     await finishTaskRun(run.id, {
@@ -425,16 +457,18 @@ taskRoutes.post('/tasks/sales-daily-feishu-pull', requireCronSecret, async (c) =
 });
 
 taskRoutes.post('/tasks/inventory-sales-cube-rebuild', requireCronSecret, async (c) => {
-  const running = await countRunningTaskRuns('inventory_sales_cube_rebuild');
-  if (running > 0) {
+  const acquired = await acquireExclusiveTaskRun(
+    'inventory_sales_cube_rebuild',
+    resolveTriggeredBy(c),
+    { staleAfterMs: 45 * 60 * 1000 },
+  );
+  if (!acquired.ok) {
     return c.json(
       { message: '存销分析 Cube 重建正在运行，请到任务记录查看，不要重复触发', skipped: true },
       409,
     );
   }
-
-  const triggeredBy = resolveTriggeredBy(c);
-  const run = await startTaskRun('inventory_sales_cube_rebuild', triggeredBy);
+  const run = acquired.run;
   try {
     const result = await runInventorySalesCubeRebuild(null);
     const success = result.status !== 'failed';

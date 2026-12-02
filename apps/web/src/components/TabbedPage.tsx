@@ -6,6 +6,8 @@ export type PageTab = {
   id: string;
   label: string;
   render: () => ReactNode;
+  /** 可选视觉分组标签；相邻同组只显示一次弱化分隔 */
+  group?: string;
 };
 
 /** 合并菜单的页签容器：?tab= 选中页签，第一个为默认页签（不写入 URL）。 */
@@ -24,25 +26,36 @@ export function TabbedPage({ tabs }: { tabs: PageTab[] }) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap gap-1 border-b border-border" role="tablist">
-        {tabs.map((tab) => {
+      <div className="flex flex-wrap items-end gap-1 border-b border-border" role="tablist">
+        {tabs.map((tab, index) => {
           const selected = tab.id === active.id;
+          const prevGroup = index > 0 ? tabs[index - 1]?.group : undefined;
+          const showGroupLabel = Boolean(tab.group && tab.group !== prevGroup);
           return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              className={cn(
-                '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
-                selected
-                  ? 'border-primary font-medium text-primary'
-                  : 'border-transparent text-text-sub hover:text-text-main',
-              )}
-              onClick={() => selectTab(tab.id)}
-            >
-              {tab.label}
-            </button>
+            <div key={tab.id} className="flex items-end gap-1">
+              {showGroupLabel ? (
+                <>
+                  {index > 0 ? <span className="mx-1 mb-2 h-4 w-px bg-border" aria-hidden /> : null}
+                  <span className="mb-2 px-1 text-[10px] font-medium uppercase tracking-wider text-text-hint">
+                    {tab.group}
+                  </span>
+                </>
+              ) : null}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={cn(
+                  '-mb-px border-b-2 px-3 py-2 text-sm transition-colors',
+                  selected
+                    ? 'border-primary font-medium text-primary'
+                    : 'border-transparent text-text-sub hover:text-text-main',
+                )}
+                onClick={() => selectTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            </div>
           );
         })}
       </div>

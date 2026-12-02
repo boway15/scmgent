@@ -21,3 +21,5 @@
 # 0 9 * * 1 /usr/local/bin/run-task.sh /api/tasks/replenishment-forecast
 # 下载中心过期文件清理
 15 3 * * * /usr/local/bin/run-task.sh /api/tasks/download-jobs-cleanup
+# 销量月表重聚合 + 日表超期滚动裁剪（每周日凌晨）
+30 3 * * 0 /usr/local/bin/run-task.sh /api/tasks/sales-history-maintenance

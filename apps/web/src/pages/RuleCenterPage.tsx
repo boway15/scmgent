@@ -23,7 +23,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { PageHeader } from '@/components/PageHeader';
-import { useCurrentUser } from '@/hooks/useAuth';
+import { useCurrentUser, useMyMenus } from '@/hooks/useAuth';
+import { collectMenuIds } from '@/lib/menu-utils';
 import { cn, formatDateTimeCst } from '@/lib/utils';
 
 const STATUS_LABEL: Record<RuleParamSetStatus, string> = {
@@ -712,8 +713,9 @@ function ParamSetList(props: {
   onChanged: () => void;
   onCreateDraft: () => void;
   onEditDraft: (set: RuleParamSetView) => void;
+  onApproved?: () => void;
 }) {
-  const { module, sets, canEdit, isAdmin, onChanged, onCreateDraft, onEditDraft } = props;
+  const { module, sets, canEdit, isAdmin, onChanged, onCreateDraft, onEditDraft, onApproved } = props;
   const [openSim, setOpenSim] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const action = useMutation({
@@ -722,9 +724,10 @@ function ParamSetList(props: {
       action: 'submit' | 'approve' | 'reject' | 'restore';
       reviewNote?: string;
     }) => api.ruleParamSetAction(module.code, input.id, input.action, { reviewNote: input.reviewNote }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       setError(null);
       onChanged();
+      if (variables.action === 'approve') onApproved?.();
     },
     onError: (err: Error) => setError(err.message),
   });
@@ -975,14 +978,30 @@ function ResolvedLookup(props: { module: RuleModuleView }) {
 export function RuleCenterPage() {
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
+  const menusQuery = useMyMenus();
   const roleCode = user?.role.code ?? '';
   const isAdmin = roleCode === 'super_admin';
-  const canEdit = isAdmin || roleCode === 'pmc_planner';
+  const canEdit =
+    isAdmin ||
+    Boolean(
+      menusQuery.data &&
+        [...collectMenuIds(menusQuery.data).values()].some((menu) => menu.code === 'system.rules'),
+    );
   const modulesQuery = useQuery({ queryKey: ['rule-modules'], queryFn: api.getRuleModules });
   const modules = modulesQuery.data?.items ?? [];
   const [activeCode, setActiveCode] = useState<string | null>(null);
   const [draftOpen, setDraftOpen] = useState(false);
   const [editing, setEditing] = useState<RuleParamSetView | null>(null);
+  const [activatedHint, setActivatedHint] = useState(false);
+  const [recalcMessage, setRecalcMessage] = useState<string | null>(null);
+  const recalc = useMutation({
+    mutationFn: () => api.runReplenishmentForecast(),
+    onSuccess: () => {
+      setRecalcMessage('已启动补货重算，请到「定时任务」查看进度。');
+      setActivatedHint(false);
+    },
+    onError: (err: Error) => setRecalcMessage(err.message),
+  });
   const scopeOptions = useQuery({
     queryKey: ['rule-scope-options'],
     queryFn: api.getRuleScopeOptions,
@@ -1013,6 +1032,29 @@ export function RuleCenterPage() {
         title="规则中心"
         description="调参与审批中心：覆盖备货、出货、预警的默认参数。备货须试算后提交，出货与预警可直接提交，管理员审批后生效"
       />
+
+      {activatedHint ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900">
+          <p>规则已生效，默认下次 08:50 流水线应用；如需立即刷新补货建议，可点击「立即重算」。</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              disabled={recalc.isPending}
+              onClick={() => {
+                if (window.confirm('确认立即重算补货建议？可能耗时较长。')) {
+                  recalc.mutate();
+                }
+              }}
+            >
+              {recalc.isPending ? '启动中…' : '立即重算'}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setActivatedHint(false)}>
+              知道了
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {recalcMessage ? <p className="text-sm text-text-sub">{recalcMessage}</p> : null}
 
       {modulesQuery.isLoading && (
         <p className="text-sm text-text-sub">加载规则模块…</p>
@@ -1086,6 +1128,10 @@ export function RuleCenterPage() {
             onChanged={refresh}
             onCreateDraft={() => openDraft()}
             onEditDraft={(set) => openDraft(set)}
+            onApproved={() => {
+              setActivatedHint(true);
+              setRecalcMessage(null);
+            }}
           />
         </>
       )}

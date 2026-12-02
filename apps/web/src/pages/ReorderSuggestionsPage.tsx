@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { DataFreshnessBanner } from '@/components/DataFreshnessBanner';
 import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
 import { ListSearchBar } from '@/components/ListSearchBar';
@@ -219,6 +220,7 @@ export function ReorderSuggestionsPage() {
           </Button>
         </div>
       </PageHeader>
+      <DataFreshnessBanner />
       {saveHint ? <p className="text-sm text-text-sub">{saveHint}</p> : null}
       {exportHint ? <p className="text-sm text-text-sub">{exportHint}</p> : null}
 

@@ -343,6 +343,14 @@ export async function buildSkuWarehouseTimeline(params: {
   encodingMeta?: unknown;
   includeChampionShadow?: boolean;
   coverDays?: number;
+  /** 调用方已算好的规划需求；传入后跳过按仓查库 */
+  planningDemand?: PlanningDemandResult;
+  /** 与 loadPlanningDemandDepsForSkus 配套，避免默认 deps 再打库 */
+  planningDeps?: Parameters<typeof loadPlanningDemandForSkuWarehouse>[1];
+  /** 预加载快照 / 批次；补货流水线应传入，避免 SKU×仓 N+1 */
+  snapshot?: InventorySnapshot;
+  overseasSnapshot?: InventorySnapshot;
+  openLots?: OpenTimelineLot[];
 }): Promise<{
   timeline: DailyInventoryResult;
   suggestedQty: number;
@@ -353,8 +361,12 @@ export async function buildSkuWarehouseTimeline(params: {
   const today = params.today ?? new Date();
   const skipSkuLookup = params.share != null || params.encodingMeta !== undefined;
   const [snap, overseasSnap, skuRow] = await Promise.all([
-    getLatestInventorySnapshot(params.skuId, params.warehouseCode),
-    getLatestInventorySnapshot(params.skuId, 'OVERSEAS'),
+    params.snapshot
+      ? Promise.resolve(params.snapshot)
+      : getLatestInventorySnapshot(params.skuId, params.warehouseCode),
+    params.overseasSnapshot
+      ? Promise.resolve(params.overseasSnapshot)
+      : getLatestInventorySnapshot(params.skuId, 'OVERSEAS'),
     skipSkuLookup
       ? Promise.resolve(undefined)
       : db
@@ -378,16 +390,23 @@ export async function buildSkuWarehouseTimeline(params: {
   }
   const stationForecastMap = forecastMap ?? new Map<string, number>();
 
-  const planningDemand = await loadPlanningDemandForSkuWarehouse({
-    skuId: params.skuId,
-    warehouseCode: params.warehouseCode,
-    championForecastMap: stationForecastMap,
-  });
-  const openLots = await loadOpenLotsForTimeline({
-    skuId: params.skuId,
-    warehouseCode: params.warehouseCode,
-    today: todayIso(today),
-  });
+  const planningDemand =
+    params.planningDemand ??
+    (await loadPlanningDemandForSkuWarehouse(
+      {
+        skuId: params.skuId,
+        warehouseCode: params.warehouseCode,
+        championForecastMap: stationForecastMap,
+      },
+      params.planningDeps,
+    ));
+  const openLots =
+    params.openLots ??
+    (await loadOpenLotsForTimeline({
+      skuId: params.skuId,
+      warehouseCode: params.warehouseCode,
+      today: todayIso(today),
+    }));
 
   return assembleWarehouseTimeline({
     today,

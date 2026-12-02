@@ -64,7 +64,6 @@ import { inventoryExceptionRoutes } from './routes/inventory-exceptions.js';
 import { inventoryUnallocatedRoutes } from './routes/inventory-unallocated.js';
 import { leadTimeProfileRoutes } from './routes/lead-time-profiles.js';
 import { shipmentRoutes } from './routes/shipments.js';
-import { regionMappingRoutes } from './routes/region-mapping.js';
 import { sql } from 'drizzle-orm';
 import { db } from '@scm/db';
 import { getRuntimeConfigSummary } from './lib/runtime-config.js';
@@ -189,7 +188,6 @@ app.route('/api', shipmentRoutes);
 app.route('/api', newsIntelRoutes);
 app.route('/api', csReplyQualityRoutes);
 app.route('/api', qcReinspectionRoutes);
-app.route('/api', regionMappingRoutes);
 
 if (serveStaticFiles) {
   app.use('/*', serveStatic({ root: distRoot }));
@@ -230,12 +228,15 @@ if (isDirectRun) {
   const port = Number(process.env.PORT ?? 3001);
   const host = (process.env.HOST ?? '0.0.0.0').trim() || '0.0.0.0';
   const clientBasePath = (process.env.CLIENT_BASE_PATH || '').trim().replace(/\/$/, '');
+  const serviceRoleRaw = (process.env.SERVICE_ROLE ?? 'all').trim().toLowerCase();
+  const serviceRole: 'web' | 'worker' | 'all' =
+    serviceRoleRaw === 'web' || serviceRoleRaw === 'worker' ? serviceRoleRaw : 'all';
   let shuttingDown = false;
 
   const onStop = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.warn(`[shutdown] ${signal}, interrupting active task runs`);
+    console.warn(`[shutdown] ${signal} (role=${serviceRole}), interrupting active task runs`);
     const forceExit = setTimeout(() => process.exit(0), 8_000);
     forceExit.unref();
     void import('./lib/task-runs.js')
@@ -248,18 +249,24 @@ if (isDirectRun) {
   process.on('SIGTERM', () => onStop('SIGTERM'));
   process.on('SIGINT', () => onStop('SIGINT'));
 
-  void import('./lib/task-runs.js')
-    .then(({ failOrphanedRunningTaskRuns }) => failOrphanedRunningTaskRuns())
-    .catch((err) => {
-      console.error('[startup] fail orphaned task runs failed:', err);
-    })
-    .finally(() => {
-      serve({ fetch: app.fetch, port, hostname: host }, () => {
-        const suffix = `${clientBasePath ? ` (base ${clientBasePath})` : ''}${serveStaticFiles ? ' (API + static)' : ''}`;
-        console.log(`Server running on http://${host}:${port}${suffix}`);
-        for (const ip of listLanIPv4()) {
-          console.log(`  LAN: http://${ip}:${port}${suffix}`);
-        }
+  // 仅 worker/all 启动时收尾孤儿 running 任务；web 独立重启绝不误杀 worker 运行中的流水线
+  const startupCleanup =
+    serviceRole === 'web'
+      ? Promise.resolve(0)
+      : import('./lib/task-runs.js')
+          .then(({ failOrphanedRunningTaskRuns }) => failOrphanedRunningTaskRuns())
+          .catch((err) => {
+            console.error('[startup] fail orphaned task runs failed:', err);
+          });
+
+  void startupCleanup.finally(() => {
+    serve({ fetch: app.fetch, port, hostname: host }, () => {
+      const suffix = `${clientBasePath ? ` (base ${clientBasePath})` : ''}${serveStaticFiles ? ' (API + static)' : ''} [role=${serviceRole}]`;
+      console.log(`Server running on http://${host}:${port}${suffix}`);
+      for (const ip of listLanIPv4()) {
+        console.log(`  LAN: http://${ip}:${port}${suffix}`);
+      }
+      if (serviceRole !== 'worker') {
         setTimeout(() => {
           import('./lib/alert-action-index.js')
             .then(({ warmPlanningDashboardCaches }) => warmPlanningDashboardCaches(['goods']))
@@ -267,6 +274,7 @@ if (isDirectRun) {
               console.warn('[startup] warmPlanningDashboardCaches skipped:', err);
             });
         }, 1500);
-      });
+      }
     });
+  });
 }

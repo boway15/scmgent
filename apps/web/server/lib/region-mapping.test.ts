@@ -4,6 +4,7 @@ import {
   isMappableRegion,
   invalidateRegionMappingCache,
   loadRegionMappingTables,
+  REGION_MAPPING_CACHE_TTL_MS,
   resolveInboundSalesRegion,
   resolveSalesRegion,
   resolveSalesRowRegion,
@@ -66,6 +67,39 @@ describe('region-mapping', () => {
     invalidateRegionMappingCache();
     const refreshed = await loadRegionMappingTables(db);
     assert.equal(refreshed.stations.get('Amazon德国'), 'UK');
+    invalidateRegionMappingCache();
+  });
+
+  it('refreshes cache automatically after TTL expires (multi-process safe)', async () => {
+    invalidateRegionMappingCache();
+    let salesRegion = 'EU';
+    const db = {
+      select(shape: Record<string, unknown>) {
+        return {
+          from: async () => {
+            if ('station' in shape) {
+              return [{ station: 'Amazon德国', salesRegion }];
+            }
+            return [{ warehouseCode: 'US-EAST', fulfillmentRegion: 'US' }];
+          },
+        };
+      },
+    };
+
+    const t0 = 1_700_000_000_000;
+    const first = await loadRegionMappingTables(db, { nowMs: t0 });
+    assert.equal(first.stations.get('Amazon德国'), 'EU');
+
+    salesRegion = 'UK';
+    const stillCached = await loadRegionMappingTables(db, {
+      nowMs: t0 + REGION_MAPPING_CACHE_TTL_MS - 1,
+    });
+    assert.equal(stillCached.stations.get('Amazon德国'), 'EU');
+
+    const expired = await loadRegionMappingTables(db, {
+      nowMs: t0 + REGION_MAPPING_CACHE_TTL_MS + 1,
+    });
+    assert.equal(expired.stations.get('Amazon德国'), 'UK');
     invalidateRegionMappingCache();
   });
 

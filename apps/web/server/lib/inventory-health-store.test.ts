@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   HEALTH_SNAPSHOT_INSERT_CHUNK,
   chunkRowsForInsert,
+  dedupeHealthSnapshotRows,
 } from './inventory-health-store.js';
 
 describe('inventory-health-store insert chunking', () => {
@@ -22,5 +23,25 @@ describe('inventory-health-store insert chunking', () => {
       chunks.reduce((sum, chunk) => sum + chunk.length, 0),
       83_106,
     );
+  });
+});
+
+describe('dedupeHealthSnapshotRows', () => {
+  it('keeps the last row for the same sku×warehouse', () => {
+    const rows = [
+      { skuId: 'a', warehouseCode: 'US-EAST', healthStatus: 'green' },
+      { skuId: 'a', warehouseCode: 'US-EAST', healthStatus: 'red' },
+      { skuId: 'b', warehouseCode: 'DE', healthStatus: 'yellow' },
+    ];
+    const out = dedupeHealthSnapshotRows(rows);
+    assert.equal(out.length, 2);
+    assert.equal(out.find((r) => r.skuId === 'a')?.healthStatus, 'red');
+    assert.equal(out.find((r) => r.skuId === 'b')?.healthStatus, 'yellow');
+  });
+
+  it('returns the same array reference shape for empty or single-row input', () => {
+    assert.deepEqual(dedupeHealthSnapshotRows([]), []);
+    const one = [{ skuId: 'a', warehouseCode: 'US-EAST' }];
+    assert.equal(dedupeHealthSnapshotRows(one), one);
   });
 });

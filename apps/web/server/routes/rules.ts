@@ -1,12 +1,13 @@
 import { and, desc, eq, inArray, isNotNull, max, ne, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { db, projectGroups, ruleParamSets, salesHistoryMonthly, skus, warehouses } from '@scm/db';
-import { getCurrentUser, requireRole } from '../lib/auth-context.js';
+import { getCurrentUser, requireRole, type AuthUser } from '../lib/auth-context.js';
 import {
   resolveRequestProjectGroupScope,
   skuInProjectGroupScope,
   skuProjectGroupCondition,
 } from '../lib/data-scope.js';
+import { userHasMenu } from '../lib/rbac.js';
 import { validateParamPatch } from '../rules/core/param.js';
 import {
   GLOBAL_SCOPE_VALUE,
@@ -20,7 +21,12 @@ import { SIMULATION_MAX_SKUS, simulateReplenishment } from '../rules/simulate.js
 
 export const ruleRoutes = new Hono();
 
-const EDITOR_ROLES = ['pmc_planner'];
+/** 有「规则中心」菜单即可编辑草稿/试算/提交；审批仍仅 super_admin。 */
+async function assertCanEditRules(user: AuthUser) {
+  if (user.role.code === 'super_admin') return;
+  if (await userHasMenu(user, 'system.rules')) return;
+  throw new Error('Forbidden');
+}
 
 function toActive(row: typeof ruleParamSets.$inferSelect): ActiveParamSet {
   return {
@@ -177,7 +183,7 @@ ruleRoutes.get('/rules/:module/resolved', async (c) => {
 ruleRoutes.post('/rules/:module/param-sets', async (c) => {
   const result = await guard(async () => {
     const user = await getCurrentUser(c);
-    requireRole(user, ...EDITOR_ROLES);
+    await assertCanEditRules(user);
     const mod = getRuleModule(c.req.param('module'));
     if (!mod) return c.json({ message: '模块不存在' }, 404);
     const body = await c.req.json<{ scopeType: RuleScopeType; scopeValue?: string; params: unknown; note?: string }>();
@@ -223,7 +229,7 @@ ruleRoutes.post('/rules/:module/param-sets', async (c) => {
 ruleRoutes.patch('/rules/:module/param-sets/:id', async (c) =>
   guard(async () => {
     const user = await getCurrentUser(c);
-    requireRole(user, ...EDITOR_ROLES);
+    await assertCanEditRules(user);
     const mod = getRuleModule(c.req.param('module'));
     if (!mod) return c.json({ message: '模块不存在' }, 404);
     const row = await loadSet(mod.code, c.req.param('id'));
@@ -245,7 +251,7 @@ ruleRoutes.patch('/rules/:module/param-sets/:id', async (c) =>
 ruleRoutes.post('/rules/:module/param-sets/:id/simulate', async (c) =>
   guard(async () => {
     const user = await getCurrentUser(c);
-    requireRole(user, ...EDITOR_ROLES);
+    await assertCanEditRules(user);
     const mod = getRuleModule(c.req.param('module'));
     if (!mod || mod.code !== 'replenishment') return c.json({ message: '该模块暂不支持试算' }, 400);
     const row = await loadSet(mod.code, c.req.param('id'));
@@ -311,7 +317,7 @@ ruleRoutes.post('/rules/:module/param-sets/:id/simulate', async (c) =>
 ruleRoutes.post('/rules/:module/param-sets/:id/submit', async (c) =>
   guard(async () => {
     const user = await getCurrentUser(c);
-    requireRole(user, ...EDITOR_ROLES);
+    await assertCanEditRules(user);
     const mod = getRuleModule(c.req.param('module'));
     if (!mod) return c.json({ message: '模块不存在' }, 404);
     const row = await loadSet(mod.code, c.req.param('id'));
@@ -410,7 +416,7 @@ ruleRoutes.post('/rules/:module/param-sets/:id/reject', async (c) =>
 ruleRoutes.post('/rules/:module/param-sets/:id/restore', async (c) =>
   guard(async () => {
     const user = await getCurrentUser(c);
-    requireRole(user, ...EDITOR_ROLES);
+    await assertCanEditRules(user);
     const mod = getRuleModule(c.req.param('module'));
     if (!mod) return c.json({ message: '模块不存在' }, 404);
     const row = await loadSet(mod.code, c.req.param('id'));

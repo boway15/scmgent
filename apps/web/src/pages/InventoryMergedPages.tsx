@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Navigate, useSearchParams } from 'react-router-dom';
+import { DataFreshnessBanner } from '@/components/DataFreshnessBanner';
 import { TabbedPage } from '@/components/TabbedPage';
 import { InventoryOverviewPage } from '@/pages/InventoryOverviewPage';
 import { InventoryQueryPage } from '@/pages/InventoryQueryPage';
@@ -28,16 +29,29 @@ function InventoryStockLegacyTabs({ children }: { children: ReactNode }) {
 export function InventoryStockPage() {
   return (
     <InventoryStockLegacyTabs>
-      <TabbedPage
-        tabs={[
-          { id: 'detail', label: '库存明细', render: () => <InventoryPoolsPage /> },
-          { id: 'turnover', label: '库存周转', render: () => <InventoryOverviewPage /> },
-          { id: 'query', label: '分仓明细', render: () => <InventoryQueryPage /> },
-          { id: 'transfer-detail', label: '调拨明细', render: () => <TransferDetailPage /> },
-          { id: 'unallocated', label: '未定仓', render: () => <InventoryUnallocatedPage /> },
-          { id: 'procurement-ops', label: '全链库存', render: () => <ProcurementOpsPage /> },
-        ]}
-      />
+      <div className="space-y-4">
+        <DataFreshnessBanner />
+        <TabbedPage
+          tabs={[
+            { id: 'detail', label: '库存明细', group: '日常查询', render: () => <InventoryPoolsPage /> },
+            { id: 'turnover', label: '库存周转', group: '日常查询', render: () => <InventoryOverviewPage /> },
+            { id: 'unallocated', label: '未定仓', group: '日常查询', render: () => <InventoryUnallocatedPage /> },
+            { id: 'query', label: '分仓明细', group: '源表对账', render: () => <InventoryQueryPage /> },
+            {
+              id: 'transfer-detail',
+              label: '调拨明细',
+              group: '源表对账',
+              render: () => <TransferDetailPage />,
+            },
+            {
+              id: 'procurement-ops',
+              label: '全链库存',
+              group: '源表对账',
+              render: () => <ProcurementOpsPage />,
+            },
+          ]}
+        />
+      </div>
     </InventoryStockLegacyTabs>
   );
 }

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { DataFreshnessBanner } from '@/components/DataFreshnessBanner';
 import { DemandSourceCard } from '@/components/DemandSourceCard';
 import { PageHeader } from '@/components/PageHeader';
 import { QueryErrorFallback } from '@/components/QueryErrorFallback';
@@ -103,6 +104,7 @@ export function PlanningDashboardPage() {
   return (
     <div className="space-y-6">
       <PageHeader title="库存看板" description="SKU 构成与按可售天数分档的库存风险" />
+      <DataFreshnessBanner />
 
       <ProductScopeSwitch />
 

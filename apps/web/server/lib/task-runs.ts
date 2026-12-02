@@ -176,6 +176,37 @@ export async function countRunningTaskRuns(taskName: TaskName) {
   return rows.length;
 }
 
+export type AcquireExclusiveTaskRunResult =
+  | { ok: true; run: NonNullable<Awaited<ReturnType<typeof startTaskRun>>> }
+  | { ok: false; reason: 'busy'; skipped: true };
+
+/**
+ * 统一：超时回收残留 running → 并发检查 → 启动记录。
+ * 调用方在 busy 时返回 409；成功后自行 finishTaskRun。
+ */
+export async function acquireExclusiveTaskRun(
+  taskName: TaskName,
+  triggeredBy: string,
+  options?: {
+    staleAfterMs?: number;
+  },
+): Promise<AcquireExclusiveTaskRunResult> {
+  const staleAfterMs = options?.staleAfterMs ?? 20 * 60 * 1000;
+  await failStaleRunningTaskRuns({
+    taskName,
+    maxAgeMs: staleAfterMs,
+  });
+  const running = await countRunningTaskRuns(taskName);
+  if (running > 0) {
+    return { ok: false, reason: 'busy', skipped: true };
+  }
+  const run = await startTaskRun(taskName, triggeredBy);
+  if (!run) {
+    throw new Error(`failed to start task run: ${taskName}`);
+  }
+  return { ok: true, run };
+}
+
 export async function finishTaskRun(
   runId: string,
   params: { success: boolean; resultSummary?: string; errorMessage?: string },

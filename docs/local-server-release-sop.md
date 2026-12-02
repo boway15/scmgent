@@ -54,13 +54,18 @@ cd D:\projects\scm-agent
 git fetch origin
 git checkout main
 git pull origin main
+# 重建前检查 running 任务（见 scripts/docker-up-guard.ps1）；本地可用 pnpm docker:up
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\docker-up-guard.ps1
 docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml up -d --build --remove-orphans
 ```
 
+> **发版窗口**：Asia/Shanghai **08:50～10:00** 为每日库存流水线高峰，避免重建 `web`/`postgres`（会中断 `daily_inventory_pipeline`）。若必须重建，重建后在系统任务页手动重跑流水线。  
+> **强制跳过守卫**：`powershell -File .\scripts\docker-up-guard.ps1 -Force` 或 `$env:DOCKER_UP_FORCE=1`。  
 > **发版 tag 验收**（可选）：`git fetch --tags && git checkout v1.0.1` 仅用于一次性核对；验收完成后务必 `git checkout main && git pull`，避免工作区长期 detached HEAD。  
 > **孤儿容器**：旧版 Compose 曾含 `rsshub`，v1.0.1 已移除；首次升级请加 `--remove-orphans` 清理。  
-> 仅改 `docker-compose.public.yml` 环境变量、未改代码时，用 `--force-recreate web cron` 代替 `--build`（见第三节）。  
-> **定时任务**：服务 `cron`（`deploy/cron`，Asia/Shanghai → `http://web:8081/api/tasks/*`）。日志：`docker compose -p scm-agent logs -f cron`；停调度：`docker compose -p scm-agent stop cron`。
+> 仅改 `docker-compose.public.yml` 环境变量、未改代码时，用 `--force-recreate web worker cron` 代替 `--build`（见第三节）。  
+> **v1.3.5+**：若服务器已有 `docker-compose.public.yml`，请确认 `CRON_BASE_URL` 为 `http://worker:8081`（示例文件已改；旧值 `http://web:8081` 会盖掉 compose 默认值）。  
+> **定时任务**：服务 `cron`（`deploy/cron`，Asia/Shanghai → `http://worker:8081/api/tasks/*`）。日志：`docker compose -p scm-agent logs -f cron`；停调度：`docker compose -p scm-agent stop cron`。在线流量走 `web`，批处理走 `worker`（同镜像、`SERVICE_ROLE` 区分）。
 
 ### 3. 冒烟验收（发布必做）
 

@@ -9,6 +9,7 @@ import {
   defaultExpectedDeliveryFromLeadDays,
   emptyXunjieDraft,
   mergeXunjieIntoMetrics,
+  parseXunjieDraft,
   type XunjieDraft,
 } from './reorder-xunjie.js';
 import { normalizeInventoryHealth } from './inventory-light.js';
@@ -71,6 +72,53 @@ export async function upsertReorderSuggestionFromAlert(
   const published = await loadMergedPublishedForecastBySkuIds([sku.id]);
   const forecastAvgDaily = meanOfForecastPeriods(published.get(sku.id)?.map);
 
+  const [existing] = await db
+    .select({
+      id: reorderSuggestions.id,
+      warehouseCode: reorderSuggestions.warehouseCode,
+      metrics: reorderSuggestions.metrics,
+    })
+    .from(reorderSuggestions)
+    .where(networkPendingConditions(sku.id))
+    .orderBy(desc(reorderSuggestions.generatedAt))
+    .limit(1);
+
+  const reason = '库存概览加入补货 · 网络口径';
+
+  if (existing) {
+    // 保留用户已填写的迅捷字段（目的仓、各平台量、交期、封样/免费、备注），只刷新建议量与规划指标
+    const existingDraft = parseXunjieDraft(existing.metrics);
+    const preservedDraft: XunjieDraft = {
+      ...existingDraft,
+      expectedDeliveryDate:
+        existingDraft.expectedDeliveryDate ||
+        defaultExpectedDeliveryFromLeadDays(sku.leadTimeDays, suggestedDate),
+    };
+    const preservedMetrics = mergeXunjieIntoMetrics(existing.metrics, preservedDraft, {
+      source: 'inventory_alerts',
+      scope: 'network',
+      forecastAvgDaily: forecastAvgDaily && forecastAvgDaily > 0 ? forecastAvgDaily : null,
+      planningAvgDaily,
+      planningDemandSource: view?.planningDemandSource ?? null,
+    });
+    await db
+      .update(reorderSuggestions)
+      .set({
+        suggestedQty,
+        suggestedDate,
+        warehouseCode: preservedDraft.destWarehouse.trim() || existing.warehouseCode,
+        fulfillmentRegion: null,
+        platform: null,
+        reason,
+        healthStatus: normalizeInventoryHealth(view?.healthStatus) ?? null,
+        coverageDays: view?.coverageDays != null ? String(view.coverageDays) : null,
+        totalLeadDays: view?.leadTime?.totalLeadDays ?? null,
+        metrics: preservedMetrics,
+      })
+      .where(eq(reorderSuggestions.id, existing.id));
+    return { id: existing.id, created: false, suggestedQty };
+  }
+
   const draft: XunjieDraft = emptyXunjieDraft({
     destWarehouse: '',
     expectedDeliveryDate: defaultExpectedDeliveryFromLeadDays(sku.leadTimeDays, suggestedDate),
@@ -85,35 +133,6 @@ export async function upsertReorderSuggestionFromAlert(
     planningAvgDaily,
     planningDemandSource: view?.planningDemandSource ?? null,
   });
-
-  const reason = '库存概览加入补货 · 网络口径';
-
-  const [existing] = await db
-    .select({ id: reorderSuggestions.id })
-    .from(reorderSuggestions)
-    .where(networkPendingConditions(sku.id))
-    .orderBy(desc(reorderSuggestions.generatedAt))
-    .limit(1);
-
-  if (existing) {
-    await db
-      .update(reorderSuggestions)
-      .set({
-        suggestedQty,
-        suggestedDate,
-        warehouseCode: null,
-        fulfillmentRegion: null,
-        platform: null,
-        reason,
-        healthStatus: normalizeInventoryHealth(view?.healthStatus) ?? null,
-        coverageDays: view?.coverageDays != null ? String(view.coverageDays) : null,
-        totalLeadDays: view?.leadTime?.totalLeadDays ?? null,
-        metrics,
-        generatedAt: new Date(),
-      })
-      .where(eq(reorderSuggestions.id, existing.id));
-    return { id: existing.id, created: false, suggestedQty };
-  }
 
   const [inserted] = await db
     .insert(reorderSuggestions)

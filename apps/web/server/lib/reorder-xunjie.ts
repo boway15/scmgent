@@ -60,6 +60,17 @@ const TEMPLATE_PLATFORM_KEYS: Record<string, XunjiePlatformQtyKey> = {
   manomano: 'manomanoQty',
 };
 
+const DEMAND_GATE_FLAG_LABELS: Record<string, string> = {
+  wmape_fail: '预测误差超标',
+  reconstruct_cap_hit: '缺货还原触及封顶',
+  missing_segment: '缺少画像分层',
+  heavy_stockout: '近90天重度缺货',
+};
+
+export function formatDemandGateFlag(flag: string): string {
+  return DEMAND_GATE_FLAG_LABELS[flag] ?? flag;
+}
+
 function normalizeYesNo(value: unknown, fallback: string): string {
   const raw = typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
   if (raw === '是' || raw === '否') return raw;
@@ -198,6 +209,12 @@ export function parseXunjieDraft(metrics: unknown): XunjieDraft {
   });
 }
 
+export function isProtectedManualSuggestion(metrics: unknown): boolean {
+  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) return false;
+  const root = metrics as Record<string, unknown>;
+  return root.source === 'inventory_alerts' || root.manuallyEdited === true;
+}
+
 export function mergeXunjieIntoMetrics(
   metrics: unknown,
   patch: Partial<XunjieDraft>,
@@ -214,6 +231,18 @@ export function mergeXunjieIntoMetrics(
   return root;
 }
 
+export function totalXunjieOrderQty(suggestedQty: number, draft: XunjieDraft): number {
+  const base = Number.isFinite(suggestedQty) ? Math.max(0, Math.round(suggestedQty)) : 0;
+  let total = base;
+  for (const key of XUNJIE_PLATFORM_COLUMNS) {
+    const val = draft[key];
+    if (val != null && Number.isFinite(val) && val > 0) {
+      total += Math.round(val);
+    }
+  }
+  return total;
+}
+
 export type XunjieExportError = { skuCode: string; fields: string[] };
 
 export function validateXunjieRow(
@@ -223,7 +252,18 @@ export function validateXunjieRow(
 ): XunjieExportError | null {
   const fields: string[] = [];
   if (!skuCode.trim()) fields.push('备货SKU');
-  if (!Number.isFinite(suggestedQty) || Math.round(suggestedQty) <= 0) fields.push('亚马逊备货数量*');
+  if (!Number.isFinite(suggestedQty) || suggestedQty < 0) {
+    fields.push('亚马逊备货数量*');
+  } else if (totalXunjieOrderQty(suggestedQty, draft) <= 0) {
+    fields.push('备货数量（亚马逊或各平台至少一项大于0）');
+  }
+  for (const key of XUNJIE_PLATFORM_COLUMNS) {
+    const val = draft[key];
+    if (val != null && (!Number.isFinite(val) || val < 0)) {
+      fields.push('平台数量无效');
+      break;
+    }
+  }
   if (!draft.destWarehouse.trim()) fields.push('目的仓');
   if (!draft.shipMethod.trim()) fields.push('运输方式');
   if (draft.sampleSealed !== '是' && draft.sampleSealed !== '否') fields.push('是否封样');
@@ -236,7 +276,7 @@ export function xunjieDraftToExportRow(
   suggestedQty: number,
   draft: XunjieDraft,
 ): (string | number)[] {
-  const qty = (v: number | null) => (v == null || v === 0 ? '' : v);
+  const qty = (v: number | null) => (v == null || v === 0 ? '' : Math.round(v));
   return [
     skuCode,
     Math.round(suggestedQty),
@@ -253,4 +293,221 @@ export function xunjieDraftToExportRow(
     draft.isFree,
     draft.remark,
   ];
+}
+
+export type ChannelBreakdownItem = {
+  fulfillmentRegion: string | null;
+  platform: string | null;
+  suggestedQty: number;
+  suggestedDate: string;
+  healthStatus: string;
+  coverageDays: number | null;
+  reason: string;
+  needsManualConfirm: boolean;
+  demandGateFlags: string[];
+  triggerWarehouses: string[];
+};
+
+export type AggregatedSkuSuggestion = {
+  skuId: string;
+  skuCode: string;
+  suggestedQty: number;
+  warehouseCode: string | null;
+  fulfillmentRegion: string | null;
+  platform: string | null;
+  suggestedDate: string;
+  healthStatus: 'red' | 'yellow' | 'green' | 'blue' | 'gray';
+  coverageDays: number | null;
+  totalLeadDays: number | null;
+  latestOrderDays: number | null;
+  reason: string;
+  draft: XunjieDraft;
+  needsManualConfirm: boolean;
+  demandGateFlags: string[];
+  triggerWarehouses: string[];
+  channelBreakdown: ChannelBreakdownItem[];
+};
+
+const HEALTH_SEVERITY: Record<string, number> = {
+  red: 0,
+  yellow: 1,
+  green: 2,
+  blue: 3,
+  gray: 4,
+};
+
+/**
+ * 方案 A：将同一 SKU 的多条区域×渠道建议聚合为单条迅捷备货行。
+ * - Amazon 及未在迅捷模板列的平台累加到「亚马逊备货数量*」(`suggestedQty`)；
+ * - eBay / Wayfair / Walmart / Overstock / Shopify / ManoMano 自动填入对应平台列；
+ * - 备注清晰说明区域×渠道构成、非模板平台归并、候选仓与需复核原因。
+ */
+export function aggregateSkuSuggestionsToXunjie(
+  items: Array<{
+    skuId: string;
+    skuCode: string;
+    fulfillmentRegion?: string | null;
+    platform?: string | null;
+    warehouseCode?: string | null;
+    suggestedQty: number;
+    suggestedDate: string;
+    healthStatus: 'red' | 'yellow' | 'green' | 'blue' | 'gray';
+    coverageDays: number;
+    totalLeadDays: number;
+    latestOrderDays: number;
+    reason: string;
+    metrics: Record<string, unknown>;
+  }>,
+  skuLeadTimeDays: number | null | undefined,
+  baseDate?: string | null,
+): AggregatedSkuSuggestion {
+  const first = items[0]!;
+  let amazonQty = 0;
+  const platformTotals: Record<XunjiePlatformQtyKey, number> = {
+    ebayQty: 0,
+    wayfairQty: 0,
+    walmartQty: 0,
+    overstockQty: 0,
+    shopifyQty: 0,
+    manomanoQty: 0,
+  };
+
+  const parts: string[] = [];
+  const outsideNotes: string[] = [];
+  const warehouseSet = new Set<string>();
+  const regionSet = new Set<string>();
+  const platformSet = new Set<string>();
+  const flagSet = new Set<string>();
+  const breakdown: ChannelBreakdownItem[] = [];
+
+  let earliestDate = first.suggestedDate;
+  let worstHealth = first.healthStatus;
+  let minCoverage: number | null = Number.isFinite(first.coverageDays) ? first.coverageDays : null;
+  let maxLeadDays: number | null = Number.isFinite(first.totalLeadDays) ? first.totalLeadDays : null;
+  let minLatestOrder: number | null = Number.isFinite(first.latestOrderDays)
+    ? first.latestOrderDays
+    : null;
+  let needsManualConfirm = false;
+
+  for (const item of items) {
+    const qty = Math.max(0, Math.round(item.suggestedQty));
+    const region = item.fulfillmentRegion?.trim() || null;
+    const plat = item.platform?.trim() || null;
+    if (region) regionSet.add(region);
+    if (plat) platformSet.add(plat);
+
+    const resolved = resolveXunjiePlatformKey(plat);
+    if (resolved.key) {
+      platformTotals[resolved.key] += qty;
+    } else {
+      amazonQty += qty;
+      if (plat && plat.toLowerCase() !== 'amazon') {
+        outsideNotes.push(`${plat}(${qty})并入亚马逊列`);
+      }
+    }
+
+    const label = [region, plat].filter(Boolean).join('/') || '全网';
+    parts.push(`${label}=${qty}`);
+
+    if (item.warehouseCode?.trim()) warehouseSet.add(item.warehouseCode.trim());
+    const triggers = Array.isArray(item.metrics?.triggerWarehouses)
+      ? (item.metrics.triggerWarehouses as unknown[]).filter(
+          (w): w is string => typeof w === 'string' && w.trim().length > 0,
+        )
+      : [];
+    for (const w of triggers) warehouseSet.add(w.trim());
+
+    if (item.suggestedDate && item.suggestedDate < earliestDate) {
+      earliestDate = item.suggestedDate;
+    }
+    if ((HEALTH_SEVERITY[item.healthStatus] ?? 9) < (HEALTH_SEVERITY[worstHealth] ?? 9)) {
+      worstHealth = item.healthStatus;
+    }
+    if (Number.isFinite(item.coverageDays)) {
+      minCoverage = minCoverage == null ? item.coverageDays : Math.min(minCoverage, item.coverageDays);
+    }
+    if (Number.isFinite(item.totalLeadDays)) {
+      maxLeadDays = maxLeadDays == null ? item.totalLeadDays : Math.max(maxLeadDays, item.totalLeadDays);
+    }
+    if (Number.isFinite(item.latestOrderDays)) {
+      minLatestOrder =
+        minLatestOrder == null ? item.latestOrderDays : Math.min(minLatestOrder, item.latestOrderDays);
+    }
+
+    const itemNeedsManual = item.metrics?.needsManualConfirm === true;
+    const itemFlags = Array.isArray(item.metrics?.demandGateFlags)
+      ? (item.metrics.demandGateFlags as unknown[]).filter((f): f is string => typeof f === 'string')
+      : [];
+    if (itemNeedsManual) needsManualConfirm = true;
+    for (const f of itemFlags) flagSet.add(f);
+
+    breakdown.push({
+      fulfillmentRegion: region,
+      platform: plat,
+      suggestedQty: qty,
+      suggestedDate: item.suggestedDate,
+      healthStatus: item.healthStatus,
+      coverageDays: Number.isFinite(item.coverageDays) ? item.coverageDays : null,
+      reason: item.reason,
+      needsManualConfirm: itemNeedsManual,
+      demandGateFlags: itemFlags,
+      triggerWarehouses: triggers,
+    });
+  }
+
+  const triggerWarehouses = [...warehouseSet];
+  const autoDestWarehouse = triggerWarehouses.length === 1 ? triggerWarehouses[0]! : '';
+
+  const remarkBits: string[] = [];
+  if (parts.length) remarkBits.push(`构成: ${parts.join(', ')}`);
+  if (outsideNotes.length) remarkBits.push(outsideNotes.join(', '));
+  if (triggerWarehouses.length > 1) {
+    remarkBits.push(`候选仓: ${triggerWarehouses.join('/')}`);
+  } else if (triggerWarehouses.length === 1) {
+    remarkBits.push(`触发仓: ${triggerWarehouses[0]}`);
+  }
+  if (needsManualConfirm) {
+    const flagText = [...flagSet].map(formatDemandGateFlag).join('/');
+    remarkBits.push(`需复核${flagText ? `(${flagText})` : ''}`);
+  }
+
+  const draft = emptyXunjieDraft({
+    ebayQty: platformTotals.ebayQty > 0 ? platformTotals.ebayQty : null,
+    wayfairQty: platformTotals.wayfairQty > 0 ? platformTotals.wayfairQty : null,
+    walmartQty: platformTotals.walmartQty > 0 ? platformTotals.walmartQty : null,
+    overstockQty: platformTotals.overstockQty > 0 ? platformTotals.overstockQty : null,
+    shopifyQty: platformTotals.shopifyQty > 0 ? platformTotals.shopifyQty : null,
+    manomanoQty: platformTotals.manomanoQty > 0 ? platformTotals.manomanoQty : null,
+    destWarehouse: autoDestWarehouse,
+    expectedDeliveryDate: defaultExpectedDeliveryFromLeadDays(skuLeadTimeDays, baseDate),
+    remark: remarkBits.join('；'),
+  });
+
+  const reason =
+    items.length === 1
+      ? first.reason
+      : `按 SKU 聚合 ${items.length} 条区域×渠道建议（${parts.join('，')}）；${items
+          .map((i) => i.reason)
+          .slice(0, 2)
+          .join(' | ')}`;
+
+  return {
+    skuId: first.skuId,
+    skuCode: first.skuCode,
+    suggestedQty: amazonQty,
+    warehouseCode: autoDestWarehouse || null,
+    fulfillmentRegion: regionSet.size === 1 ? [...regionSet][0]! : null,
+    platform: platformSet.size === 1 ? [...platformSet][0]! : null,
+    suggestedDate: earliestDate,
+    healthStatus: worstHealth,
+    coverageDays: minCoverage,
+    totalLeadDays: maxLeadDays,
+    latestOrderDays: minLatestOrder,
+    reason,
+    draft,
+    needsManualConfirm,
+    demandGateFlags: [...flagSet],
+    triggerWarehouses,
+    channelBreakdown: breakdown,
+  };
 }

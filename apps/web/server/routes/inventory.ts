@@ -1,4 +1,4 @@
-import { eq, desc, and, inArray } from 'drizzle-orm';
+import { eq, desc, and, inArray, asc } from 'drizzle-orm';
 import {
   isSkuIdInProjectGroupCategoryFilter,
   resolveLogicalProjectGroupCategoryFilter,
@@ -6,12 +6,22 @@ import {
   skuProjectGroupCondition,
 } from '../lib/data-scope.js';
 import { Hono } from 'hono';
-import { db, inventoryRecords, skus, warehouses, channelWarehousePrefs, merchants, salesForecastMonthly } from '@scm/db';
+import {
+  db,
+  inventoryRecords,
+  skus,
+  warehouses,
+  channelWarehousePrefs,
+  merchants,
+  salesForecastMonthly,
+  warehouseFulfillmentRegionMaps,
+} from '@scm/db';
 import { getCurrentUser } from '../lib/auth-context.js';
 import { analysisOnlyResponse } from '../lib/analysis-only.js';
 import { requireMenu } from '../lib/rbac.js';
 import { enqueueDownloadJob } from '../lib/download-enqueue.js';
 import { IN_PRODUCTION_WAREHOUSE } from '../lib/inventory-constants.js';
+import { WAREHOUSE_ZONES, warehouseZoneByCode } from '../lib/warehouse-zone.js';
 import {
   applyReplenishLightToRows,
   needsReplenishmentByInventory,
@@ -412,6 +422,39 @@ inventoryRoutes.get('/warehouses', async (c) => {
     .where(eq(warehouses.isActive, true))
     .orderBy(warehouses.sortOrder);
   return c.json(rows);
+});
+
+/** 补货目的仓：仓库全称，不含仓区码（美东/美西等）和逻辑仓。 */
+inventoryRoutes.get('/destination-warehouses', async (c) => {
+  const zoneRows = await db.select({ code: warehouses.code }).from(warehouses);
+  const excluded = new Set(
+    [
+      ...WAREHOUSE_ZONES.map((zone) => zone.code),
+      ...zoneRows.map((row) => row.code),
+      'OVERSEAS',
+      'UNASSIGNED',
+      'ALL',
+      'NETWORK',
+      IN_PRODUCTION_WAREHOUSE,
+    ].map((code) => code.trim().toUpperCase()),
+  );
+  const rows = await db
+    .select({
+      code: warehouseFulfillmentRegionMaps.warehouseCode,
+      zoneCode: warehouseFulfillmentRegionMaps.zoneCode,
+    })
+    .from(warehouseFulfillmentRegionMaps)
+    .orderBy(asc(warehouseFulfillmentRegionMaps.warehouseCode));
+  return c.json(
+    rows
+      .filter((row) => !excluded.has(row.code.trim().toUpperCase()))
+      .map((row) => ({
+        code: row.code,
+        name: row.code,
+        zoneCode: row.zoneCode,
+        zoneLabel: warehouseZoneByCode(row.zoneCode)?.label ?? null,
+      })),
+  );
 });
 
 inventoryRoutes.get('/channel-warehouse-prefs', async (c) => {

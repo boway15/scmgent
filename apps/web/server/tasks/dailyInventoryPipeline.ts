@@ -169,10 +169,13 @@ export async function runDailyInventoryPipeline() {
   }
 
   await runTimedStep(steps, 'replenishment_forecast', async () => {
-    const forecast = await runReplenishmentForecast({ skipSupplyLotSync: true });
+    const forecast = await runReplenishmentForecast({
+      skipSupplyLotSync: true,
+      skipSuggestionWrite: true,
+    });
     sharedHealthRows = forecast.healthRows;
     replenishmentSucceeded = true;
-    return `suggestions=${forecast.suggestionCount}; snapshots=${forecast.snapshotCount}`;
+    return `suggestions=skipped(manual-only); snapshots=${forecast.snapshotCount}`;
   });
 
   await runTimedStep(steps, 'stock_alert', async () => {

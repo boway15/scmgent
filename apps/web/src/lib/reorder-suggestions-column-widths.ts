@@ -5,11 +5,12 @@ import {
 } from '@/lib/column-width-storage';
 
 export const REORDER_SUGGESTIONS_COLUMN_WIDTHS_KEY =
-  'scm.reorder-suggestions.column-widths-v6';
+  'scm.reorder-suggestions.column-widths-v7';
 
 const DEFAULTS: Record<string, number> = {
-  skuCode: 140,
-  addedDate: 108,
+  select: 42,
+  skuCode: 168,
+  addedDate: 112,
   suggestedQty: 120,
   ebayQty: 72,
   wayfairQty: 80,
@@ -17,13 +18,13 @@ const DEFAULTS: Record<string, number> = {
   overstockQty: 88,
   shopifyQty: 80,
   manomanoQty: 92,
-  destWarehouse: 220,
+  destWarehouse: 210,
   shipMethod: 88,
-  expectedDeliveryDate: 136,
+  expectedDeliveryDate: 156,
   sampleSealed: 80,
   isFree: 80,
-  remark: 160,
-  actions: 72,
+  remark: 200,
+  actions: 110,
 };
 
 export function defaultReorderSuggestionsColumnWidth(columnId: string): number {

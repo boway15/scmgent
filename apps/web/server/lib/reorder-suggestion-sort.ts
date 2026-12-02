@@ -1,6 +1,7 @@
 export type SuggestionSortRow = {
   status: string;
   suggestedDate: string;
+  generatedAt?: Date | string | null;
   coverageDays?: string | number | null;
   healthStatus?: string | null;
   metrics?: Record<string, unknown> | null;
@@ -47,6 +48,29 @@ export function compareSuggestionsByUrgency(a: SuggestionSortRow, b: SuggestionS
   const ha = healthRank[a.healthStatus?.toLowerCase() ?? ''] ?? 5;
   const hb = healthRank[b.healthStatus?.toLowerCase() ?? ''] ?? 5;
   return ha - hb;
+}
+
+function toDayKey(value: Date | string | null | undefined): string {
+  if (!value) return '0000-00-00';
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return '0000-00-00';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+/** 按添加日期降序，同日内按紧急度排。 */
+export function compareSuggestionsByAddedDateDesc(
+  a: SuggestionSortRow,
+  b: SuggestionSortRow,
+): number {
+  const dayA = toDayKey(a.generatedAt);
+  const dayB = toDayKey(b.generatedAt);
+  if (dayA !== dayB) return dayB.localeCompare(dayA);
+  return compareSuggestionsByUrgency(a, b);
 }
 
 export function filterSuggestionQueue<T extends SuggestionSortRow>(

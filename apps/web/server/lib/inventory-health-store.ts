@@ -211,6 +211,55 @@ export async function supersedePendingSuggestionsForSkus(skuIds: string[]): Prom
   return count;
 }
 
+/** 仅作废未被人工加入或手工编辑过的 pending 建议（防止预测重跑覆盖用户草稿）。 */
+export async function supersedeUnprotectedPendingSuggestionsForSkus(
+  skuIds: string[],
+): Promise<{ supersededCount: number; protectedSkuIds: Set<string> }> {
+  const protectedSkuIds = new Set<string>();
+  if (!skuIds.length) return { supersededCount: 0, protectedSkuIds };
+
+  const rows = await db
+    .select({
+      id: reorderSuggestions.id,
+      skuId: reorderSuggestions.skuId,
+      metrics: reorderSuggestions.metrics,
+    })
+    .from(reorderSuggestions)
+    .where(
+      and(
+        inArray(reorderSuggestions.skuId, skuIds),
+        eq(reorderSuggestions.status, 'pending'),
+        isNull(reorderSuggestions.supersededAt),
+      ),
+    );
+
+  const idsToSupersede: string[] = [];
+  for (const row of rows) {
+    const m =
+      row.metrics && typeof row.metrics === 'object' && !Array.isArray(row.metrics)
+        ? (row.metrics as Record<string, unknown>)
+        : null;
+    if (m?.source === 'inventory_alerts' || m?.manuallyEdited === true) {
+      protectedSkuIds.add(row.skuId);
+    } else {
+      idsToSupersede.push(row.id);
+    }
+  }
+
+  let supersededCount = 0;
+  for (let offset = 0; offset < idsToSupersede.length; offset += SUPERSEDE_SKU_CHUNK) {
+    const chunk = idsToSupersede.slice(offset, offset + SUPERSEDE_SKU_CHUNK);
+    const updated = await db
+      .update(reorderSuggestions)
+      .set({ supersededAt: new Date() })
+      .where(inArray(reorderSuggestions.id, chunk))
+      .returning({ id: reorderSuggestions.id });
+    supersededCount += updated.length;
+  }
+
+  return { supersededCount, protectedSkuIds };
+}
+
 /** 网络级补货：同一 SKU 只保留一条 pending 建议 */
 export async function supersedeAllPendingSuggestionsForSku(skuId: string) {
   await db

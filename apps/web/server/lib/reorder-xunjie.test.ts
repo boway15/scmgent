@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  aggregateSkuSuggestionsToXunjie,
   buildXunjieRemark,
   defaultExpectedDeliveryFromLeadDays,
   emptyXunjieDraft,
+  isProtectedManualSuggestion,
   parseXunjieDraft,
   resolveXunjiePlatformKey,
   validateXunjieRow,
@@ -35,15 +37,91 @@ describe('reorder-xunjie', () => {
     assert.equal(defaultExpectedDeliveryFromLeadDays(null, '2026-01-01'), null);
   });
 
-  it('requires suggested qty, warehouse, sample sealed and is-free flags', () => {
+  it('allows non-amazon single-platform orders when amazon qty is 0', () => {
     const base = emptyXunjieDraft({ destWarehouse: 'HK-仓', sampleSealed: '否', isFree: '是' });
     assert.ok(validateXunjieRow('SKU1', 0, base));
+    assert.equal(validateXunjieRow('SKU1', 0, { ...base, wayfairQty: 50 }), null);
     assert.equal(validateXunjieRow('SKU1', 10, { ...base, destWarehouse: '' })?.fields.includes('目的仓'), true);
     assert.equal(validateXunjieRow('SKU1', 10, base), null);
     assert.equal(
       validateXunjieRow('SKU1', 10, { ...base, sampleSealed: '' })?.fields.includes('是否封样'),
       true,
     );
+  });
+
+  it('aggregates multiple region/channel rows for a SKU into one xunjie row with clear remark', () => {
+    const agg = aggregateSkuSuggestionsToXunjie(
+      [
+        {
+          skuId: 's1',
+          skuCode: 'SKU-A',
+          fulfillmentRegion: 'US',
+          platform: 'AMAZON',
+          warehouseCode: null,
+          suggestedQty: 100,
+          suggestedDate: '2026-12-10',
+          healthStatus: 'yellow',
+          coverageDays: 20,
+          totalLeadDays: 45,
+          latestOrderDays: 5,
+          reason: 'US/AMAZON 覆盖不足',
+          metrics: { triggerWarehouses: ['US-W1'], needsManualConfirm: false, demandGateFlags: [] },
+        },
+        {
+          skuId: 's1',
+          skuCode: 'SKU-A',
+          fulfillmentRegion: 'US',
+          platform: 'WAYFAIR',
+          warehouseCode: null,
+          suggestedQty: 30,
+          suggestedDate: '2026-12-08',
+          healthStatus: 'red',
+          coverageDays: 10,
+          totalLeadDays: 50,
+          latestOrderDays: 2,
+          reason: 'US/WAYFAIR 缺货风险',
+          metrics: {
+            triggerWarehouses: ['US-W1'],
+            needsManualConfirm: true,
+            demandGateFlags: ['wmape_fail'],
+          },
+        },
+        {
+          skuId: 's1',
+          skuCode: 'SKU-A',
+          fulfillmentRegion: 'EU',
+          platform: 'TikTok',
+          warehouseCode: null,
+          suggestedQty: 20,
+          suggestedDate: '2026-12-15',
+          healthStatus: 'yellow',
+          coverageDays: 25,
+          totalLeadDays: 45,
+          latestOrderDays: 8,
+          reason: 'EU/TikTok 需补货',
+          metrics: { triggerWarehouses: ['US-W1'], needsManualConfirm: false, demandGateFlags: [] },
+        },
+      ],
+      30,
+      '2026-12-01',
+    );
+    assert.equal(agg.suggestedQty, 120); // Amazon 100 + TikTok 20
+    assert.equal(agg.draft.wayfairQty, 30);
+    assert.equal(agg.draft.destWarehouse, 'US-W1');
+    assert.equal(agg.draft.expectedDeliveryDate, '2026-12-31');
+    assert.equal(agg.suggestedDate, '2026-12-08');
+    assert.equal(agg.healthStatus, 'red');
+    assert.equal(agg.needsManualConfirm, true);
+    assert.ok(agg.draft.remark.includes('US/AMAZON=100'));
+    assert.ok(agg.draft.remark.includes('US/WAYFAIR=30'));
+    assert.ok(agg.draft.remark.includes('TikTok(20)并入亚马逊列'));
+    assert.ok(agg.draft.remark.includes('需复核(预测误差超标)'));
+  });
+
+  it('detects protected manual suggestions', () => {
+    assert.equal(isProtectedManualSuggestion({ source: 'inventory_alerts' }), true);
+    assert.equal(isProtectedManualSuggestion({ manuallyEdited: true }), true);
+    assert.equal(isProtectedManualSuggestion({ source: 'replenishment_forecast' }), false);
   });
 
   it('exports the stocking sheet column order', () => {

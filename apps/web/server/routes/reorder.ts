@@ -5,6 +5,7 @@ import { db, reorderSuggestions, skus } from '@scm/db';
 import { requireMenu } from '../lib/rbac.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 import {
+  compareSuggestionsByAddedDateDesc,
   compareSuggestionsByUrgency,
   filterSuggestionQueue,
 } from '../lib/reorder-suggestion-sort.js';
@@ -73,6 +74,24 @@ function appendAddedDate(conditions: SQL[], range: { from?: string; to?: string 
   }
 }
 
+const SKU_QUERY_SPLIT = /[\s,，;；]+/;
+const SKU_QUERY_LIMIT = 200;
+
+/** 单个关键词模糊匹配 SKU；多个则按编码精确匹配（忽略大小写）。 */
+function skuQueryCondition(raw: string): SQL | undefined {
+  const tokens = [
+    ...new Set(
+      raw
+        .split(SKU_QUERY_SPLIT)
+        .map((token) => token.trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, SKU_QUERY_LIMIT);
+  if (!tokens.length) return undefined;
+  if (tokens.length === 1) return ilike(skus.code, `%${tokens[0]}%`);
+  return or(...tokens.map((token) => ilike(skus.code, token)))!;
+}
+
 function toAddedDate(value: Date | string | null | undefined): string | null {
   if (!value) return null;
   const date = value instanceof Date ? value : new Date(value);
@@ -97,7 +116,8 @@ reorderRoutes.get('/reorder/suggestions', requireMenu('pmc.suggestion'), async (
     c.req.query('pageSize')?.trim(),
   );
   const status = c.req.query('status')?.trim();
-  const queue = c.req.query('queue') ?? 'auto';
+  const queue = c.req.query('queue')?.trim() || 'all';
+  const sort = c.req.query('sort')?.trim() || 'added_desc';
   const q = c.req.query('q')?.trim() || c.req.query('sku')?.trim();
   const warehouse = c.req.query('warehouse')?.trim();
   const fulfillmentRegion = c.req.query('fulfillmentRegion')?.trim();
@@ -131,16 +151,8 @@ reorderRoutes.get('/reorder/suggestions', requireMenu('pmc.suggestion'), async (
     conditions.push(eq(reorderSuggestions.platform, platform));
   }
   if (q) {
-    const pattern = `%${q}%`;
-    conditions.push(
-      or(
-        ilike(skus.code, pattern),
-        ilike(skus.name, pattern),
-        ilike(skus.merchantCode, pattern),
-        ilike(skus.merchantName, pattern),
-        ilike(reorderSuggestions.warehouseCode, pattern),
-      )!,
-    );
+    const skuCond = skuQueryCondition(q);
+    if (skuCond) conditions.push(skuCond);
   }
 
   const rows = await db
@@ -184,12 +196,19 @@ reorderRoutes.get('/reorder/suggestions', requireMenu('pmc.suggestion'), async (
     })),
     queue,
   );
-  filtered.sort(compareSuggestionsByUrgency);
+  filtered.sort(
+    sort === 'urgency' ? compareSuggestionsByUrgency : compareSuggestionsByAddedDateDesc,
+  );
 
   return c.json({
     items: filtered.slice(offset, offset + pageSize).map((row) => ({
       ...row,
       addedDate: toAddedDate(row.generatedAt),
+      exportedAt: typeof row.metrics?.exportedAt === 'string' ? row.metrics.exportedAt : null,
+      needsManualConfirm: row.metrics?.needsManualConfirm === true,
+      demandGateFlags: Array.isArray(row.metrics?.demandGateFlags)
+        ? (row.metrics.demandGateFlags as string[])
+        : [],
     })),
     total: filtered.length,
     page,
@@ -259,10 +278,14 @@ function buildSuggestionPatch(
     if (body.warehouseCode !== undefined && body.xunjie.destWarehouse === undefined) {
       nextXunjie.destWarehouse = body.warehouseCode?.trim() || current.destWarehouse;
     }
-    patch.metrics = mergeXunjieIntoMetrics(existing.metrics, nextXunjie);
+    patch.metrics = mergeXunjieIntoMetrics(existing.metrics, nextXunjie, {
+      manuallyEdited: true,
+    });
     if (nextXunjie.destWarehouse.trim() && body.warehouseCode === undefined) {
       patch.warehouseCode = nextXunjie.destWarehouse.trim();
     }
+  } else if (patch.suggestedQty !== undefined || patch.warehouseCode !== undefined) {
+    patch.metrics = mergeXunjieIntoMetrics(existing.metrics, {}, { manuallyEdited: true });
   }
   return { patch };
 }
@@ -326,6 +349,50 @@ reorderRoutes.post('/reorder/suggestions/batch', requireMenu('pmc.suggestion'), 
   }
 
   return c.json({ updated, errors });
+});
+
+reorderRoutes.post('/reorder/suggestions/batch-delete', requireMenu('pmc.suggestion'), async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { ids?: string[] } | null;
+  const ids = [...new Set((body?.ids ?? []).map((id) => id?.trim()).filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return c.json({ message: '请先勾选要删除的行' }, 400);
+  if (ids.length > 200) return c.json({ message: '一次最多删除 200 行' }, 400);
+
+  const existingRows = await db
+    .select({
+      id: reorderSuggestions.id,
+      skuId: reorderSuggestions.skuId,
+    })
+    .from(reorderSuggestions)
+    .where(and(inArray(reorderSuggestions.id, ids), isNull(reorderSuggestions.supersededAt)));
+
+  const scope = await resolveRequestProjectGroupScope(c);
+  const visibleSkuIds = new Set(
+    (await filterRowsByProjectGroupScope(existingRows, scope)).map((row) => row.skuId),
+  );
+  const deletableIds = existingRows
+    .filter((row) => visibleSkuIds.has(row.skuId))
+    .map((row) => row.id);
+
+  if (deletableIds.length) {
+    await db
+      .update(reorderSuggestions)
+      .set({ supersededAt: new Date() })
+      .where(inArray(reorderSuggestions.id, deletableIds));
+
+    const user = await getCurrentUser(c);
+    await writeAuditLog(c, {
+      action: 'reorder_suggestion.batch_delete',
+      resourceType: 'reorder_suggestion',
+      resourceId: deletableIds[0],
+      detail: { count: deletableIds.length, ids: deletableIds.slice(0, 20) },
+      user,
+    });
+  }
+
+  return c.json({
+    deleted: deletableIds.length,
+    skipped: ids.length - deletableIds.length,
+  });
 });
 
 reorderRoutes.patch('/reorder/suggestions/:id', requireMenu('pmc.suggestion'), async (c) => {
@@ -419,6 +486,7 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
   const q = c.req.query('q')?.trim() || c.req.query('sku')?.trim();
   const fulfillmentRegion = c.req.query('fulfillmentRegion')?.trim();
   const platform = c.req.query('platform')?.trim();
+  const markExported = c.req.query('markExported') !== 'false';
   const dateRange = readSuggestionDateRange(c);
   if (dateRange.error) return c.json({ message: dateRange.error }, 400);
   const productScope = parseProductScope(c.req.query('productScope'));
@@ -427,10 +495,12 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
 
   const conditions: SQL[] = [
     isNull(reorderSuggestions.supersededAt),
-    eq(reorderSuggestions.status, 'pending'),
     productScopeSql(productScope),
     ...visibility.conditions,
   ];
+  if (!idsParam) {
+    conditions.push(eq(reorderSuggestions.status, 'pending'));
+  }
   appendAddedDate(conditions, dateRange);
   if (fulfillmentRegion) conditions.push(eq(reorderSuggestions.fulfillmentRegion, fulfillmentRegion));
   if (platform) conditions.push(eq(reorderSuggestions.platform, platform));
@@ -443,15 +513,8 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
     if (!ids.length) return c.json({ message: 'ids 无效' }, 400);
     conditions.push(inArray(reorderSuggestions.id, ids));
   } else if (q) {
-    const pattern = `%${q}%`;
-    conditions.push(
-      or(
-        ilike(skus.code, pattern),
-        ilike(skus.name, pattern),
-        ilike(skus.merchantCode, pattern),
-        ilike(skus.merchantName, pattern),
-      )!,
-    );
+    const skuCond = skuQueryCondition(q);
+    if (skuCond) conditions.push(skuCond);
   }
 
   const rows = await db
@@ -480,6 +543,33 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
   );
   if (errors.length) {
     return c.json({ message: '导出校验失败', errors }, 400);
+  }
+
+  if (markExported) {
+    const user = await getCurrentUser(c);
+    const exportedAt = new Date().toISOString();
+    const exportedBy = user?.name ?? user?.username ?? null;
+    for (const row of rows) {
+      const nextMetrics = mergeXunjieIntoMetrics(row.metrics, {}, {
+        exportedAt,
+        ...(exportedBy ? { exportedBy } : {}),
+      });
+      await db
+        .update(reorderSuggestions)
+        .set({
+          status: 'accepted',
+          reviewedBy: user?.id ?? null,
+          metrics: nextMetrics,
+        })
+        .where(eq(reorderSuggestions.id, row.id));
+    }
+    await writeAuditLog(c, {
+      action: 'reorder_suggestion.export_xunjie',
+      resourceType: 'reorder_suggestion',
+      resourceId: rows[0]?.id,
+      detail: { count: rows.length },
+      user,
+    });
   }
 
   const filename = `迅捷补货导入_${new Date().toISOString().slice(0, 10)}.xlsx`;

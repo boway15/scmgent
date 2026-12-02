@@ -17,13 +17,35 @@ export function computeFrozenLeftOffsets(
   return offsets;
 }
 
+/** 从右向左累计冻结列 right 偏移。仅应对表格右侧连续列使用。 */
+export function computeFrozenRightOffsets(
+  columnIds: readonly string[],
+  frozenIds: readonly string[],
+  getWidth: (id: string) => number,
+): Map<string, number> {
+  const frozenSet = new Set(frozenIds);
+  const offsets = new Map<string, number>();
+  let right = 0;
+  for (let i = columnIds.length - 1; i >= 0; i -= 1) {
+    const id = columnIds[i]!;
+    if (!frozenSet.has(id)) continue;
+    offsets.set(id, right);
+    right += getWidth(id);
+  }
+  return offsets;
+}
+
 export type StickyColumnStyleOptions = {
   width: number;
-  /** 有值表示横向冻结 */
+  /** 有值表示横向冻结在左侧 */
   frozenLeft?: number;
+  /** 有值表示横向冻结在右侧 */
+  frozenRight?: number;
   isHeader: boolean;
-  /** 冻结列从左到右的栈序（0 = 最左） */
+  /** 左侧冻结列从左到右的栈序（0 = 最左） */
   stackIndex?: number;
+  /** 右侧冻结列从右到左的栈序（0 = 最右） */
+  rightStackIndex?: number;
 };
 
 /**
@@ -34,8 +56,10 @@ export type StickyColumnStyleOptions = {
 export function stickyColumnStyle({
   width,
   frozenLeft,
+  frozenRight,
   isHeader,
   stackIndex = 0,
+  rightStackIndex = 0,
 }: StickyColumnStyleOptions): CSSProperties {
   const base: CSSProperties = {
     width,
@@ -45,22 +69,25 @@ export function stickyColumnStyle({
 
   return {
     ...base,
-    ...stickyTableCellPosition({ frozenLeft, isHeader, stackIndex }),
+    ...stickyTableCellPosition({ frozenLeft, frozenRight, isHeader, stackIndex, rightStackIndex }),
   };
 }
 
 /** table-fixed + colgroup 时列宽只写在 col 上，单元格只用 sticky 定位 */
 export function stickyTableCellPosition({
   frozenLeft,
+  frozenRight,
   isHeader,
   stackIndex = 0,
+  rightStackIndex = 0,
 }: Omit<StickyColumnStyleOptions, 'width'>): CSSProperties {
   const style: CSSProperties = {};
+  const pinned = frozenLeft != null || frozenRight != null;
 
   if (isHeader) {
     style.position = 'sticky';
     style.top = 0;
-    style.zIndex = frozenLeft != null ? 60 - stackIndex : 40;
+    style.zIndex = pinned ? 60 - (frozenRight != null ? rightStackIndex : stackIndex) : 40;
   }
 
   if (frozenLeft != null) {
@@ -71,6 +98,17 @@ export function stickyTableCellPosition({
       style.zIndex = 60 - stackIndex;
     } else {
       style.zIndex = 20 - stackIndex;
+    }
+  }
+
+  if (frozenRight != null) {
+    style.position = 'sticky';
+    style.right = frozenRight;
+    if (isHeader) {
+      style.top = 0;
+      style.zIndex = 60 - rightStackIndex;
+    } else {
+      style.zIndex = 20 - rightStackIndex;
     }
   }
 

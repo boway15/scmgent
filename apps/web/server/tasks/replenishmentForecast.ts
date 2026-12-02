@@ -45,8 +45,13 @@ import {
 } from '../lib/inventory-health-service.js';
 import {
   saveHealthSnapshots,
-  supersedePendingSuggestionsForSkus,
+  supersedeUnprotectedPendingSuggestionsForSkus,
 } from '../lib/inventory-health-store.js';
+import {
+  aggregateSkuSuggestionsToXunjie,
+  mergeXunjieIntoMetrics,
+} from '../lib/reorder-xunjie.js';
+import { getShanghaiBusinessDate } from '../lib/inventory-daily-snapshot.js';
 import { parseProfileSegment } from '../lib/forecast-profile-class.js';
 import { pendingSkuIdsToExpire } from '../lib/suggestion-expiry.js';
 import { syncReplenishLightFromHealth } from '../lib/replenish-light-sync.js';
@@ -199,6 +204,8 @@ export type ReplenishmentRunOptions = {
   trigger?: 'task' | 'simulation';
   /** 流水线已同步三池时跳过入口 sync，避免同轮重复拉取 */
   skipSupplyLotSync?: boolean;
+  /** 仅刷新健康度快照、补货灯与安全库存，不自动写入/覆盖补货建议表（供每日定时流水线使用） */
+  skipSuggestionWrite?: boolean;
 };
 
 export type ReplenishmentRunResult = {
@@ -965,6 +972,17 @@ export async function runReplenishmentForecast(
   const snapshotCount = dryRun ? 0 : await saveHealthSnapshots(healthRows);
   if (!dryRun) await syncReplenishLightFromHealth(healthRows);
 
+  if (!dryRun && options.skipSuggestionWrite) {
+    return {
+      suggestionCount: 0,
+      snapshotCount,
+      engine: 'coverage-timeline',
+      difyEnhanced: false,
+      results: [],
+      healthRows,
+    };
+  }
+
   const spuRedNeeding = new Set<string>();
   for (const item of pending) {
     if (item.replenishLight === 'red' && item.spuId) {
@@ -1074,38 +1092,60 @@ export async function runReplenishmentForecast(
     processedSkuIds: activeSkus.map((sku) => sku.id),
     keptSkuIds: eligibleItems.map((item) => item.skuId),
   });
-  await supersedePendingSuggestionsForSkus(expireSkuIds);
-  // 每个 SKU 本轮可有多条（区域×渠道）建议：先一次性作废旧 pending，再逐条写入，避免互相作废
-  await supersedePendingSuggestionsForSkus([...new Set(eligibleItems.map((item) => item.skuId))]);
+  await supersedeUnprotectedPendingSuggestionsForSkus(expireSkuIds);
 
+  const eligibleSkuIds = [...new Set(eligibleItems.map((item) => item.skuId))];
+  const { protectedSkuIds } = await supersedeUnprotectedPendingSuggestionsForSkus(eligibleSkuIds);
+
+  const leadTimeBySkuId = new Map(activeSkus.map((sku) => [sku.id, sku.leadTimeDays]));
+  const itemsBySkuId = new Map<string, typeof eligibleItems>();
   for (const item of eligibleItems) {
-    const reasonKey = `${item.skuCode}::${candidateScopeLabel(item)}`;
-    const reason = enhancedReasons.get(reasonKey) ?? item.reason;
+    if (protectedSkuIds.has(item.skuId)) continue;
+    const list = itemsBySkuId.get(item.skuId) ?? [];
+    list.push({
+      ...item,
+      reason: enhancedReasons.get(`${item.skuCode}::${candidateScopeLabel(item)}`) ?? item.reason,
+    });
+    itemsBySkuId.set(item.skuId, list);
+  }
+
+  const todayIso = getShanghaiBusinessDate();
+  for (const [skuId, skuItems] of itemsBySkuId) {
+    const agg = aggregateSkuSuggestionsToXunjie(skuItems, leadTimeBySkuId.get(skuId), todayIso);
+    const metrics = mergeXunjieIntoMetrics(
+      {
+        ruleRunId,
+        source: 'replenishment_forecast',
+        needsManualConfirm: agg.needsManualConfirm,
+        demandGateFlags: agg.demandGateFlags,
+        triggerWarehouses: agg.triggerWarehouses,
+        channelBreakdown: agg.channelBreakdown,
+      },
+      agg.draft,
+    );
 
     await db.insert(reorderSuggestions).values({
-      skuId: item.skuId,
-      warehouseCode: item.warehouseCode,
-      fulfillmentRegion: item.fulfillmentRegion ?? null,
-      platform: item.platform ?? null,
-      suggestedQty: item.suggestedQty,
-      suggestedDate: item.suggestedDate,
-      reason,
-      healthStatus: item.healthStatus,
-      coverageDays: Number.isFinite(item.coverageDays) ? String(item.coverageDays) : null,
-      totalLeadDays: item.totalLeadDays,
-      latestOrderDays: Number.isFinite(item.latestOrderDays)
-        ? String(item.latestOrderDays)
-        : null,
-      metrics: { ...item.metrics, ruleRunId },
+      skuId: agg.skuId,
+      warehouseCode: agg.warehouseCode,
+      fulfillmentRegion: agg.fulfillmentRegion,
+      platform: agg.platform,
+      suggestedQty: agg.suggestedQty,
+      suggestedDate: agg.suggestedDate,
+      reason: agg.reason,
+      healthStatus: agg.healthStatus,
+      coverageDays: agg.coverageDays != null ? String(agg.coverageDays) : null,
+      totalLeadDays: agg.totalLeadDays,
+      latestOrderDays: agg.latestOrderDays != null ? String(agg.latestOrderDays) : null,
+      metrics,
       status: 'pending',
     });
 
     results.push({
-      skuCode: item.skuCode,
-      warehouseCode: candidateScopeLabel(item),
-      suggestedQty: item.suggestedQty,
-      healthStatus: item.healthStatus,
-      reason,
+      skuCode: agg.skuCode,
+      warehouseCode: agg.warehouseCode ?? 'NETWORK',
+      suggestedQty: agg.suggestedQty,
+      healthStatus: agg.healthStatus,
+      reason: agg.reason,
     });
     count++;
   }

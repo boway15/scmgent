@@ -2,6 +2,7 @@ import type { CSSProperties, PointerEvent, ReactNode } from 'react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   computeFrozenLeftOffsets,
+  computeFrozenRightOffsets,
   stickyTableCellPosition,
   tableTotalWidth,
 } from '@/lib/sticky-table-utils';
@@ -11,6 +12,7 @@ import { cn } from '@/lib/utils';
 export type StickyColumnDef = {
   id: string;
   label: string;
+  header?: ReactNode;
   align?: 'left' | 'right' | 'center';
   /** 容器比列宽总和更宽时，优先把多余宽度分给这些列 */
   flexGrow?: boolean;
@@ -26,6 +28,8 @@ export type StickyDataTableProps<T> = {
   getWidth: (columnId: string) => number;
   onResizeStart: (columnId: string, event: ResizeEvent) => void;
   frozenColumnIds?: string[];
+  /** 冻在右侧的列，应为表格最右侧连续列（如操作列） */
+  frozenRightColumnIds?: string[];
   loading?: boolean;
   emptyLabel?: string;
   onRowClick?: (row: T) => void;
@@ -44,6 +48,7 @@ export function StickyDataTable<T>({
   getWidth,
   onResizeStart,
   frozenColumnIds = [],
+  frozenRightColumnIds = [],
   loading,
   emptyLabel = '暂无数据',
   onRowClick,
@@ -73,10 +78,10 @@ export function StickyDataTable<T>({
   const flexColumnIds = useMemo(() => {
     const marked = columns.filter((c) => c.flexGrow).map((c) => c.id);
     if (marked.length) return marked;
-    const frozen = new Set(frozenColumnIds);
+    const frozen = new Set([...frozenColumnIds, ...frozenRightColumnIds]);
     const rest = columnIds.filter((id) => !frozen.has(id));
     return rest.length ? rest : columnIds;
-  }, [columns, columnIds, frozenColumnIds]);
+  }, [columns, columnIds, frozenColumnIds, frozenRightColumnIds]);
 
   const effectiveWidth = useMemo(() => {
     const extra = Math.max(0, Math.floor(viewportWidth - baseTotal));
@@ -95,6 +100,11 @@ export function StickyDataTable<T>({
     [columnIds, frozenColumnIds, effectiveWidth],
   );
 
+  const rightFrozenOffsets = useMemo(
+    () => computeFrozenRightOffsets(columnIds, frozenRightColumnIds, effectiveWidth),
+    [columnIds, frozenRightColumnIds, effectiveWidth],
+  );
+
   const frozenIndexById = useMemo(() => {
     const map = new Map<string, number>();
     let idx = 0;
@@ -103,6 +113,23 @@ export function StickyDataTable<T>({
     }
     return map;
   }, [columnIds, frozenOffsets]);
+
+  const rightFrozenIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    let idx = 0;
+    for (let i = columnIds.length - 1; i >= 0; i -= 1) {
+      const id = columnIds[i]!;
+      if (rightFrozenOffsets.has(id)) map.set(id, idx++);
+    }
+    return map;
+  }, [columnIds, rightFrozenOffsets]);
+
+  const innerRightFrozenId = useMemo(() => {
+    for (const id of columnIds) {
+      if (rightFrozenOffsets.has(id)) return id;
+    }
+    return null;
+  }, [columnIds, rightFrozenOffsets]);
 
   const totalWidth = useMemo(
     () => tableTotalWidth(columnIds, effectiveWidth),
@@ -136,8 +163,16 @@ export function StickyDataTable<T>({
 
   const cellPositionStyle = (colId: string, isHeader: boolean): CSSProperties => {
     const frozenLeft = frozenOffsets.get(colId);
+    const frozenRight = rightFrozenOffsets.get(colId);
     const stackIndex = frozenIndexById.get(colId) ?? 0;
-    return stickyTableCellPosition({ frozenLeft, isHeader, stackIndex });
+    const rightStackIndex = rightFrozenIndexById.get(colId) ?? 0;
+    return stickyTableCellPosition({
+      frozenLeft,
+      frozenRight,
+      isHeader,
+      stackIndex,
+      rightStackIndex,
+    });
   };
 
   const colSpan = Math.max(columns.length, 1);
@@ -161,6 +196,7 @@ export function StickyDataTable<T>({
               const stackIndex = frozenIndexById.get(col.id) ?? 0;
               const isLastFrozen =
                 frozenLeft != null && stackIndex === frozenOffsets.size - 1;
+              const isInnerRightFrozen = col.id === innerRightFrozenId;
               return (
                 <th
                   key={col.id}
@@ -169,6 +205,7 @@ export function StickyDataTable<T>({
                     'relative p-0 shadow-[0_1px_0_0_hsl(var(--border))]',
                     alignClass(col.align),
                     isLastFrozen && 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)]',
+                    isInnerRightFrozen && 'shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.08)]',
                   )}
                   style={{
                     ...cellPositionStyle(col.id, true),
@@ -182,7 +219,7 @@ export function StickyDataTable<T>({
                       alignClass(col.align),
                     )}
                   >
-                    {col.label}
+                    {col.header ?? col.label}
                   </div>
                   {renderResizeHandle(col)}
                 </th>
@@ -215,22 +252,26 @@ export function StickyDataTable<T>({
               >
                 {columns.map((col) => {
                   const frozenLeft = frozenOffsets.get(col.id);
+                  const frozenRight = rightFrozenOffsets.get(col.id);
                   const stackIndex = frozenIndexById.get(col.id) ?? 0;
                   const isLastFrozen =
                     frozenLeft != null && stackIndex === frozenOffsets.size - 1;
+                  const isInnerRightFrozen = col.id === innerRightFrozenId;
+                  const pinned = frozenLeft != null || frozenRight != null;
                   return (
                     <td
                       key={col.id}
                       className={cn(
                         listTableTdBase,
                         'overflow-hidden p-2',
-                        frozenLeft != null && 'bg-card group-hover:bg-muted/30',
+                        pinned && 'bg-card group-hover:bg-muted/30',
                         alignClass(col.align),
                         isLastFrozen && 'shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)]',
+                        isInnerRightFrozen && 'shadow-[-2px_0_6px_-2px_rgba(0,0,0,0.06)]',
                       )}
                       style={{
                         ...cellPositionStyle(col.id, false),
-                        ...(frozenLeft != null ? { backgroundColor: 'hsl(var(--card))' } : null),
+                        ...(pinned ? { backgroundColor: 'hsl(var(--card))' } : null),
                       }}
                     >
                       {renderCell(row, col.id)}

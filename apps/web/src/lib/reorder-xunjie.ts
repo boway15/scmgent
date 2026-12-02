@@ -15,6 +15,30 @@ export type XunjieDraft = {
 
 export const YES_NO_OPTIONS = ['是', '否'] as const;
 
+export const XUNJIE_PLATFORM_COLUMNS = [
+  'ebayQty',
+  'wayfairQty',
+  'walmartQty',
+  'overstockQty',
+  'shopifyQty',
+  'manomanoQty',
+] as const;
+
+const DEMAND_GATE_FLAG_LABELS: Record<string, string> = {
+  wmape_fail: '预测误差超标',
+  reconstruct_cap_hit: '缺货还原触及封顶',
+  missing_segment: '缺少画像分层',
+  heavy_stockout: '近90天重度缺货',
+};
+
+export function formatDemandGateFlags(flags: unknown): string {
+  if (!Array.isArray(flags) || !flags.length) return '需求门控建议人工复核';
+  return flags
+    .filter((f): f is string => typeof f === 'string')
+    .map((f) => DEMAND_GATE_FLAG_LABELS[f] ?? f)
+    .join('、');
+}
+
 function normalizeYesNo(value: unknown, fallback: string): string {
   const raw = typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
   if (raw === '是' || raw === '否') return raw;
@@ -143,4 +167,28 @@ export function parseXunjieDraft(metrics: unknown): XunjieDraft {
     isFree: normalizeIsFree(freeRaw),
     remark: str(raw.remark, ''),
   });
+}
+
+export function totalDraftQty(draft: {
+  suggestedQty: string;
+  ebayQty: string;
+  wayfairQty: string;
+  walmartQty: string;
+  overstockQty: string;
+  shopifyQty: string;
+  manomanoQty: string;
+}): number {
+  const parse = (s: string) => {
+    const n = Number(s.trim());
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  };
+  return (
+    parse(draft.suggestedQty) +
+    parse(draft.ebayQty) +
+    parse(draft.wayfairQty) +
+    parse(draft.walmartQty) +
+    parse(draft.overstockQty) +
+    parse(draft.shopifyQty) +
+    parse(draft.manomanoQty)
+  );
 }

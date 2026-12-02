@@ -3063,6 +3063,15 @@ export const api = {
         allowCrossFulfill: boolean;
       }>
     >('/api/warehouses'),
+  getDestinationWarehouses: () =>
+    request<
+      Array<{
+        code: string;
+        name: string;
+        zoneCode?: string | null;
+        zoneLabel?: string | null;
+      }>
+    >('/api/destination-warehouses'),
   getLeadTimeProfiles: (params?: {
     warehouse?: string;
     merchant?: string;
@@ -3367,6 +3376,7 @@ export const api = {
     platform?: string;
     status?: 'pending' | 'accepted' | 'ignored';
     queue?: 'auto' | 'manual' | 'all';
+    sort?: 'added_desc' | 'urgency';
     page?: number;
     pageSize?: number;
     productScope?: ProductScope;
@@ -3382,6 +3392,7 @@ export const api = {
     if (params?.platform?.trim()) qs.set('platform', params.platform.trim());
     if (params?.status) qs.set('status', params.status);
     if (params?.queue) qs.set('queue', params.queue);
+    if (params?.sort) qs.set('sort', params.sort);
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
@@ -3413,6 +3424,9 @@ export const api = {
         /** 写入当天（上海时区），不能修改 */
         addedDate?: string | null;
         leadTimeDays?: number | null;
+        exportedAt?: string | null;
+        needsManualConfirm?: boolean;
+        demandGateFlags?: string[];
       }>
     >(`/api/reorder/suggestions${query ? `?${query}` : ''}`);
   },
@@ -3530,6 +3544,11 @@ export const api = {
     }),
   deleteReorderSuggestion: (id: string) =>
     request<{ ok: boolean }>(`/api/reorder/suggestions/${id}`, { method: 'DELETE' }),
+  batchDeleteReorderSuggestions: (ids: string[]) =>
+    request<{ deleted: number; skipped: number }>('/api/reorder/suggestions/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
   exportReorderSuggestionsXunjie: async (params?: {
     ids?: string[];
     q?: string;
@@ -3540,6 +3559,7 @@ export const api = {
     projectGroups?: string[];
     fulfillmentRegion?: string;
     platform?: string;
+    markExported?: boolean;
   }) => {
     const qs = new URLSearchParams();
     if (params?.ids?.length) qs.set('ids', params.ids.join(','));
@@ -3549,6 +3569,7 @@ export const api = {
     if (params?.dateTo) qs.set('dateTo', params.dateTo);
     if (params?.fulfillmentRegion?.trim()) qs.set('fulfillmentRegion', params.fulfillmentRegion.trim());
     if (params?.platform?.trim()) qs.set('platform', params.platform.trim());
+    if (params?.markExported === false) qs.set('markExported', 'false');
     appendRepeatedQuery(qs, 'projectGroups', params?.projectGroups);
     appendProductScopeQuery(qs, params?.productScope);
     const query = qs.toString();

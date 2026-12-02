@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   computeFrozenLeftOffsets,
+  computeFrozenRightOffsets,
   leadingFreezeColumnIds,
   stickyColumnStyle,
 } from './sticky-table-utils.js';
@@ -34,6 +35,19 @@ describe('computeFrozenLeftOffsets', () => {
     assert.equal(map.get('品类'), 0);
     assert.equal(map.get('SKU'), 100);
     assert.equal(map.has('生命周期'), false);
+  });
+});
+
+describe('computeFrozenRightOffsets', () => {
+  it('pins the last column to the right edge', () => {
+    const widths = { select: 40, sku: 120, actions: 80 };
+    const map = computeFrozenRightOffsets(
+      ['select', 'sku', 'actions'],
+      ['actions'],
+      (id) => widths[id as keyof typeof widths],
+    );
+    assert.equal(map.get('actions'), 0);
+    assert.equal(map.has('sku'), false);
   });
 });
 

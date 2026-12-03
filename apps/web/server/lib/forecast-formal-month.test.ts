@@ -1,0 +1,42 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  isFormalForecastStartMonth,
+  decideFormalGenerateAction,
+} from './forecast-formal-month.js';
+
+describe('isFormalForecastStartMonth', () => {
+  it('treats current and future start months as formal', () => {
+    const now = new Date('2026-12-03T04:00:00.000Z');
+    assert.equal(isFormalForecastStartMonth('2026-12', now), true);
+    assert.equal(isFormalForecastStartMonth('2026-11', now), false);
+  });
+});
+
+describe('decideFormalGenerateAction', () => {
+  it('creates when none exists', () => {
+    assert.deepEqual(
+      decideFormalGenerateAction({ startMonth: '2026-12', existing: null }),
+      { action: 'create' },
+    );
+  });
+
+  it('opens existing draft', () => {
+    assert.deepEqual(
+      decideFormalGenerateAction({
+        startMonth: '2026-12',
+        existing: { id: 'v1', status: 'draft', startMonth: '2026-12' },
+      }),
+      { action: 'open_draft', versionId: 'v1' },
+    );
+  });
+
+  it('requires unpublish when published exists', () => {
+    const result = decideFormalGenerateAction({
+      startMonth: '2026-12',
+      existing: { id: 'v1', status: 'published', startMonth: '2026-12' },
+    });
+    assert.equal(result.action, 'require_unpublish');
+    assert.equal(result.versionId, 'v1');
+  });
+});

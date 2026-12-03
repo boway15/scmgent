@@ -16,9 +16,12 @@ export type BaselineTaskInput = {
   createdBy?: string;
   existingVersionId?: string;
   forceNewVersion?: boolean;
+  preserveCalibrations?: boolean;
+  excludeAccessories?: boolean;
 };
 
 import type { EligibilityStats } from './forecast-collaboration.js';
+import type { ForecastRegenSummary } from './forecast-regen-preserve.js';
 
 export type BaselineTaskResult = {
   version: {
@@ -32,6 +35,7 @@ export type BaselineTaskResult = {
   reviewRows: number;
   eligibilityStats?: EligibilityStats;
   platformsGenerated?: string[];
+  regenSummary?: ForecastRegenSummary;
 };
 
 export function parseBaselineTaskResult(summary: string | null | undefined): BaselineTaskResult | null {
@@ -58,6 +62,7 @@ export async function runBaselineForecastTask(runId: string, input: BaselineTask
       reviewRows: result.reviewRows,
       eligibilityStats: result.eligibilityStats,
       platformsGenerated: result.platformsGenerated,
+      regenSummary: result.regenSummary,
     };
     await finishTaskRun(runId, {
       success: true,
@@ -73,6 +78,8 @@ export async function runBaselineForecastTask(runId: string, input: BaselineTask
         background: true,
         taskRunId: runId,
         createdBy: input.createdBy,
+        ...(input.preserveCalibrations ? { mode: 'regen' as const } : {}),
+        ...(result.regenSummary ? { regenSummary: result.regenSummary } : {}),
       },
     });
     return payload;

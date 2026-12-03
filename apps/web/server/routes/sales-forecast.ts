@@ -40,6 +40,7 @@ import {
   getForecastVersionById,
   mergeDraftIntoPrimaryPublished,
   assertForecastVersionEligibleForReplenishment,
+  isForecastPipelineBusy,
 } from '../lib/forecast-version.js';
 import { buildBaselineDraftVersionName } from '../lib/forecast-version-label.js';
 import {
@@ -1844,6 +1845,68 @@ salesForecastRoutes.post(
       user,
     });
     return c.json({ version: published, issues: validation.issues });
+  },
+);
+
+salesForecastRoutes.post(
+  '/sales-forecast-versions/:id/regenerate',
+  requireMenu('data.forecast'),
+  requireForecastWrite,
+  async (c) => {
+    const user = await getCurrentUser(c);
+    const versionId = c.req.param('id');
+    const version = await getForecastVersionById(versionId);
+    if (!version) return c.json({ message: '版本不存在' }, 404);
+    if (version.status !== 'draft') {
+      return c.json({ message: '仅草稿版本可重新全量预测' }, 400);
+    }
+    if (isForecastPipelineBusy(version.pipelineStatus)) {
+      return c.json({ message: '版本正在生成或影子落地中，请稍后再试' }, 409);
+    }
+    const startMonth = version.startMonth?.trim();
+    if (!startMonth) {
+      return c.json({ message: '草稿缺少开始月，无法重算' }, 400);
+    }
+    let effectiveAsOf: Date;
+    try {
+      effectiveAsOf = parseAndValidateForecastStartMonth(startMonth).asOf;
+    } catch {
+      effectiveAsOf = resolveForecastStartMonthAsOf(startMonth);
+    }
+    const withStats = await getForecastVersionWithStats(versionId);
+    const monthCount =
+      withStats?.stats.monthCount && withStats.stats.monthCount > 0
+        ? withStats.stats.monthCount
+        : FORECAST_HORIZON_MONTHS;
+
+    const taskInput = {
+      platform: 'ALL',
+      versionName: version.versionName,
+      monthCount,
+      startMonth,
+      today: effectiveAsOf,
+      createdBy: user.id,
+      existingVersionId: version.id,
+      forceNewVersion: false,
+      preserveCalibrations: true,
+      excludeAccessories: version.excludeAccessories !== false,
+    };
+
+    const run = await startTaskRun('forecast_baseline', user.id);
+    void runBaselineForecastTask(run.id, taskInput).catch((err) => {
+      console.error('[forecast] background regen task error:', err);
+    });
+
+    return c.json(
+      {
+        async: true,
+        taskRunId: run.id,
+        status: 'running',
+        versionId: version.id,
+        monthCount,
+      },
+      202,
+    );
   },
 );
 

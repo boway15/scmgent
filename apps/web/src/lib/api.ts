@@ -1127,6 +1127,14 @@ export type ForecastVersionStats = {
 
 export type ForecastPipelineStatus = 'generating' | 'landing' | 'ready' | 'failed';
 
+export type ForecastRegenSummary = {
+  updated: number;
+  inserted: number;
+  keptCalibratedStale: number;
+  deletedStale: number;
+  largeCalibrationGapSamples: number;
+};
+
 export type ForecastVersionListItem = {
   id: string;
   versionNo: string;
@@ -4657,6 +4665,7 @@ export const api = {
           skipped: number;
           byTier: { core: number; mid: number; tail: number };
         };
+        regenSummary?: ForecastRegenSummary;
       } | null;
     }>(`/api/sales-forecasts/generate-baseline/tasks/${encodeURIComponent(taskRunId)}`),
   runDifySingleSkuForecast: (body: {
@@ -5295,6 +5304,17 @@ export const api = {
   },
   unpublishSalesForecastVersion: (id: string) =>
     request<{ version: unknown }>(`/api/sales-forecast-versions/${id}/unpublish`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  regenerateSalesForecastVersion: (id: string) =>
+    request<{
+      async: true;
+      taskRunId: string;
+      status: 'running';
+      versionId: string;
+      monthCount: number;
+    }>(`/api/sales-forecast-versions/${id}/regenerate`, {
       method: 'POST',
       body: '{}',
     }),

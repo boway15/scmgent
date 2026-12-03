@@ -14,8 +14,15 @@ import {
   isForecastPipelineBusy,
 } from '@/components/ForecastVersionStatusBadge';
 import { formatForecastStartMonth, resolveHorizonPlatformScope } from '@/lib/forecast-horizon-meta';
-import { formatForecastVersionTitle, mutationErrorMessage, resolveForecastExplorerPlatform } from '@/lib/forecast-version-utils';
+import {
+  formatForecastVersionTitle,
+  isTransientGatewayError,
+  mutationErrorMessage,
+  resolveForecastExplorerPlatform,
+  sleep,
+} from '@/lib/forecast-version-utils';
 import { formatTierDisplayLabel } from '@/lib/forecast-labels';
+import type { ForecastRegenSummary } from '@/lib/api';
 
 type DetailView = 'data' | 'review' | 'accuracy';
 type AccuracyListTab = 'detail' | 'miss';
@@ -52,6 +59,24 @@ export function SalesForecastVersionDetailPage() {
   const [guardIssues, setGuardIssues] = useState<Array<{ level: string; code: string; message: string }>>([]);
   const [guardReason, setGuardReason] = useState('');
   const [publishAction, setPublishAction] = useState(false);
+  const [regenSummaryMessage, setRegenSummaryMessage] = useState<string | null>(null);
+
+  function formatRegenSummaryMessage(summary: ForecastRegenSummary): string {
+    return [
+      '重算完成（已保留校准值）',
+      `更新 ${summary.updated.toLocaleString()} 行`,
+      `新增 ${summary.inserted.toLocaleString()} 行`,
+      summary.keptCalibratedStale > 0
+        ? `保留已校准但未覆盖 ${summary.keptCalibratedStale.toLocaleString()} 行`
+        : null,
+      summary.deletedStale > 0 ? `清理过期行 ${summary.deletedStale.toLocaleString()}` : null,
+      summary.largeCalibrationGapSamples > 0
+        ? `大偏差校准样本 ${summary.largeCalibrationGapSamples.toLocaleString()}（建议复核）`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
 
   const { data: version, isLoading, isError } = useQuery({
     queryKey: ['sales-forecast-version', versionId],
@@ -222,6 +247,50 @@ export function SalesForecastVersionDetailPage() {
     }
     publishVersion.mutate(undefined);
   }
+
+  const regenerateFullForecast = useMutation({
+    mutationFn: async () => {
+      setRegenSummaryMessage(null);
+      const initial = await api.regenerateSalesForecastVersion(versionId);
+      let gatewayBlips = 0;
+      for (let attempt = 0; attempt < 600; attempt++) {
+        await sleep(attempt < 5 ? 2000 : 5000);
+        let task;
+        try {
+          task = await api.getSalesForecastBaselineTask(initial.taskRunId);
+        } catch (err) {
+          if (!isTransientGatewayError(err)) throw err;
+          gatewayBlips += 1;
+          continue;
+        }
+        if (task.status === 'running') {
+          if (gatewayBlips > 0) gatewayBlips = 0;
+          continue;
+        }
+        if (task.status === 'failed') {
+          throw new Error(task.errorMessage ?? '重新全量预测失败');
+        }
+        if (task.result?.regenSummary) {
+          return task.result.regenSummary;
+        }
+        return null;
+      }
+      throw new Error('等待重算超时；任务可能仍在后台写入，请稍后刷新页面');
+    },
+    onSuccess: (summary) => {
+      if (summary) {
+        setRegenSummaryMessage(formatRegenSummaryMessage(summary));
+      } else {
+        setRegenSummaryMessage('重算已完成');
+      }
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-version', versionId] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-horizon'] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-version-summary', versionId] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecasts'] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-review-items'] });
+    },
+  });
 
   const deleteDraftVersion = useMutation({
     mutationFn: () => api.deleteSalesForecastVersion(versionId),
@@ -442,6 +511,21 @@ export function SalesForecastVersionDetailPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
+                variant="outline"
+                disabled={pipelineBusy || regenerateFullForecast.isPending}
+                onClick={() => {
+                  if (
+                    !window.confirm('将按最新销量重算系统预测，保留已有校准值。确定？')
+                  ) {
+                    return;
+                  }
+                  regenerateFullForecast.mutate();
+                }}
+              >
+                {regenerateFullForecast.isPending ? '重算中…' : '重新全量预测'}
+              </Button>
+              <Button
+                size="sm"
                 disabled={isBacktestDraft || publishVersion.isPending}
                 onClick={() => {
                   void beginForecastPublish();
@@ -471,6 +555,14 @@ export function SalesForecastVersionDetailPage() {
                 查看全部数据明细
               </Button>
             </div>
+            {regenSummaryMessage ? (
+              <p className="text-sm text-text-main">{regenSummaryMessage}</p>
+            ) : null}
+            {regenerateFullForecast.isError && (
+              <p className="text-sm text-destructive">
+                {mutationErrorMessage(regenerateFullForecast.error)}
+              </p>
+            )}
             {publishVersion.isError && (
               <pre className="whitespace-pre-wrap rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                 {mutationErrorMessage(publishVersion.error)}

@@ -243,9 +243,20 @@ const SECTIONS: HelpSection[] = [
           PMC 在{' '}
           <Link to="/data/forecast" className="text-primary hover:underline">销售预测</Link>
           生成<strong>草稿版本</strong>后，运营可在「复核与发布 → 复核数据矩阵」中确认或调整预测；发布后补货与需求计划读取<strong>已发布版本</strong>。
-          每个正式开始月（当月及未来）原则上<strong>仅保留一版已发布正式预测</strong>；若需调整须先「撤回为草稿」再重算或校准后重新发布。
-          开始月早于当月的<strong>回测草稿</strong>仅供准确率复盘，不可发布，<strong>不占用正式月名额</strong>。
+          每个正式开始月（当月及未来）原则上<strong>仅保留一版已发布正式预测</strong>（全平台全量）；列表再次「生成预测」时，若该月已有草稿会直接打开，不会重复建版。若需调整已发布版，须先「撤回为草稿」，再校准或「重新全量预测」后重新发布。
+          开始月早于当月的<strong>回测草稿</strong>仅供准确率复盘，不可发布，<strong>不占用正式月名额</strong>，不参与备货/补货消费。
         </p>
+        <h3 className="mt-4 font-medium text-text-main">正式月度运营要点</h3>
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
+          <li>
+            <strong>重新全量预测</strong>（草稿详情）：按最新销量重算系统日均（<code className="rounded bg-muted px-1">forecast_daily_avg</code>
+            ），<strong>不覆盖</strong>已导入或手填的校准日均。
+          </li>
+          <li>
+            <strong>清校准</strong>（发布前，仅草稿）：复核矩阵主工具栏可清空校准；无筛选=整版清空，带项目组/平台/区域/SKU/绝对月/分层筛选=仅清空匹配行。
+          </li>
+          <li>正式月不支持按项目组或 SKU 局部生成；局部试算请选早于当月的回测开始月。</li>
+        </ul>
         <h3 className="mt-4 font-medium text-text-main">推荐协作流程</h3>
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-text-sub">
           <li>PMC：版本列表 →「生成预测」，得到草稿（如 DRAFT-…）。</li>

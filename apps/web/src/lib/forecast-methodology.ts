@@ -32,10 +32,10 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
       rows: [
         ['销售历史', '数据预测 → 销售历史', '日表 / SKU 月表', 'sales-history-import'],
         ['品类系数', '预测策略 → 品类趋势系数', '季节 × 趋势系数', 'forecast-collaboration'],
-        ['预测生成', '销量预测 → 生成预测', '草稿版本 + 逐月 forecast_daily_avg', 'forecast-collaboration'],
-        ['复核发布', '销量预测 → 复核与发布', '矩阵核对 + 发布', 'forecast-horizon'],
+        ['预测生成', '销量预测 → 生成预测', '正式月单月单版全量草稿；回测月可多份试算', 'forecast-collaboration / forecast-formal-month'],
+        ['复核发布', '销量预测 → 复核与发布', '矩阵核对、清校准、撤回/发布', 'forecast-horizon / forecast-regen-preserve'],
         ['查询复盘', '销量预测 → 查询复盘', '历史/未来/准确率', 'forecast-horizon / forecast-accuracy'],
-        ['补货消费', '补货建议 / 库存健康', '按日取预测日均', 'forecast-demand + replenishment'],
+        ['备货消费', '备货建议 / 库存健康', '按日取预测日均', 'forecast-demand + replenishment'],
       ],
     },
     items: [
@@ -413,7 +413,7 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
     title: '八、预测输出字段（持久化与页面）',
     tables: [
       t('sales_forecast_monthly 主字段', ['字段', '中文名', '含义', '公式 / 来源', '抽屉 / 矩阵列'], [
-        ['forecast_daily_avg', '系统预测日均', '算法生成，重新生成会更新', 'v2 公式输出', '抽屉「系统」列、明细'],
+        ['forecast_daily_avg', '系统预测日均', '算法生成；「重新全量预测」仅更新本列', 'v2 公式输出；不覆盖 manual', '抽屉「系统」列、明细'],
         ['manual_daily_avg', '校准日均', '运营手工覆盖（可空）', 'PUT /sales-forecasts/:id', '抽屉可编辑（仅草稿）'],
         ['生效日均', 'effective', '下游消费口径', 'manual ?? forecast', '矩阵主数字、补货'],
         ['baseline_daily_avg', '混合基线', '未乘品类系数前的水平', 'w_near×near + w_yoy×structural', '未来明细'],
@@ -454,7 +454,9 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
   },
   {
     title: '十、补货与下游消费',
-    paragraphs: ['仅「已发布」版本的预测参与补货；按 SKU × 站点 × 平台读取逐月 forecast_daily_avg。'],
+    paragraphs: [
+      '仅「已发布」正式月度版本的预测参与补货（每个开始月原则上单一已发布全量版）；回测草稿不参与消费。按 SKU × 站点 × 平台读取逐月 forecast_daily_avg。',
+    ],
     tables: [
       t('消费规则', ['函数 / 场景', '计算方式', '示例'], [
         [
@@ -554,12 +556,24 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
     ],
   },
   {
-    title: '十六、推荐操作流程',
+    title: '十六、正式月度版本运营（单月单版）',
+    paragraphs: [
+      '正式开始月（start_month ≥ 当月）：每个自然开始月仅维护一版全平台全量商品草稿或已发布正式版；正式入口不再按 SKU/项目组局部合入已发布版。',
+    ],
     items: [
-      '① 销量历史导入 → ② 预测策略查看品类系数（可选刷新）→ ③ 生成预测',
-      '④ 复核与发布：未来/历史矩阵对照 → 点击 SKU 看逐月因子 → 版本管理发布',
-      '⑤ 查询复盘：准确率回测（可选）',
-      '需干净重算：页头「清空预测数据」后重新生成；无 horizon_factors 的旧草稿需重新生成才有 v2 明细。',
+      '生成：正式月再次「生成草稿」→ 若已有草稿则 open_existing 打开同一 versionId，不重复建版；若已 published 须先 unpublish 撤回为草稿。',
+      '重新全量预测（regen）：仅重写 forecast_daily_avg 等系统字段，保留 manual_daily_avg（运营校准）。',
+      '发布前清校准：仅 draft；矩阵「清校准」无筛选=整版叶子行，有筛选=按项目组/平台/区域/SKU/绝对月/分层批量清空校准。',
+      '回测月（start_month < 当月）：可多份并存，供 walk-forward 准确率复盘；禁止 publish；不占正式月名额；不参与 replenishment 消费。',
+    ],
+  },
+  {
+    title: '十七、推荐操作流程',
+    items: [
+      '① 销量历史导入 → ② 预测策略查看品类系数（可选刷新）→ ③ 正式月开始月生成/打开全量草稿',
+      '④ 复核：矩阵对照 → 可选导入校准 → 发布前按需清校准 → 撤回/发布',
+      '⑤ 销量更新后草稿详情「重新全量预测」（保留校准）→ ⑥ 发布；⑦ 查询复盘（回测月开始月，可选）',
+      '实验/局部试算：选早于当月的回测开始月 + SKU/项目组过滤。无 horizon_factors 的旧草稿需重新生成才有 v2 明细。',
     ],
   },
 ];

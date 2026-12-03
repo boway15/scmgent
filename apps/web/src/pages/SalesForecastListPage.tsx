@@ -417,12 +417,15 @@ export function SalesForecastListPage() {
                 <summary className="cursor-pointer font-medium text-text-main">操作流程与生成规则（可选阅读）</summary>
                 <div className="mt-2 space-y-2 leading-relaxed">
                   <p>
-                    每次「生成草稿」均新建独立版本快照（含只填 SKU 的试算），可并列对比不同范围；复核满意后，全量/项目组稿可「发布」，指定
-                    SKU 试算稿可「合入当前生效预测」。补货请优先发布「全平台 · 全量 SKU」草稿。同 SKU 多发布稿时取
-                    <span className="text-text-main">最新发布时间</span>
-                    ；SKU 可一次填多个（逗号或空格分隔）。开始月早于当月的回测草稿仅供准确率复盘，不可发布或合入补货。
+                    <span className="text-text-main">正式月度（当月及未来）</span>
+                    ：每个开始月仅维护一版全平台全量草稿或已发布正式版。再次点「生成草稿」时，若该月已有草稿将直接打开；若已发布须先在版本详情「撤回为草稿」。详情「重新全量预测」只刷新系统预测日均，保留运营校准；发布前可在复核矩阵「清校准」整版清空，或按筛选批量清校准。
                   </p>
-                  <p>V4.1 全平台按平台写入。明细默认看合计，需要各平台分行时切换「分平台」。项目组可多选；不选为全部。</p>
+                  <p>
+                    <span className="text-text-main">回测月（开始月早于当月）</span>
+                    ：可多份试算草稿（可选项目组/SKU 过滤，逗号或空格分隔多 SKU），仅供准确率复盘；不可发布、
+                    <span className="text-text-main">不占用正式月名额</span>，不参与备货/补货消费。
+                  </p>
+                  <p>V4.1 全平台按平台写入。明细默认看合计，需要各平台分行时切换「分平台」。回测月项目组可多选，不选为全部。</p>
                   <ul className="list-disc space-y-1 pl-5">
                     <li>
                       <span className="text-text-main">有预测行</span>：准入通过并写入明细。
@@ -525,7 +528,7 @@ export function SalesForecastListPage() {
               )}
               {isFormalStartMonth && (
                 <p className="text-xs text-text-sub">
-                  正式月（当月及未来）仅支持全平台全量生成；若该月已有草稿将直接打开，已发布则需先撤回。
+                  正式月（当月及未来）每月一版全量：仅支持全平台全量生成；已有草稿将直接打开，已发布需先撤回为草稿再改。回测月不占正式月名额且不可进补货。
                 </p>
               )}
               {baselineProgress && <p className="text-sm text-text-sub">{baselineProgress}</p>}

@@ -60,6 +60,18 @@ import { horizonBandFromIndex } from './forecast-horizon-band.js';
 import { FORECAST_HORIZON_MONTHS } from './forecast-limits.js';
 import { resolveBaselineGenerationAsOf } from './forecast-start-month.js';
 import {
+  buildForecastRegenTouchedKey,
+  buildSystemOnlyForecastUpdate,
+  buildZeroSystemForecastRowPatch,
+  classifyRegenStaleRow,
+  emptyForecastRegenSummary,
+  hasManualCalibration,
+  isLargeCalibrationGap,
+  mergeForecastRegenSummary,
+  resolvePreserveCalibrationsOnRegen,
+  type ForecastRegenSummary,
+} from './forecast-regen-preserve.js';
+import {
   buildCategoryPoolKey,
   computePoolDailyFromSkus,
   groupLongTailSkusByPool,
@@ -865,6 +877,8 @@ export async function generateBaselineForecastVersion(input: {
   forceNewVersion?: boolean;
   /** 走步 --replace：在已有版本上继续生成 */
   existingVersionId?: string;
+  /** 重算时保留 manual/adjustReason；正式草稿全量重算默认 true */
+  preserveCalibrations?: boolean;
   /** 柔性窗偏差校正；默认读 forecast-calibration.json */
   flexBiasShadow?: boolean;
   /** 类目季节指数。默认 shadow，不改变预测值。 */
@@ -897,6 +911,7 @@ async function generateBaselineForecastVersionForStation(input: {
   createdBy?: string;
   algoMode?: ForecastAlgoMode;
   existingVersionId?: string;
+  preserveCalibrations?: boolean;
   useGlobalVersion?: boolean;
   purgeSkuScope?: boolean;
   forceNewVersion?: boolean;
@@ -988,6 +1003,7 @@ async function generateBaselineForecastVersionForStation(input: {
   let lastResult: Awaited<ReturnType<typeof generateBaselineForStationPlatform>> | undefined;
   let totalForecastRows = 0;
   let totalReviewRows = 0;
+  let mergedRegenSummary: ForecastRegenSummary | undefined;
   const mergedEligibilityStats = emptyEligibilityStats();
   const regionBuckets = await resolveSalesRegionBuckets();
 
@@ -1017,6 +1033,11 @@ async function generateBaselineForecastVersionForStation(input: {
         mergedEligibilityStats.byTier[tier] += part.eligibilityStats.byTier[tier];
       }
     }
+    if (part.regenSummary) {
+      mergedRegenSummary = mergedRegenSummary
+        ? mergeForecastRegenSummary(mergedRegenSummary, part.regenSummary)
+        : { ...part.regenSummary };
+    }
   }
 
   if (!lastResult) {
@@ -1029,6 +1050,7 @@ async function generateBaselineForecastVersionForStation(input: {
     reviewRows: totalReviewRows,
     eligibilityStats: mergedEligibilityStats,
     platformsGenerated: [...platforms],
+    regenSummary: mergedRegenSummary,
   });
 }
 
@@ -1071,11 +1093,13 @@ async function generateBaselineForPlatformRegions(input: {
   flexBiasShadow?: boolean;
   seasonalIndexMode?: SeasonalIndexMode;
   excludeAccessories?: boolean;
+  preserveCalibrations?: boolean;
 }) {
   let versionId = input.existingVersionId;
   let lastResult: Awaited<ReturnType<typeof generateBaselineForStationPlatform>> | undefined;
   let totalForecastRows = 0;
   let totalReviewRows = 0;
+  let mergedRegenSummary: ForecastRegenSummary | undefined;
   const mergedEligibilityStats = emptyEligibilityStats();
   const generatedRegions: string[] = [];
   const regionMappingTables = await loadRegionMappingTables(db);
@@ -1114,6 +1138,11 @@ async function generateBaselineForPlatformRegions(input: {
         mergedEligibilityStats.byTier[tier] += part.eligibilityStats.byTier[tier];
       }
     }
+    if (part.regenSummary) {
+      mergedRegenSummary = mergedRegenSummary
+        ? mergeForecastRegenSummary(mergedRegenSummary, part.regenSummary)
+        : { ...part.regenSummary };
+    }
   }
 
   // 本平台结束即可回收；下一平台会重新加载。区域之间仍复用这两份。
@@ -1131,6 +1160,7 @@ async function generateBaselineForPlatformRegions(input: {
     eligibilityStats: mergedEligibilityStats,
     platformsGenerated: [input.platform],
     regionsGenerated: generatedRegions,
+    regenSummary: mergedRegenSummary,
   };
 }
 
@@ -1147,6 +1177,7 @@ async function generateBaselineForStationPlatform(input: {
   createdBy?: string;
   algoMode?: ForecastAlgoMode;
   existingVersionId?: string;
+  preserveCalibrations?: boolean;
   useGlobalVersion?: boolean;
   purgeSkuScope?: boolean;
   purgePlatformScope?: 'all' | 'current';
@@ -1205,6 +1236,15 @@ async function generateBaselineForStationPlatform(input: {
     }),
     today: input.today,
   });
+  const preserveCalibrations = resolvePreserveCalibrationsOnRegen({
+    preserveCalibrations: input.preserveCalibrations,
+    existingVersionId: input.existingVersionId ?? version.id,
+    purgeSkuScope: input.purgeSkuScope,
+    startMonth,
+    now: today,
+  });
+  const regenTouchedKeys = preserveCalibrations ? new Set<string>() : undefined;
+  const regenSummary = preserveCalibrations ? emptyForecastRegenSummary() : undefined;
   const algoMode = input.algoMode ?? resolveForecastAlgoMode();
   const useMonthlyAbcd = isMonthlyAbcdAlgoMode(algoMode);
   const useAllCatV41 = isAllCatV41AlgoMode(algoMode);
@@ -1288,19 +1328,21 @@ async function generateBaselineForStationPlatform(input: {
     skuRows = skuRows.filter((sku) => !isAccessorySku({ code: sku.code, skuKind: sku.skuKind }));
   }
 
-  if (!input.purgeSkuScope) {
-    if (input.purgePlatformScope === 'all') {
-      await purgeForecastVersionScope(version.id, { station, platform: 'ALL' });
-    } else if (input.purgePlatformScope === 'current') {
-      await purgeForecastVersionScope(version.id, { station, platform });
+  if (!preserveCalibrations) {
+    if (!input.purgeSkuScope) {
+      if (input.purgePlatformScope === 'all') {
+        await purgeForecastVersionScope(version.id, { station, platform: 'ALL' });
+      } else if (input.purgePlatformScope === 'current') {
+        await purgeForecastVersionScope(version.id, { station, platform });
+      }
     }
-  }
 
-  if (input.purgeSkuScope && skuRows.length > 0) {
-    await purgeSkuForecastScopeForVersion(
-      version.id,
-      skuRows.map((sku) => sku.id),
-    );
+    if (input.purgeSkuScope && skuRows.length > 0) {
+      await purgeSkuForecastScopeForVersion(
+        version.id,
+        skuRows.map((sku) => sku.id),
+      );
+    }
   }
 
   let forecastRows = 0;
@@ -2188,8 +2230,24 @@ async function generateBaselineForStationPlatform(input: {
     }
   }
 
-  await flushForecastMonthlyRows(forecastDrafts);
+  await flushForecastMonthlyRows(forecastDrafts, {
+    touchedKeys: regenTouchedKeys,
+    regenSummary,
+  });
   forecastRows = forecastDrafts.length;
+
+  if (preserveCalibrations && regenTouchedKeys && regenSummary) {
+    const stalePart = await applyRegenStaleForecastCleanup({
+      versionId: version.id,
+      platform,
+      salesRegion,
+      touchedKeys: regenTouchedKeys,
+      skuIds: input.purgeSkuScope && skuIds.length ? skuIds : undefined,
+    });
+    regenSummary.keptCalibratedStale += stalePart.keptCalibratedStale;
+    regenSummary.deletedStale += stalePart.deletedStale;
+    regenSummary.largeCalibrationGapSamples += stalePart.largeCalibrationGapSamples;
+  }
 
   for (const item of reviewDrafts) {
     await upsertReviewItem(version.id, item);
@@ -2228,6 +2286,7 @@ async function generateBaselineForStationPlatform(input: {
     reviewRows,
     eligibilityStats,
     platformsGenerated: [platform],
+    regenSummary,
   };
 }
 
@@ -2404,6 +2463,71 @@ function warehouseCodesForStation(
 
 const FORECAST_FLUSH_SIZE = 500;
 
+async function applyRegenStaleForecastCleanup(input: {
+  versionId: string;
+  platform: string;
+  salesRegion: string;
+  touchedKeys: Set<string>;
+  skuIds?: string[];
+}): Promise<Pick<ForecastRegenSummary, 'keptCalibratedStale' | 'deletedStale' | 'largeCalibrationGapSamples'>> {
+  const conditions = [
+    eq(salesForecastMonthly.versionId, input.versionId),
+    eq(salesForecastMonthly.platform, input.platform),
+    eq(salesForecastMonthly.salesRegion, input.salesRegion),
+  ];
+  if (input.skuIds?.length) {
+    conditions.push(inArray(salesForecastMonthly.skuId, input.skuIds));
+  }
+
+  const rows = await db
+    .select({
+      id: salesForecastMonthly.id,
+      skuId: salesForecastMonthly.skuId,
+      salesRegion: salesForecastMonthly.salesRegion,
+      platform: salesForecastMonthly.platform,
+      forecastYear: salesForecastMonthly.forecastYear,
+      month: salesForecastMonthly.month,
+      manualDailyAvg: salesForecastMonthly.manualDailyAvg,
+    })
+    .from(salesForecastMonthly)
+    .where(and(...conditions));
+
+  let keptCalibratedStale = 0;
+  let deletedStale = 0;
+  let largeCalibrationGapSamples = 0;
+
+  for (const row of rows) {
+    const key = buildForecastRegenTouchedKey({
+      skuId: row.skuId,
+      salesRegion: row.salesRegion,
+      platform: row.platform,
+      forecastYear: row.forecastYear,
+      month: row.month,
+    });
+    if (input.touchedKeys.has(key)) continue;
+
+    const hasManual = hasManualCalibration(row.manualDailyAvg);
+    const action = classifyRegenStaleRow({ hasManual });
+    if (action === 'delete') {
+      await db.delete(salesForecastMonthly).where(eq(salesForecastMonthly.id, row.id));
+      deletedStale++;
+      continue;
+    }
+
+    await db
+      .update(salesForecastMonthly)
+      .set(buildZeroSystemForecastRowPatch())
+      .where(eq(salesForecastMonthly.id, row.id));
+    keptCalibratedStale++;
+    const manual = Number(row.manualDailyAvg);
+    if (isLargeCalibrationGap(0, manual)) {
+      largeCalibrationGapSamples++;
+    }
+  }
+
+  return { keptCalibratedStale, deletedStale, largeCalibrationGapSamples };
+}
+
 type ForecastMonthlyDraft = {
   skuId: string;
   station: string;
@@ -2427,13 +2551,18 @@ type ForecastMonthlyDraft = {
   forecastModel?: string;
 };
 
-async function flushForecastMonthlyRows(rows: ForecastMonthlyDraft[]) {
+type ForecastMonthlyUpsertContext = {
+  touchedKeys?: Set<string>;
+  regenSummary?: ForecastRegenSummary;
+};
+
+async function flushForecastMonthlyRows(rows: ForecastMonthlyDraft[], context?: ForecastMonthlyUpsertContext) {
   for (let offset = 0; offset < rows.length; offset += FORECAST_FLUSH_SIZE) {
     const chunk = rows.slice(offset, offset + FORECAST_FLUSH_SIZE);
     if (!chunk.length) continue;
 
     for (const row of chunk) {
-      await upsertForecastMonthlyRow(row);
+      await upsertForecastMonthlyRow(row, context);
     }
   }
 }
@@ -2481,10 +2610,13 @@ async function upsertReviewItem(versionId: string, item: ReviewItemDraft) {
   });
 }
 
-async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft) {
+async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft, context?: ForecastMonthlyUpsertContext) {
   assertForecastWriteAllowed();
   const [existing] = await db
-    .select({ id: salesForecastMonthly.id })
+    .select({
+      id: salesForecastMonthly.id,
+      manualDailyAvg: salesForecastMonthly.manualDailyAvg,
+    })
     .from(salesForecastMonthly)
     .where(
       and(
@@ -2498,7 +2630,8 @@ async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft) {
     )
     .limit(1);
 
-  const values = {
+  // 系统列清单见 forecast-regen-preserve SYSTEM_FORECAST_UPDATE_KEYS；不得写入 manual/adjustReason。
+  const values = buildSystemOnlyForecastUpdate({
     forecastDailyAvg: String(roundDaily(input.forecastDailyAvg)),
     baselineDailyAvg: String(roundDaily(input.baselineDailyAvg)),
     lifecycle: input.lifecycle,
@@ -2516,12 +2649,30 @@ async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft) {
       input.forecastDailyP90 != null ? String(roundDaily(input.forecastDailyP90)) : null,
     forecastModel: input.forecastModel ?? null,
     source: 'import' as const,
-    versionId: input.versionId,
     updatedAt: new Date(),
-  };
+  });
+
+  if (context?.touchedKeys) {
+    context.touchedKeys.add(
+      buildForecastRegenTouchedKey({
+        skuId: input.skuId,
+        salesRegion: input.salesRegion,
+        platform: input.platform,
+        forecastYear: input.forecastYear,
+        month: input.month,
+      }),
+    );
+  }
 
   if (existing) {
     await db.update(salesForecastMonthly).set(values).where(eq(salesForecastMonthly.id, existing.id));
+    if (context?.regenSummary) {
+      context.regenSummary.updated++;
+      const manual = existing.manualDailyAvg != null ? Number(existing.manualDailyAvg) : NaN;
+      if (Number.isFinite(manual) && isLargeCalibrationGap(roundDaily(input.forecastDailyAvg), manual)) {
+        context.regenSummary.largeCalibrationGapSamples++;
+      }
+    }
     return;
   }
 
@@ -2534,4 +2685,7 @@ async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft) {
     month: input.month,
     ...values,
   });
+  if (context?.regenSummary) {
+    context.regenSummary.inserted++;
+  }
 }

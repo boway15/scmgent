@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCalibrationClearConditions,
   dailyImportEquals,
   detectCalibrationImportFormat,
+  normalizeCalibrationClearFilters,
   normalizeImportMonthLabel,
   parseCalibrationDaily,
   parseCalibrationImportCsvBuffer,
@@ -185,5 +187,23 @@ describe('parseCalibrationImportCsvBuffer wide', () => {
     assert.equal(parsed.rows[0]?.monthLabel, '2026-07');
     assert.equal(parsed.rows[0]?.calibrationRaw, '1.50');
     assert.equal(parsed.rows[1]?.calibrationRaw, '');
+  });
+});
+
+describe('calibration clear filters', () => {
+  it('builds AND filters for platform and month', () => {
+    const { where, needsSkuJoin } = buildCalibrationClearConditions('v1', {
+      platforms: ['AMAZON'],
+      monthLabels: ['2026-12'],
+    });
+    assert.ok(where);
+    assert.equal(needsSkuJoin, false);
+    assert.deepEqual(
+      normalizeCalibrationClearFilters({ platforms: ['amazon'], monthLabels: ['2026-12'] }),
+      {
+        platforms: ['AMAZON'],
+        monthLabels: ['2026-12'],
+      },
+    );
   });
 });

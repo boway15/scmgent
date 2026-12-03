@@ -65,6 +65,8 @@ import {
 import { type ForecastHorizonExportMode } from '../lib/forecast-horizon-export.js';
 import {
   clearForecastVersionCalibrations,
+  normalizeCalibrationClearFilters,
+  type CalibrationClearFilters,
   runForecastCalibrationImport,
 } from '../lib/forecast-calibration-import.js';
 import {
@@ -1658,19 +1660,29 @@ salesForecastRoutes.post(
   (c) => handleCalibrationImport(c, true),
 );
 
+async function readCalibrationClearFilters(c: Context): Promise<CalibrationClearFilters | undefined> {
+  const body = await c.req.json<CalibrationClearFilters>().catch(() => ({}));
+  return normalizeCalibrationClearFilters(body);
+}
+
 async function handleCalibrationClear(c: Context, commit: boolean) {
   const versionId = c.req.param('id')?.trim();
   if (!versionId) return c.json({ message: 'version id required' }, 400);
 
   try {
-    const result = await clearForecastVersionCalibrations({ versionId, commit });
+    const filters = await readCalibrationClearFilters(c);
+    const result = await clearForecastVersionCalibrations({ versionId, commit, filters });
     if (commit && (result.cleared ?? 0) > 0) {
       const user = await getCurrentUser(c);
       await writeAuditLog(c, {
         action: 'sales_forecast.calibration_clear',
         resourceType: 'sales_forecast_version',
         resourceId: versionId,
-        detail: { cleared: result.cleared, rowsWithManual: result.rowsWithManual },
+        detail: {
+          cleared: result.cleared,
+          rowsWithManual: result.rowsWithManual,
+          filters: filters ?? null,
+        },
         user,
       });
     }

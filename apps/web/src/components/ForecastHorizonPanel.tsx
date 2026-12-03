@@ -27,6 +27,8 @@ import type { ForecastHorizonRow } from '@/components/ForecastSkuDetailDrawer';
 import { useProductScope } from '@/lib/product-scope';
 import { FORECAST_EMPTY_EXCLUDED } from '@/lib/product-scope-copy';
 import { ForecastCalibrationImportDialog } from '@/components/ForecastCalibrationImportDialog';
+import { hasCalibrationClearScope } from '@/lib/forecast-calibration-clear';
+import { useForecastCalibrationClear } from '@/lib/useForecastCalibrationClear';
 
 export type ForecastHorizonViewMode = 'wide' | 'detail';
 
@@ -144,6 +146,9 @@ export function ForecastHorizonPanel({
   const [pageSizeState, setPageSizeState] = useState(pageSize);
   const [exporting, setExporting] = useState<'wide' | 'detail' | 'calibration' | null>(null);
   const [importOpen, setImportOpen] = useState(initialCalibrationImportOpen);
+  const { clearAll, clearFiltered, clearing: clearingCalibration } = useForecastCalibrationClear(
+    filters.versionId ?? '',
+  );
 
   useEffect(() => {
     if (initialCalibrationImportOpen) setImportOpen(true);
@@ -315,6 +320,7 @@ export function ForecastHorizonPanel({
   );
   const canExport = Boolean(filters.versionId) && (horizon?.total ?? 0) > 0;
   const showCalibrationActions = Boolean(filters.versionId) && (showCalibrationExport || calibrationImportEnabled);
+  const scopedClearReady = hasCalibrationClearScope(filters);
 
   return (
     <div className="space-y-4">
@@ -381,9 +387,34 @@ export function ForecastHorizonPanel({
                   </Button>
                 ) : null}
                 {calibrationImportEnabled ? (
-                  <Button size="sm" variant="default" onClick={() => setImportOpen(true)}>
-                    导入校准
-                  </Button>
+                  <>
+                    <Button size="sm" variant="default" onClick={() => setImportOpen(true)}>
+                      导入校准
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-destructive hover:text-destructive"
+                      disabled={clearingCalibration || exporting != null}
+                      onClick={() => void clearAll()}
+                    >
+                      {clearingCalibration ? '清除中…' : '清除全部校准'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="text-destructive hover:text-destructive"
+                      disabled={!scopedClearReady || clearingCalibration || exporting != null}
+                      title={
+                        scopedClearReady
+                          ? '仅清除当前查询筛选命中的分平台校准'
+                          : '请先设置 SKU / 平台 / 区域 / 项目组或分层筛选'
+                      }
+                      onClick={() => void clearFiltered(filters)}
+                    >
+                      清除筛选内校准
+                    </Button>
+                  </>
                 ) : null}
               </div>
             </>

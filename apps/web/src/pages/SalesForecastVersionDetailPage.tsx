@@ -587,7 +587,7 @@ export function SalesForecastVersionDetailPage() {
           title={activeView === 'review' ? '复核数据矩阵' : '预测数据明细'}
           description={
             activeView === 'review'
-              ? '常规商品与 T99 在同一矩阵展示；T99 为系统保守保底（断销时为 0）。区域与平台一样，可合计或拆开后查询。点击 SKU 可在抽屉中校准。'
+              ? '常规商品与 T99 在同一矩阵展示；T99 为系统保守保底（断销时为 0）。区域与平台一样，可合计或拆开后查询。矩阵工具栏可导入校准，或按整版 / 当前筛选批量清除（预览后确认）。点击 SKU 可在抽屉中校准。'
               : '区域与平台各自合计或拆开。合计且选全部是该维度加总；分区域、分平台时每个取值各一行。点击 SKU 查看该行详情，导出与列表一致。'
           }
           onSkuClick={handleSkuClick}

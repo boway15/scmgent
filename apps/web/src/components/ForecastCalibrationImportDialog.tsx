@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  api,
-  type ForecastCalibrationClearResult,
-  type ForecastCalibrationImportResult,
-} from '@/lib/api';
+import { api, type ForecastCalibrationImportResult } from '@/lib/api';
+import { useForecastCalibrationClear } from '@/lib/useForecastCalibrationClear';
 import { Button } from '@/components/ui/button';
 import { CalibrationImportByChannelHint } from '@/components/CalibrationImportByChannelHint';
 
@@ -37,8 +34,9 @@ export function ForecastCalibrationImportDialog({
   const qc = useQueryClient();
   const [csv, setCsv] = useState('');
   const [preview, setPreview] = useState<ForecastCalibrationImportResult | null>(null);
-  const [clearPreview, setClearPreview] = useState<ForecastCalibrationClearResult | null>(null);
+  const [clearSuccessCleared, setClearSuccessCleared] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const { clearAll, clearing: clearingCalibration } = useForecastCalibrationClear(versionId);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -54,7 +52,7 @@ export function ForecastCalibrationImportDialog({
     if (!open) {
       setCsv('');
       setPreview(null);
-      setClearPreview(null);
+      setClearSuccessCleared(null);
     }
   }, [open]);
 
@@ -69,19 +67,7 @@ export function ForecastCalibrationImportDialog({
       api.commitForecastCalibrationImport(versionId, input),
     onSuccess: async (data) => {
       setPreview(data);
-      setClearPreview(null);
-      await qc.invalidateQueries({ queryKey: ['sales-forecast-horizon'] });
-      await qc.invalidateQueries({ queryKey: ['sales-forecast-version', versionId] });
-      await qc.invalidateQueries({ queryKey: ['sales-forecast-sku-detail'] });
-      await qc.invalidateQueries({ queryKey: ['sales-forecast-horizon-row'] });
-    },
-  });
-
-  const clearCommitMutation = useMutation({
-    mutationFn: () => api.commitForecastCalibrationClear(versionId),
-    onSuccess: async (data) => {
-      setClearPreview(data);
-      setPreview(null);
+      setClearSuccessCleared(null);
       await qc.invalidateQueries({ queryKey: ['sales-forecast-horizon'] });
       await qc.invalidateQueries({ queryKey: ['sales-forecast-version', versionId] });
       await qc.invalidateQueries({ queryKey: ['sales-forecast-sku-detail'] });
@@ -157,7 +143,7 @@ export function ForecastCalibrationImportDialog({
                 window.alert('请先上传 CSV 或粘贴内容');
                 return;
               }
-              setClearPreview(null);
+              setClearSuccessCleared(null);
               previewMutation.mutate(input);
             }}
           >
@@ -180,29 +166,18 @@ export function ForecastCalibrationImportDialog({
             variant="outline"
             size="sm"
             className="text-destructive hover:text-destructive"
-            disabled={clearCommitMutation.isPending || previewMutation.isPending}
+            disabled={clearingCalibration || previewMutation.isPending}
             onClick={async () => {
-              try {
-                const stat = await api.previewForecastCalibrationClear(versionId);
-                setClearPreview(stat);
-                setPreview(null);
-                previewMutation.reset();
-                commitMutation.reset();
-                if (stat.rowsWithManual === 0) {
-                  window.alert('当前草稿没有已写入的分平台校准，无需撤销。');
-                  return;
-                }
-                const ok = window.confirm(
-                  `将清空本草稿内 ${stat.rowsWithManual} 条分平台校准（manual_daily_avg 与备注），生效恢复为系统预测。\n\n此操作不可从本弹窗自动恢复，请确认。`,
-                );
-                if (!ok) return;
-                clearCommitMutation.mutate();
-              } catch (err) {
-                window.alert(err instanceof Error ? err.message : '统计失败');
+              setPreview(null);
+              previewMutation.reset();
+              commitMutation.reset();
+              const result = await clearAll();
+              if (result.committed && result.commit?.cleared != null) {
+                setClearSuccessCleared(result.commit.cleared);
               }
             }}
           >
-            {clearCommitMutation.isPending ? '撤销中…' : '撤销全部校准'}
+            {clearingCalibration ? '撤销中…' : '撤销全部校准'}
           </Button>
         </div>
 
@@ -244,23 +219,9 @@ export function ForecastCalibrationImportDialog({
           <p className="text-sm text-primary">已写入 {commitMutation.data.applied} 条校准。</p>
         )}
 
-        {clearPreview && clearPreview.rowsWithManual > 0 && !clearCommitMutation.isSuccess && (
-          <p className="text-sm text-text-sub">
-            当前草稿共有 {clearPreview.rowsWithManual} 条分平台校准可撤销（不含全平台行）。
-          </p>
-        )}
-
-        {clearCommitMutation.isSuccess && clearCommitMutation.data?.cleared != null && (
+        {clearSuccessCleared != null && (
           <p className="text-sm text-primary">
-            已撤销 {clearCommitMutation.data.cleared} 条校准，生效已恢复为系统预测。
-          </p>
-        )}
-
-        {clearCommitMutation.isError && (
-          <p className="text-sm text-destructive">
-            {clearCommitMutation.error instanceof Error
-              ? clearCommitMutation.error.message
-              : '撤销失败'}
+            已撤销 {clearSuccessCleared} 条校准，生效已恢复为系统预测。
           </p>
         )}
       </div>

@@ -1198,6 +1198,15 @@ export type ForecastCalibrationImportResult = {
   applied?: number;
 };
 
+export type ForecastCalibrationClearFilters = {
+  skuCode?: string;
+  platforms?: string[];
+  salesRegions?: string[];
+  projectGroups?: string[];
+  profileSegment?: string;
+  monthLabels?: string[];
+};
+
 export type ForecastCalibrationClearResult = {
   versionId: string;
   rowsWithManual: number;
@@ -5143,15 +5152,21 @@ export const api = {
     if (!res.ok) throw new Error(payload.message ?? '导入失败');
     return payload as ForecastCalibrationImportResult & { applied?: number };
   },
-  previewForecastCalibrationClear: (versionId: string) =>
+  previewForecastCalibrationClear: (
+    versionId: string,
+    filters?: ForecastCalibrationClearFilters,
+  ) =>
     request<ForecastCalibrationClearResult>(
       `/api/sales-forecast-versions/${versionId}/calibration-clear/preview`,
-      { method: 'POST', body: JSON.stringify({}) },
+      { method: 'POST', body: JSON.stringify(filters ?? {}) },
     ),
-  commitForecastCalibrationClear: (versionId: string) =>
+  commitForecastCalibrationClear: (
+    versionId: string,
+    filters?: ForecastCalibrationClearFilters,
+  ) =>
     request<ForecastCalibrationClearResult>(
       `/api/sales-forecast-versions/${versionId}/calibration-clear/commit`,
-      { method: 'POST', body: JSON.stringify({}) },
+      { method: 'POST', body: JSON.stringify(filters ?? {}) },
     ),
   resetAllSalesForecastData: () =>
     request<{

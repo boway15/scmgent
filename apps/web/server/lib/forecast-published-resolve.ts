@@ -13,6 +13,7 @@ import { resolveAnchorProfileSegment } from './forecast-horizon.js';
 import { profileClassFromSegment } from './forecast-profile-class.js';
 import { FORECAST_GLOBAL_STATION } from './forecast-station-scope.js';
 import { isForecastV41PlatformCode } from './forecast-platform-scope.js';
+import { isForecastStartMonthBacktest } from './forecast-start-month.js';
 
 export type PublishedForecastEntry = {
   map: Map<string, number>;
@@ -65,6 +66,57 @@ export function pickLatestPublishedVersionPerSku(
   return new Map([...best.entries()].map(([skuId, item]) => [skuId, item.versionId]));
 }
 
+export type FormalPublishedVersionRow = {
+  id: string;
+  startMonth: string | null;
+  publishedAt: Date | null;
+};
+
+/** 已发布版本中 start_month 最大且非回测者；并列取 published_at 最新 */
+export function findLatestFormalPublishedVersionId(
+  rows: readonly FormalPublishedVersionRow[],
+  now = new Date(),
+): string | null {
+  let best: { id: string; startMonth: string; publishedAt: number } | null = null;
+  for (const row of rows) {
+    const startMonth = row.startMonth?.trim();
+    if (!startMonth || isForecastStartMonthBacktest(startMonth, now)) continue;
+    const publishedAt = row.publishedAt?.getTime() ?? 0;
+    if (
+      !best ||
+      startMonth > best.startMonth ||
+      (startMonth === best.startMonth && publishedAt > best.publishedAt)
+    ) {
+      best = { id: row.id, startMonth, publishedAt };
+    }
+  }
+  return best?.id ?? null;
+}
+
+export function pickPublishedVersionStrategy(input: {
+  formalPublishedVersionId: string | null;
+  mosaicBySku: Map<string, string>;
+  /** 正式版内有叶子行的 SKU；未提供时凡在 skuIds 内均映射正式版 */
+  formalVersionSkuIds?: Set<string>;
+  skuIds?: string[];
+}): Map<string, string> {
+  if (!input.formalPublishedVersionId) {
+    return new Map(input.mosaicBySku);
+  }
+  const skuIds = input.skuIds ?? [...input.mosaicBySku.keys()];
+  const formalSku = input.formalVersionSkuIds;
+  const result = new Map<string, string>();
+  for (const skuId of skuIds) {
+    if (!formalSku || formalSku.has(skuId)) {
+      result.set(skuId, input.formalPublishedVersionId);
+    } else {
+      const mosaic = input.mosaicBySku.get(skuId);
+      if (mosaic) result.set(skuId, mosaic);
+    }
+  }
+  return result;
+}
+
 const SKU_IN_CHUNK = 2000;
 
 export async function resolvePublishedVersionIdBySkuIds(
@@ -80,10 +132,13 @@ export async function resolvePublishedVersionIdBySkuIds(
     .select({
       id: salesForecastVersions.id,
       publishedAt: salesForecastVersions.publishedAt,
+      startMonth: salesForecastVersions.startMonth,
     })
     .from(salesForecastVersions)
     .where(eq(salesForecastVersions.status, 'published'));
   if (!publishedVersions.length) return new Map();
+
+  const formalPublishedVersionId = findLatestFormalPublishedVersionId(publishedVersions);
 
   const publishedAtById = new Map(
     publishedVersions.map((row) => [row.id, row.publishedAt] as const),
@@ -122,8 +177,37 @@ export async function resolvePublishedVersionIdBySkuIds(
     }
   }
 
+  const mosaicBySku = pickLatestPublishedVersionPerSku(rows);
+
+  let formalVersionSkuIds: Set<string> | undefined;
+  if (formalPublishedVersionId) {
+    formalVersionSkuIds = new Set<string>();
+    for (let offset = 0; offset < skuIds.length; offset += SKU_IN_CHUNK) {
+      const chunk = skuIds.slice(offset, offset + SKU_IN_CHUNK);
+      const chunkRows = await db
+        .selectDistinct({ skuId: salesForecastMonthly.skuId })
+        .from(salesForecastMonthly)
+        .where(
+          and(
+            eq(salesForecastMonthly.versionId, formalPublishedVersionId),
+            inArray(salesForecastMonthly.skuId, chunk),
+            eq(salesForecastMonthly.station, station),
+            preferRegion ? ne(salesForecastMonthly.salesRegion, 'ALL') : undefined,
+          ),
+        );
+      for (const row of chunkRows) {
+        formalVersionSkuIds.add(row.skuId);
+      }
+    }
+  }
+
   // 新主路径不回退遗留 sales_region='ALL'（迁移前全站口径仅只读查看）
-  return pickLatestPublishedVersionPerSku(rows);
+  return pickPublishedVersionStrategy({
+    formalPublishedVersionId,
+    mosaicBySku,
+    formalVersionSkuIds,
+    skuIds,
+  });
 }
 
 export async function resolvePublishedVersionIdForSku(

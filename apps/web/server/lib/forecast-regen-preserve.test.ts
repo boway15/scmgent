@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  assembleForecastMonthlyInsertRow,
   buildForecastRegenTouchedKey,
   buildSystemOnlyForecastUpdate,
   classifyRegenStaleRow,
@@ -21,6 +22,49 @@ describe('SYSTEM_FORECAST_UPDATE_KEYS', () => {
   it('never includes calibration fields', () => {
     assert.equal(SYSTEM_FORECAST_UPDATE_KEYS.includes('manualDailyAvg'), false);
     assert.equal(SYSTEM_FORECAST_UPDATE_KEYS.includes('adjustReason'), false);
+  });
+});
+
+describe('assembleForecastMonthlyInsertRow', () => {
+  it('includes versionId with system patch', () => {
+    const system = buildSystemOnlyForecastUpdate({
+      forecastDailyAvg: '3',
+      baselineDailyAvg: '2',
+    });
+    const row = assembleForecastMonthlyInsertRow(
+      {
+        skuId: 'sku-1',
+        station: 'ALL',
+        salesRegion: 'US',
+        platform: 'AMAZON',
+        forecastYear: 2026,
+        month: 3,
+        versionId: 'ver-9',
+      },
+      system,
+    );
+    assert.equal(row.versionId, 'ver-9');
+    assert.equal(row.forecastDailyAvg, '3');
+    assert.equal('manualDailyAvg' in row, false);
+  });
+
+  it('rejects missing versionId', () => {
+    assert.throws(
+      () =>
+        assembleForecastMonthlyInsertRow(
+          {
+            skuId: 'sku-1',
+            station: 'ALL',
+            salesRegion: 'US',
+            platform: 'AMAZON',
+            forecastYear: 2026,
+            month: 3,
+            versionId: '',
+          },
+          {},
+        ),
+      /versionId/,
+    );
   });
 });
 

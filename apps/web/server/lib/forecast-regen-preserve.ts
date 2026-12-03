@@ -26,6 +26,27 @@ export const SYSTEM_FORECAST_UPDATE_KEYS = [
 
 const FORBIDDEN_FORECAST_UPDATE_KEYS = new Set(['manualDailyAvg', 'adjustReason']);
 
+export type ForecastMonthlyInsertIdentity = {
+  skuId: string;
+  station: string;
+  salesRegion: string;
+  platform: string;
+  forecastYear: number;
+  month: number;
+  versionId: string;
+};
+
+/** INSERT 行 = 身份列 + 系统 patch（patch 不含 versionId，由 identity 携带）。 */
+export function assembleForecastMonthlyInsertRow(
+  identity: ForecastMonthlyInsertIdentity,
+  systemPatch: Record<string, unknown>,
+): ForecastMonthlyInsertIdentity & Record<string, unknown> {
+  if (!identity.versionId?.trim()) {
+    throw new Error('forecast monthly insert requires versionId');
+  }
+  return { ...identity, ...systemPatch };
+}
+
 export function buildSystemOnlyForecastUpdate<T extends Record<string, unknown>>(values: T) {
   for (const key of Object.keys(values)) {
     if (FORBIDDEN_FORECAST_UPDATE_KEYS.has(key)) {

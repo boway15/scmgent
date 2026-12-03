@@ -60,6 +60,7 @@ import { horizonBandFromIndex } from './forecast-horizon-band.js';
 import { FORECAST_HORIZON_MONTHS } from './forecast-limits.js';
 import { resolveBaselineGenerationAsOf } from './forecast-start-month.js';
 import {
+  assembleForecastMonthlyInsertRow,
   buildForecastRegenTouchedKey,
   buildSystemOnlyForecastUpdate,
   buildZeroSystemForecastRowPatch,
@@ -2676,15 +2677,20 @@ async function upsertForecastMonthlyRow(input: ForecastMonthlyDraft, context?: F
     return;
   }
 
-  await db.insert(salesForecastMonthly).values({
-    skuId: input.skuId,
-    station: input.station,
-    salesRegion: input.salesRegion,
-    platform: input.platform,
-    forecastYear: input.forecastYear,
-    month: input.month,
-    ...values,
-  });
+  await db.insert(salesForecastMonthly).values(
+    assembleForecastMonthlyInsertRow(
+      {
+        skuId: input.skuId,
+        station: input.station,
+        salesRegion: input.salesRegion,
+        platform: input.platform,
+        forecastYear: input.forecastYear,
+        month: input.month,
+        versionId: input.versionId,
+      },
+      values,
+    ),
+  );
   if (context?.regenSummary) {
     context.regenSummary.inserted++;
   }

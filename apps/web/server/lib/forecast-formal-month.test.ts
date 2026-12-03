@@ -39,4 +39,20 @@ describe('decideFormalGenerateAction', () => {
     assert.equal(result.action, 'require_unpublish');
     assert.equal(result.versionId, 'v1');
   });
+
+  it('throws on unexpected version status', () => {
+    assert.throws(
+      () =>
+        decideFormalGenerateAction({
+          startMonth: '2026-12',
+          existing: { id: 'v1', status: 'landing', startMonth: '2026-12' },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /状态异常/);
+        assert.match(err.message, /landing/);
+        return true;
+      },
+    );
+  });
 });

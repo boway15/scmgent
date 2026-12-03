@@ -1,4 +1,4 @@
-import { and, eq, ne } from 'drizzle-orm';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { db, salesForecastVersions } from '@scm/db';
 import { isForecastStartMonthBacktest } from './forecast-start-month.js';
 
@@ -21,7 +21,9 @@ export function decideFormalGenerateAction(input: {
       message: `开始月 ${input.startMonth} 已有已发布正式版，请先撤回后再修改`,
     };
   }
-  return { action: 'create' };
+  throw new Error(
+    `开始月 ${input.startMonth} 存在状态异常的正式版（status=${input.existing.status}，id=${input.existing.id}），无法继续生成`,
+  );
 }
 
 export async function findActiveFormalVersionByStartMonth(startMonth: string) {
@@ -33,6 +35,14 @@ export async function findActiveFormalVersionByStartMonth(startMonth: string) {
         eq(salesForecastVersions.startMonth, startMonth),
         ne(salesForecastVersions.status, 'archived'),
       ),
+    )
+    .orderBy(
+      sql`CASE ${salesForecastVersions.status}
+        WHEN 'draft' THEN 0
+        WHEN 'published' THEN 1
+        ELSE 2
+      END`,
+      desc(salesForecastVersions.updatedAt),
     )
     .limit(1);
   return row ?? null;

@@ -67,3 +67,30 @@ export function assertFormalFullScopeAllowed(input: {
   if (input.projectGroups?.some((g) => g.trim())) return false;
   return true;
 }
+
+/** 新建正式草稿须全量；向已有草稿写入单 SKU（targetVersionId）不受此限 */
+export function shouldRejectFormalPartialBaselineGenerate(input: {
+  targetVersionId?: string | null;
+  startMonth: string;
+  skuCode?: string | null;
+  projectGroups?: string[] | null;
+  now?: Date;
+}): boolean {
+  if (input.targetVersionId?.trim()) return false;
+  return !assertFormalFullScopeAllowed({
+    startMonth: input.startMonth,
+    skuCode: input.skuCode,
+    projectGroups: input.projectGroups,
+    now: input.now,
+  });
+}
+
+/** 正式月开始月不可走 merge-to-published；回测月返回 null（允许沿用原逻辑） */
+export function formalMonthMergeToPublishedBlockMessage(
+  startMonth: string | null | undefined,
+  now = new Date(),
+): string | null {
+  const month = startMonth?.trim();
+  if (!month || !isFormalForecastStartMonth(month, now)) return null;
+  return '正式月度草稿请使用撤回后编辑并发布，不支持合入已发布基线';
+}

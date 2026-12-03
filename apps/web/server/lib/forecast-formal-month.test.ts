@@ -4,6 +4,8 @@ import {
   isFormalForecastStartMonth,
   decideFormalGenerateAction,
   assertFormalFullScopeAllowed,
+  shouldRejectFormalPartialBaselineGenerate,
+  formalMonthMergeToPublishedBlockMessage,
 } from './forecast-formal-month.js';
 
 describe('isFormalForecastStartMonth', () => {
@@ -71,4 +73,43 @@ it('formal month rejects partial sku scope at policy layer', () => {
     assertFormalFullScopeAllowed({ startMonth: '2026-12', now: new Date('2026-12-03T00:00:00Z') }),
     true,
   );
+});
+
+describe('shouldRejectFormalPartialBaselineGenerate', () => {
+  const now = new Date('2026-12-03T00:00:00Z');
+
+  it('rejects partial SKU when creating new formal baseline', () => {
+    assert.equal(
+      shouldRejectFormalPartialBaselineGenerate({
+        startMonth: '2026-12',
+        skuCode: 'DJ1',
+        now,
+      }),
+      true,
+    );
+  });
+
+  it('allows partial SKU rewrite into existing formal draft', () => {
+    assert.equal(
+      shouldRejectFormalPartialBaselineGenerate({
+        targetVersionId: 'draft-1',
+        startMonth: '2026-12',
+        skuCode: 'DJ1',
+        now,
+      }),
+      false,
+    );
+  });
+});
+
+describe('formalMonthMergeToPublishedBlockMessage', () => {
+  const now = new Date('2026-12-03T00:00:00Z');
+
+  it('blocks formal start months', () => {
+    assert.ok(formalMonthMergeToPublishedBlockMessage('2026-12', now));
+  });
+
+  it('allows backtest start months', () => {
+    assert.equal(formalMonthMergeToPublishedBlockMessage('2026-11', now), null);
+  });
 });

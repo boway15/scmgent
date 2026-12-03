@@ -14,6 +14,7 @@ import { parseBaselinePlatformFromVersionName } from './forecast-version-label.j
 import { invalidateAlertActionCache } from './alert-action-index.js';
 import { invalidatePlanningDemandSourceCache } from './planning-demand-source.js';
 import { isForecastStartMonthBacktest } from './forecast-start-month.js';
+import { formalMonthMergeToPublishedBlockMessage } from './forecast-formal-month.js';
 
 export const FORECAST_BACKTEST_REPLENISHMENT_BLOCKED_MESSAGE =
   '历史回测版本（开始月早于当月）仅供准确率复盘，不可发布或合入补货基线';
@@ -233,23 +234,35 @@ export async function publishForecastVersion(versionId: string, publishedBy: str
   if (version.status !== 'draft') throw new Error('Only draft versions can be published');
   assertForecastVersionEligibleForReplenishment(version.startMonth);
 
-  if (version.startMonth?.trim()) {
-    await archiveOtherPublishedForStartMonth(version.startMonth.trim(), versionId);
-  }
-
-  const [published] = await db
-    .update(salesForecastVersions)
-    .set({
-      status: 'published',
-      publishedBy,
-      publishedAt: new Date(),
-      updatedAt: new Date(),
-    })
-    .where(eq(salesForecastVersions.id, versionId))
-    .returning();
+  const publishedAt = new Date();
+  const [published] = await db.transaction(async (tx) => {
+    const startMonth = version.startMonth?.trim();
+    if (startMonth) {
+      await tx
+        .update(salesForecastVersions)
+        .set({ status: 'archived', updatedAt: publishedAt })
+        .where(
+          and(
+            eq(salesForecastVersions.startMonth, startMonth),
+            eq(salesForecastVersions.status, 'published'),
+            ne(salesForecastVersions.id, versionId),
+          ),
+        );
+    }
+    return tx
+      .update(salesForecastVersions)
+      .set({
+        status: 'published',
+        publishedBy,
+        publishedAt,
+        updatedAt: publishedAt,
+      })
+      .where(eq(salesForecastVersions.id, versionId))
+      .returning();
+  });
 
   invalidateForecastDownstreamCaches();
-  return published;
+  return published[0]!;
 }
 
 export async function archiveForecastVersion(versionId: string) {
@@ -286,6 +299,10 @@ export async function mergeDraftIntoPrimaryPublished(
   }
   if (draft.status !== 'draft') {
     throw Object.assign(new Error('仅草稿版本可合入已发布基线'), { status: 400 as const });
+  }
+  const mergeBlock = formalMonthMergeToPublishedBlockMessage(draft.startMonth);
+  if (mergeBlock) {
+    throw Object.assign(new Error(mergeBlock), { status: 409 as const });
   }
   assertForecastVersionEligibleForReplenishment(draft.startMonth);
 

@@ -823,22 +823,20 @@ export async function clearForecastVersionCalibrations(input: {
   }
 
   const now = new Date();
-  const idQuery = needsSkuJoin
-    ? db
-        .select({ id: salesForecastMonthly.id })
-        .from(salesForecastMonthly)
-        .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-    : db.select({ id: salesForecastMonthly.id }).from(salesForecastMonthly);
-  const targetIds = (await idQuery.where(where)).map((row) => row.id);
-  if (targetIds.length > 0) {
-    await db
-      .update(salesForecastMonthly)
-      .set({
-        manualDailyAvg: null,
-        adjustReason: null,
-        updatedAt: now,
-      })
-      .where(inArray(salesForecastMonthly.id, targetIds));
+  const clearPatch = {
+    manualDailyAvg: null,
+    adjustReason: null,
+    updatedAt: now,
+  };
+  if (needsSkuJoin) {
+    const idSubquery = db
+      .select({ id: salesForecastMonthly.id })
+      .from(salesForecastMonthly)
+      .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+      .where(where!);
+    await db.update(salesForecastMonthly).set(clearPatch).where(inArray(salesForecastMonthly.id, idSubquery));
+  } else {
+    await db.update(salesForecastMonthly).set(clearPatch).where(where!);
   }
 
   return {

@@ -90,7 +90,8 @@ import {
   resolveForecastStartMonthAsOf,
 } from '../lib/forecast-start-month.js';
 import {
-  assertFormalFullScopeAllowed,
+  formalMonthMergeToPublishedBlockMessage,
+  shouldRejectFormalPartialBaselineGenerate,
   isFormalForecastStartMonth,
   resolveFormalGenerateAction,
 } from '../lib/forecast-formal-month.js';
@@ -547,7 +548,8 @@ salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data
   let taskProjectGroups = projectGroups.length ? projectGroups : undefined;
 
   if (
-    !assertFormalFullScopeAllowed({
+    shouldRejectFormalPartialBaselineGenerate({
+      targetVersionId,
       startMonth: effectiveStartMonth,
       skuCode,
       projectGroups: taskProjectGroups,
@@ -1961,6 +1963,10 @@ salesForecastRoutes.post(
       return c.json({ message: 'Validation failed', issues: validation.issues }, 400);
     }
     try {
+      const draft = await getForecastVersionById(versionId);
+      if (!draft) return c.json({ message: '预测版本不存在' }, 404);
+      const mergeBlock = formalMonthMergeToPublishedBlockMessage(draft.startMonth);
+      if (mergeBlock) return c.json({ message: mergeBlock }, 409);
       const result = await mergeDraftIntoPrimaryPublished(versionId, user.id);
       await writeAuditLog(c, {
         action: 'forecast_version.merge_to_published',

@@ -42,12 +42,8 @@ export function horizonFiltersToCalibrationClear(
 
   if (filters.projectGroups?.length) out.projectGroups = [...filters.projectGroups];
 
-  if (filters.pendingCalibration) {
-    out.profileSegment = 'T99';
-  } else {
-    const profileSegment = filters.profileSegment?.trim();
-    if (profileSegment) out.profileSegment = profileSegment;
-  }
+  const profileSegment = filters.profileSegment?.trim();
+  if (profileSegment) out.profileSegment = profileSegment;
 
   return Object.keys(out).length > 0 ? out : undefined;
 }

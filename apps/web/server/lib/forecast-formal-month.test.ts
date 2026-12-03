@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isFormalForecastStartMonth,
   decideFormalGenerateAction,
+  assertFormalFullScopeAllowed,
 } from './forecast-formal-month.js';
 
 describe('isFormalForecastStartMonth', () => {
@@ -55,4 +56,19 @@ describe('decideFormalGenerateAction', () => {
       },
     );
   });
+});
+
+it('formal month rejects partial sku scope at policy layer', () => {
+  assert.equal(
+    assertFormalFullScopeAllowed({ startMonth: '2026-12', skuCode: 'DJ1', now: new Date('2026-12-03T00:00:00Z') }),
+    false,
+  );
+  assert.equal(
+    assertFormalFullScopeAllowed({ startMonth: '2026-12', projectGroups: ['G1'], now: new Date('2026-12-03T00:00:00Z') }),
+    false,
+  );
+  assert.equal(
+    assertFormalFullScopeAllowed({ startMonth: '2026-12', now: new Date('2026-12-03T00:00:00Z') }),
+    true,
+  );
 });

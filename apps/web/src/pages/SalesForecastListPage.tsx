@@ -94,6 +94,13 @@ export function SalesForecastListPage() {
   const [generationSummary, setGenerationSummary] = useState<string | null>(null);
   const [excludeAccessories, setExcludeAccessories] = useState(true);
   const isBacktestStartMonth = generationStartMonth < formatForecastStartMonth();
+  const isFormalStartMonth = !isBacktestStartMonth;
+
+  useEffect(() => {
+    if (!isFormalStartMonth) return;
+    setGenerationProjectGroups([]);
+    setGenerationSkuCode('');
+  }, [isFormalStartMonth, generationStartMonth]);
   const generationSkuCodes = useMemo(
     () => splitGenerationSkuCodes(generationSkuCode),
     [generationSkuCode],
@@ -208,8 +215,11 @@ export function SalesForecastListPage() {
     mutationFn: async () => {
       setBaselineProgress(null);
       const initial = await api.generateSalesForecastBaseline({
-        projectGroups: generationProjectGroups.length ? generationProjectGroups : undefined,
-        skuCode: generationSkuCode.trim() || undefined,
+        projectGroups:
+          isBacktestStartMonth && generationProjectGroups.length
+            ? generationProjectGroups
+            : undefined,
+        skuCode: isBacktestStartMonth && generationSkuCode.trim() ? generationSkuCode.trim() : undefined,
         monthCount: FORECAST_HORIZON_MONTHS,
         startMonth: generationStartMonth,
         excludeAccessories,
@@ -258,6 +268,19 @@ export function SalesForecastListPage() {
     },
     onSuccess: async (data) => {
       setBaselineProgress(null);
+      if ('action' in data && data.action === 'open_existing') {
+        setGenerationSummary(`已打开 ${generationStartMonth} 正式月现有草稿（未重复生成）`);
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
+          qc.invalidateQueries({ queryKey: ['sales-forecast-version'] }),
+        ]);
+        navigate(
+          `/data/forecast/${data.version.id}${buildForecastVersionDetailSearch({
+            view: 'review',
+          })}`,
+        );
+        return;
+      }
       const rowInfo = `${data.forecastRows.toLocaleString()} 行预测`;
       const platformInfo = data.platformsGenerated?.length
         ? `（${data.platformsGenerated.length} 个平台）`
@@ -418,22 +441,33 @@ export function SalesForecastListPage() {
               </details>
               <div className="flex flex-wrap items-end gap-2">
                 <label className="w-56 shrink-0 space-y-1 text-sm">
-                  <span className="text-text-sub">项目组（可多选，不选为全部）</span>
-                  <ProjectGroupSearchSelect
-                    value={generationProjectGroups}
-                    onChange={(next) => {
-                      setGenerationProjectGroups(next);
-                      generateBaseline.reset();
-                    }}
-                    placeholder="搜索项目组…"
-                  />
+                  <span className="text-text-sub">
+                    项目组（可多选，不选为全部）
+                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
+                  </span>
+                  <div className={isFormalStartMonth ? 'pointer-events-none opacity-50' : undefined}>
+                    <ProjectGroupSearchSelect
+                      value={generationProjectGroups}
+                      onChange={(next) => {
+                        setGenerationProjectGroups(next);
+                        generateBaseline.reset();
+                      }}
+                      placeholder={isFormalStartMonth ? '正式月仅全量' : '搜索项目组…'}
+                    />
+                  </div>
                 </label>
                 <label className="w-72 shrink-0 space-y-1 text-sm">
-                  <span className="text-text-sub">SKU（可选，可多个）</span>
+                  <span className="text-text-sub">
+                    SKU（可选，可多个）
+                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
+                  </span>
                   <Input
-                    placeholder="多个用逗号或空格分隔"
+                    placeholder={
+                      isFormalStartMonth ? '正式月请全量生成' : '多个用逗号或空格分隔'
+                    }
                     className="h-9 w-full"
                     value={generationSkuCode}
+                    disabled={isFormalStartMonth}
                     onChange={(e) => {
                       setGenerationSkuCode(e.target.value);
                       generateBaseline.reset();
@@ -488,6 +522,11 @@ export function SalesForecastListPage() {
               </div>
               {isBacktestStartMonth && (
                 <p className="text-xs text-text-sub">训练数据截止至开始月之前（严格回测）</p>
+              )}
+              {isFormalStartMonth && (
+                <p className="text-xs text-text-sub">
+                  正式月（当月及未来）仅支持全平台全量生成；若该月已有草稿将直接打开，已发布则需先撤回。
+                </p>
               )}
               {baselineProgress && <p className="text-sm text-text-sub">{baselineProgress}</p>}
               {generationSummary && !generateBaseline.isPending && (

@@ -55,3 +55,15 @@ export async function resolveFormalGenerateAction(startMonth: string, now = new 
   const existing = await findActiveFormalVersionByStartMonth(startMonth);
   return decideFormalGenerateAction({ startMonth, existing });
 }
+
+export function assertFormalFullScopeAllowed(input: {
+  startMonth: string;
+  skuCode?: string | null;
+  projectGroups?: string[] | null;
+  now?: Date;
+}): boolean {
+  if (!isFormalForecastStartMonth(input.startMonth, input.now)) return true;
+  if (input.skuCode?.trim()) return false;
+  if (input.projectGroups?.some((g) => g.trim())) return false;
+  return true;
+}

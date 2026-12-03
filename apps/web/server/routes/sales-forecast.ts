@@ -86,6 +86,11 @@ import {
   parseAndValidateForecastStartMonth,
   resolveForecastStartMonthAsOf,
 } from '../lib/forecast-start-month.js';
+import {
+  assertFormalFullScopeAllowed,
+  isFormalForecastStartMonth,
+  resolveFormalGenerateAction,
+} from '../lib/forecast-formal-month.js';
 import { runDifySingleSkuForecast } from '../lib/forecast-dify-single.js';
 import { normalizeForecastExogenousInput } from '../lib/forecast-exogenous-input.js';
 import { isSalesForecastWorkflowEnabled } from '../integrations/dify.js';
@@ -535,10 +540,44 @@ salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data
     }
   }
 
+  let taskSkuCode = skuCode;
+  let taskProjectGroups = projectGroups.length ? projectGroups : undefined;
+
+  if (
+    !assertFormalFullScopeAllowed({
+      startMonth: effectiveStartMonth,
+      skuCode,
+      projectGroups: taskProjectGroups,
+    })
+  ) {
+    return c.json(
+      { message: '正式月度预测仅支持全平台全量商品；部分 SKU/项目组请用回测月或后续实验入口' },
+      400,
+    );
+  }
+
+  if (!targetVersionId && isFormalForecastStartMonth(effectiveStartMonth)) {
+    const decision = await resolveFormalGenerateAction(effectiveStartMonth);
+    if (decision.action === 'open_draft') {
+      const version = await getForecastVersionById(decision.versionId!);
+      if (!version) {
+        return c.json({ message: '开始月正式草稿不存在或已删除' }, 404);
+      }
+      return c.json({ async: false, action: 'open_existing', version });
+    }
+    if (decision.action === 'require_unpublish') {
+      return c.json({ message: decision.message, versionId: decision.versionId }, 409);
+    }
+    forceNewVersion = true;
+    existingVersionId = undefined;
+    taskSkuCode = undefined;
+    taskProjectGroups = undefined;
+  }
+
   const taskInput = {
     platform,
-    projectGroups: projectGroups.length ? projectGroups : undefined,
-    skuCode,
+    projectGroups: taskProjectGroups,
+    skuCode: taskSkuCode,
     versionName: versionName ?? autoVersionName,
     monthCount,
     startMonth: effectiveStartMonth,

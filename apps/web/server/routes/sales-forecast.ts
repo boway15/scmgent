@@ -29,6 +29,7 @@ import { countBaselineForecastPlatforms } from '../lib/forecast-platform-scope.j
 import {
   getOrCreateDraftVersion,
   publishForecastVersion,
+  unpublishForecastVersion,
   archiveForecastVersion,
   deleteDraftForecastVersion,
   listForecastVersionsPage,
@@ -1804,6 +1805,32 @@ salesForecastRoutes.post(
       user,
     });
     return c.json({ version: published, issues: validation.issues });
+  },
+);
+
+salesForecastRoutes.post(
+  '/sales-forecast-versions/:id/unpublish',
+  requireMenu('data.forecast'),
+  requireForecastWrite,
+  async (c) => {
+    const user = await getCurrentUser(c);
+    try {
+      const row = await unpublishForecastVersion(c.req.param('id'), user.id);
+      await writeAuditLog(c, {
+        action: 'sales_forecast.unpublish',
+        resourceType: 'sales_forecast_version',
+        resourceId: row.id,
+        user,
+      });
+      return c.json(row);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '撤回发布失败';
+      const status =
+        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
+          ? err.status
+          : 500;
+      return c.json({ message }, status);
+    }
   },
 );
 

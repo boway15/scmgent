@@ -1,4 +1,4 @@
-import { eq, and, desc, isNull, inArray, sql, ilike, or } from 'drizzle-orm';
+import { eq, and, desc, isNull, inArray, sql, ilike, or, ne } from 'drizzle-orm';
 import {
   db,
   salesForecastVersions,
@@ -166,6 +166,62 @@ export async function allocateUniqueDraftVersionName(
   return clampDraftVersionName(`${trimmed} · ${Date.now()}`);
 }
 
+export function buildUnpublishPatch(now = new Date()) {
+  return {
+    status: 'draft' as const,
+    publishedAt: null,
+    publishedBy: null,
+    updatedAt: now,
+  };
+}
+
+export function assertCanUnpublish(input: {
+  status: string;
+  startMonth: string | null | undefined;
+  now?: Date;
+}) {
+  if (input.status !== 'published') {
+    throw Object.assign(new Error('仅已发布正式版可撤回为草稿'), { status: 400 as const });
+  }
+  const month = input.startMonth?.trim();
+  if (!month || isForecastStartMonthBacktest(month, input.now)) {
+    throw Object.assign(new Error('仅正式月度版可撤回发布'), { status: 400 as const });
+  }
+}
+
+export async function archiveOtherPublishedForStartMonth(
+  startMonth: string,
+  exceptVersionId: string,
+) {
+  await db
+    .update(salesForecastVersions)
+    .set({ status: 'archived', updatedAt: new Date() })
+    .where(
+      and(
+        eq(salesForecastVersions.startMonth, startMonth),
+        eq(salesForecastVersions.status, 'published'),
+        ne(salesForecastVersions.id, exceptVersionId),
+      ),
+    );
+}
+
+export async function unpublishForecastVersion(versionId: string, _userId: string) {
+  const [version] = await db
+    .select()
+    .from(salesForecastVersions)
+    .where(eq(salesForecastVersions.id, versionId))
+    .limit(1);
+  if (!version) throw Object.assign(new Error('Forecast version not found'), { status: 404 as const });
+  assertCanUnpublish({ status: version.status, startMonth: version.startMonth });
+  const [row] = await db
+    .update(salesForecastVersions)
+    .set(buildUnpublishPatch())
+    .where(eq(salesForecastVersions.id, versionId))
+    .returning();
+  invalidateForecastDownstreamCaches();
+  return row;
+}
+
 export async function publishForecastVersion(versionId: string, publishedBy: string) {
   const [version] = await db
     .select()
@@ -176,6 +232,10 @@ export async function publishForecastVersion(versionId: string, publishedBy: str
   if (!version) throw new Error('Forecast version not found');
   if (version.status !== 'draft') throw new Error('Only draft versions can be published');
   assertForecastVersionEligibleForReplenishment(version.startMonth);
+
+  if (version.startMonth?.trim()) {
+    await archiveOtherPublishedForStartMonth(version.startMonth.trim(), versionId);
+  }
 
   const [published] = await db
     .update(salesForecastVersions)

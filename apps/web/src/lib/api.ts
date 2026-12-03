@@ -5293,6 +5293,11 @@ export const api = {
     }
     return res.json() as Promise<{ version: unknown; issues: unknown[] }>;
   },
+  unpublishSalesForecastVersion: (id: string) =>
+    request<{ version: unknown }>(`/api/sales-forecast-versions/${id}/unpublish`, {
+      method: 'POST',
+      body: '{}',
+    }),
   mergeSalesForecastVersionToPublished: (id: string, body?: { guardOverrideReason?: string }) =>
     request<{
       mode: 'merged' | 'published';

@@ -14,7 +14,7 @@ import {
   isForecastPipelineBusy,
 } from '@/components/ForecastVersionStatusBadge';
 import { formatForecastStartMonth, resolveHorizonPlatformScope } from '@/lib/forecast-horizon-meta';
-import { formatForecastVersionTitle, mutationErrorMessage, buildForecastVersionDetailSearch, resolveForecastExplorerPlatform } from '@/lib/forecast-version-utils';
+import { formatForecastVersionTitle, mutationErrorMessage, resolveForecastExplorerPlatform } from '@/lib/forecast-version-utils';
 import { formatTierDisplayLabel } from '@/lib/forecast-labels';
 
 type DetailView = 'data' | 'review' | 'accuracy';
@@ -27,17 +27,6 @@ const VIEW_LABEL: Record<DetailView, string> = {
 };
 
 const LIST_PAGE_SIZE = 20;
-const SKU_SCOPE_DRAFT_MAX = 50;
-
-function isSkuScopeDraft(version: {
-  versionName?: string | null;
-  stats?: { skuCount?: number };
-}): boolean {
-  const name = version.versionName ?? '';
-  if (/(^|·\s*)(单\s*)?SKU\s/.test(name) || name.includes('单 SKU ')) return true;
-  const skuCount = version.stats?.skuCount ?? 0;
-  return skuCount > 0 && skuCount <= SKU_SCOPE_DRAFT_MAX;
-}
 
 function isViewAllowed(view: DetailView, status: string): boolean {
   if (view === 'data') return true;
@@ -62,7 +51,7 @@ export function SalesForecastVersionDetailPage() {
   const [listPageSize, setListPageSize] = useState(LIST_PAGE_SIZE);
   const [guardIssues, setGuardIssues] = useState<Array<{ level: string; code: string; message: string }>>([]);
   const [guardReason, setGuardReason] = useState('');
-  const [publishAction, setPublishAction] = useState<'publish' | 'merge' | null>(null);
+  const [publishAction, setPublishAction] = useState(false);
 
   const { data: version, isLoading, isError } = useQuery({
     queryKey: ['sales-forecast-version', versionId],
@@ -182,25 +171,16 @@ export function SalesForecastVersionDetailPage() {
     enabled: activeView === 'accuracy' && Boolean(versionId),
   });
 
-  const { data: publishedPage } = useQuery({
-    queryKey: ['sales-forecast-versions', 'published-for-merge'],
-    queryFn: () =>
-      api.getSalesForecastVersions({ status: 'published', page: 1, pageSize: 100 }),
-    enabled: Boolean(versionId) && version?.status === 'draft',
-    staleTime: 30_000,
-  });
-  const publishedVersions = publishedPage?.items ?? [];
-
   const isBacktestDraft = Boolean(
     version?.status === 'draft' &&
       version.startMonth &&
       version.startMonth < formatForecastStartMonth(),
   );
-  const preferMergeToPublished =
-    Boolean(version?.status === 'draft') &&
-    !isBacktestDraft &&
-    isSkuScopeDraft(version ?? {}) &&
-    publishedVersions.some((item) => item.id !== versionId);
+  const isBacktestVersion = Boolean(
+    version?.startMonth && version.startMonth < formatForecastStartMonth(),
+  );
+  const showUnpublish =
+    version?.status === 'published' && !isBacktestVersion;
 
   const publishVersion = useMutation({
     mutationFn: (guardOverrideReason?: string) =>
@@ -214,29 +194,18 @@ export function SalesForecastVersionDetailPage() {
     },
   });
 
-  const mergeToPublished = useMutation({
-    mutationFn: (guardOverrideReason?: string) =>
-      api.mergeSalesForecastVersionToPublished(
-        versionId,
-        guardOverrideReason ? { guardOverrideReason } : {},
-      ),
-    onSuccess: async (result) => {
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
-        qc.invalidateQueries({ queryKey: ['sales-forecast-version'] }),
-        qc.invalidateQueries({ queryKey: ['sales-forecasts'] }),
-        qc.invalidateQueries({ queryKey: ['sales-forecast-review-items'] }),
-        qc.invalidateQueries({ queryKey: ['planning-demand-source'] }),
-      ]);
-      navigate(
-        `/data/forecast/${result.targetVersionId}${buildForecastVersionDetailSearch({
-          view: 'data',
-        })}`,
-      );
+  const unpublishVersion = useMutation({
+    mutationFn: () => api.unpublishSalesForecastVersion(versionId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecast-version', versionId] });
+      void qc.invalidateQueries({ queryKey: ['sales-forecasts'] });
+      void qc.invalidateQueries({ queryKey: ['planning-demand-source'] });
+      setSearchParams({ view: 'review' });
     },
   });
 
-  async function beginForecastPublish(action: 'publish' | 'merge') {
+  async function beginForecastPublish() {
     const validation = await api.validateSalesForecastVersion(versionId);
     const blocking = validation.issues.filter((issue) => issue.level === 'error');
     const guardOnly =
@@ -244,19 +213,11 @@ export function SalesForecastVersionDetailPage() {
       blocking.every((issue) => issue.code === 'aggregate_vs_seasonal_baseline');
     if (guardOnly) {
       setGuardIssues(blocking);
-      setPublishAction(action);
+      setPublishAction(true);
       return;
     }
     if (blocking.length > 0) {
       window.alert(blocking.map((issue) => issue.message).join('\n'));
-      return;
-    }
-    if (action === 'merge') {
-      if (
-        window.confirm('将本草稿中的 SKU 预测合入当前已发布生效基线，并归档本试算草稿。确定继续？')
-      ) {
-        mergeToPublished.mutate(undefined);
-      }
       return;
     }
     publishVersion.mutate(undefined);
@@ -367,8 +328,25 @@ export function SalesForecastVersionDetailPage() {
           <Link to="/data/forecast" className="text-sm text-primary hover:underline">
             返回列表
           </Link>
+          {showUnpublish ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={unpublishVersion.isPending}
+              onClick={() => {
+                if (window.confirm('撤回后补货将不再使用本版，确认？')) {
+                  unpublishVersion.mutate();
+                }
+              }}
+            >
+              {unpublishVersion.isPending ? '撤回中…' : '撤回为草稿'}
+            </Button>
+          ) : null}
         </div>
       </PageHeader>
+      {unpublishVersion.isError ? (
+        <p className="text-sm text-destructive">{mutationErrorMessage(unpublishVersion.error)}</p>
+      ) : null}
 
       {pipelineBusy ? (
         <div className="rounded-md border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-sm text-violet-950 dark:text-violet-100">
@@ -425,7 +403,7 @@ export function SalesForecastVersionDetailPage() {
           <CardContent className="space-y-4 py-4">
             {isBacktestDraft ? (
               <p className="text-sm text-text-sub">
-                开始月早于当月，本草稿仅供准确率复盘，不可发布或合入补货基线。
+                开始月早于当月，本草稿仅供准确率复盘，不可发布，不占用正式月名额。
               </p>
             ) : null}
             {publishAction ? (
@@ -446,56 +424,31 @@ export function SalesForecastVersionDetailPage() {
                 <div className="flex gap-2">
                   <Button
                     size="sm"
-                    disabled={!guardReason.trim() || publishVersion.isPending || mergeToPublished.isPending}
+                    disabled={!guardReason.trim() || publishVersion.isPending}
                     onClick={() => {
                       const reason = guardReason.trim();
-                      if (publishAction === 'merge') mergeToPublished.mutate(reason);
-                      else publishVersion.mutate(reason);
-                      setPublishAction(null);
+                      publishVersion.mutate(reason);
+                      setPublishAction(false);
                     }}
                   >
                     确认放行并继续
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => setPublishAction(null)}>
+                  <Button size="sm" variant="outline" onClick={() => setPublishAction(false)}>
                     取消
                   </Button>
                 </div>
               </div>
             ) : null}
             <div className="flex flex-wrap items-center gap-2">
-              {preferMergeToPublished ? (
-                <>
-                  <Button
-                    size="sm"
-                    disabled={mergeToPublished.isPending || publishVersion.isPending}
-                    onClick={() => {
-                      void beginForecastPublish('merge');
-                    }}
-                  >
-                    {mergeToPublished.isPending ? '合入中…' : '合入当前生效预测'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={publishVersion.isPending || mergeToPublished.isPending}
-                    onClick={() => {
-                      void beginForecastPublish('publish');
-                    }}
-                  >
-                    {publishVersion.isPending ? '发布中…' : '作为独立版本发布'}
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  size="sm"
-                  disabled={isBacktestDraft || publishVersion.isPending}
-                  onClick={() => {
-                    void beginForecastPublish('publish');
-                  }}
-                >
-                  {publishVersion.isPending ? '发布中…' : '发布草稿'}
-                </Button>
-              )}
+              <Button
+                size="sm"
+                disabled={isBacktestDraft || publishVersion.isPending}
+                onClick={() => {
+                  void beginForecastPublish();
+                }}
+              >
+                {publishVersion.isPending ? '发布中…' : '发布草稿'}
+              </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -518,20 +471,10 @@ export function SalesForecastVersionDetailPage() {
                 查看全部数据明细
               </Button>
             </div>
-            {mergeToPublished.isSuccess && (
-              <p className="text-sm text-primary">
-                {mergeToPublished.data.mode === 'merged'
-                  ? `已合入生效基线：${mergeToPublished.data.mergedSkuCount} 个 SKU / ${mergeToPublished.data.mergedForecastRows} 行`
-                  : '当前无已发布基线，已将本草稿直接发布为生效版本'}
-              </p>
-            )}
             {publishVersion.isError && (
               <pre className="whitespace-pre-wrap rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                 {mutationErrorMessage(publishVersion.error)}
               </pre>
-            )}
-            {mergeToPublished.isError && (
-              <p className="text-sm text-destructive">{mutationErrorMessage(mergeToPublished.error)}</p>
             )}
             {deleteDraftVersion.isError && (
               <p className="text-sm text-destructive">{mutationErrorMessage(deleteDraftVersion.error)}</p>

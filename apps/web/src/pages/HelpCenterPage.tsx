@@ -15,7 +15,7 @@ const SECTIONS: HelpSection[] = [
     body: (
       <>
         <p>
-          本平台面向<strong>跨境家具供应链</strong>，覆盖商品主数据、多仓库存、安全库存与补货预测、PMC 下单计划、FOB 分账及本地 AI 助手。
+          本平台面向<strong>跨境家具供应链</strong>，覆盖商品主数据、多仓库存、安全库存与备货预测、PMC 下单计划、FOB 分账及本地 AI 助手。
           本地开发完成后可通过 ZIP 导入飞书妙搭运行。
         </p>
         <p className="mt-2 text-text-sub">
@@ -50,8 +50,10 @@ const SECTIONS: HelpSection[] = [
           ：手工维护或点击「本地计算」生成 ROP/EOQ。
         </li>
         <li>
-          手动触发补货预测（需 CRON 权限）：<code className="rounded bg-muted px-1">POST /api/tasks/replenishment-forecast</code>，随后在{' '}
-          <Link to="/pmc/suggestions" className="text-primary hover:underline">补货建议</Link> 导出清单，在迅捷 ERP 下单。
+          在{' '}
+          <Link to="/inventory/alerts" className="text-primary hover:underline">库存概览</Link>
+          勾选 SKU 后批量加入备货，再到{' '}
+          <Link to="/pmc/suggestions" className="text-primary hover:underline">备货建议</Link> 导出清单，在迅捷 ERP 下单。
         </li>
         <li>
           <Link to="/procurement/follow-up" className="text-primary hover:underline">采购跟单</Link>
@@ -84,7 +86,7 @@ const SECTIONS: HelpSection[] = [
             </tr>
             <tr className="border-b border-border/60">
               <td className="p-2">PMC 计划员</td>
-              <td className="p-2 text-text-sub">补货建议、PMC 计划、各页导入</td>
+              <td className="p-2 text-text-sub">备货建议、PMC 计划、各页导入</td>
             </tr>
             <tr className="border-b border-border/60">
               <td className="p-2">仓库员</td>
@@ -125,7 +127,7 @@ const SECTIONS: HelpSection[] = [
     title: '5. 补货亮灯机制',
     body: (
       <>
-        <p>每个 SKU 可设置补货亮灯，控制自动补货建议是否生成：</p>
+        <p>每个 SKU 可设置备货亮灯，影响库存概览里的建议备货。备货清单不再每日自动生成，需在库存概览勾选后加入。</p>
         <table className="mt-3 w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-text-sub">
@@ -138,17 +140,17 @@ const SECTIONS: HelpSection[] = [
             <tr className="border-b border-border/60">
               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" /> 红灯</td>
               <td className="p-2">必补 SKU</td>
-              <td className="p-2 text-text-sub">有效库存低于 ROP 时必须生成补货建议</td>
+              <td className="p-2 text-text-sub">有效库存低于 ROP 时，库存概览计入建议备货</td>
             </tr>
             <tr className="border-b border-border/60">
               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-400" /> 黄灯</td>
               <td className="p-2">联动 SKU</td>
-              <td className="p-2 text-text-sub">仅当同 SPU 下有红灯 SKU 也需补货时才建议补货（如沙发不同颜色）</td>
+              <td className="p-2 text-text-sub">仅当同 SPU 下有红灯 SKU 也需备货时才建议备货（如沙发不同颜色）</td>
             </tr>
             <tr>
               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> 绿灯</td>
               <td className="p-2">不补 SKU</td>
-              <td className="p-2 text-text-sub">不参与自动补货建议（仍可记录缺货预警）</td>
+              <td className="p-2 text-text-sub">不计入建议备货（仍可记录缺货预警）</td>
             </tr>
           </tbody>
         </table>
@@ -176,7 +178,7 @@ const SECTIONS: HelpSection[] = [
           <strong>缺货预警</strong>：每日任务检测（或手动触发 <code className="rounded bg-muted px-1">POST /api/tasks/stock-alert</code>），支持飞书群推送（需配置环境变量）。
         </li>
         <li>
-          <strong>补货建议</strong>：采纳后按商家合并到 PMC 草稿计划（网络需求，出货时在发运单定目的仓）。
+          <strong>备货建议</strong>：只从库存概览加入，不随每日任务自动生成。导出后可在迅捷下单。
         </li>
       </ul>
     ),
@@ -241,6 +243,8 @@ const SECTIONS: HelpSection[] = [
           PMC 在{' '}
           <Link to="/data/forecast" className="text-primary hover:underline">销售预测</Link>
           生成<strong>草稿版本</strong>后，运营可在「复核与发布 → 复核数据矩阵」中确认或调整预测；发布后补货与需求计划读取<strong>已发布版本</strong>。
+          每个正式开始月（当月及未来）原则上<strong>仅保留一版已发布正式预测</strong>；若需调整须先「撤回为草稿」再重算或校准后重新发布。
+          开始月早于当月的<strong>回测草稿</strong>仅供准确率复盘，不可发布，<strong>不占用正式月名额</strong>。
         </p>
         <h3 className="mt-4 font-medium text-text-main">推荐协作流程</h3>
         <ol className="mt-2 list-decimal space-y-2 pl-5 text-text-sub">
@@ -330,8 +334,8 @@ const SECTIONS: HelpSection[] = [
           <dd className="mt-1 text-text-sub">按 F12 查看控制台报错；Docker 模式改代码后需 <code className="rounded bg-muted px-1">pnpm docker:up</code> 重新构建，并 Ctrl+F5 强刷。</dd>
         </div>
         <div>
-          <dt className="font-medium text-text-main">补货建议为空？</dt>
-          <dd className="mt-1 text-text-sub">确认已有销售历史与安全库存；检查 SKU 是否为绿灯；黄灯需同 SPU 红灯 SKU 低于 ROP。</dd>
+          <dt className="font-medium text-text-main">备货建议为空？</dt>
+          <dd className="mt-1 text-text-sub">每日任务不再写入备货清单。请到库存概览勾选 SKU，批量加入备货。</dd>
         </div>
         <div>
           <dt className="font-medium text-text-main">菜单看不到某功能？</dt>

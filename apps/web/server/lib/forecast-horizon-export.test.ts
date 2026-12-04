@@ -63,6 +63,7 @@ function sampleRow(overrides: Partial<ForecastHorizonRow> = {}): ForecastHorizon
       },
     ],
     currentMonthActualDailyAvg: null,
+    closedMonthActualDailyAvg: {},
     ...overrides,
   };
 }
@@ -141,6 +142,51 @@ describe('forecast-horizon-export', () => {
     assert.match(lines[2]!, /,10\.00,10\.00,,,$/);
     assert.equal(csv.includes('历史'), false);
     assert.equal(csv.includes('99.00'), false);
+  });
+
+  it('buildForecastHorizonDetailCsv writes the closed-month actual on past months', () => {
+    const now = new Date();
+    const shanghaiParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+    }).formatToParts(now);
+    const values = Object.fromEntries(shanghaiParts.map((part) => [part.type, part.value]));
+    const currentYear = Number(values.year);
+    const currentMonth = Number(values.month);
+    const previous = new Date(Date.UTC(currentYear, currentMonth - 2, 1));
+    const prevLabel = `${previous.getUTCFullYear()}-${String(previous.getUTCMonth() + 1).padStart(2, '0')}`;
+    const currentLabel = `${values.year}-${values.month}`;
+    const baseMonth = sampleRow().months[0]!;
+    const row = sampleRow({
+      currentMonthActualDailyAvg: 10,
+      closedMonthActualDailyAvg: { [prevLabel]: 8.5 },
+      months: [
+        {
+          ...baseMonth,
+          id: 'm-past',
+          forecastYear: previous.getUTCFullYear(),
+          month: previous.getUTCMonth() + 1,
+          monthLabel: prevLabel,
+        },
+        {
+          ...baseMonth,
+          id: 'm-current',
+          forecastYear: currentYear,
+          month: currentMonth,
+          monthLabel: currentLabel,
+        },
+      ],
+    });
+    const { csv } = buildForecastHorizonDetailCsv({
+      horizon: [{ monthLabel: prevLabel }, { monthLabel: currentLabel }],
+      historyHorizon: [],
+      items: [row],
+    });
+    const lines = csv.replace(/^\uFEFF/, '').split('\r\n');
+    assert.match(lines[1]!, new RegExp(`,"=""${prevLabel}""",`));
+    assert.match(lines[1]!, /,10\.00,10\.00,,8\.50,$/);
+    assert.match(lines[2]!, /,10\.00,10\.00,,10\.00,$/);
   });
 
   it('buildForecastHorizonDetailCsv leaves a blank cell when current-month actual is null', () => {

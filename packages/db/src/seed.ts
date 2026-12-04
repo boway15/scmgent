@@ -85,7 +85,7 @@ const MENU_SEEDS: MenuSeed[] = [
     sortOrder: 20,
     isLeaf: false,
     children: [
-      { code: 'pmc.suggestion', name: '补货建议', path: '/pmc/suggestions', sortOrder: 10, isLeaf: true },
+      { code: 'pmc.suggestion', name: '备货建议', path: '/pmc/suggestions', sortOrder: 10, isLeaf: true },
       {
         code: 'pmc.transfer_suggestion',
         name: '调拨建议',
@@ -111,7 +111,7 @@ const MENU_SEEDS: MenuSeed[] = [
   },
   {
     code: 'quality',
-    name: '质检',
+    name: '质检验货',
     icon: 'ClipboardCheck',
     sortOrder: 24,
     isLeaf: false,
@@ -127,7 +127,7 @@ const MENU_SEEDS: MenuSeed[] = [
   },
   {
     code: 'logistics',
-    name: '物流',
+    name: '物流订单',
     icon: 'Ship',
     sortOrder: 26,
     isLeaf: false,
@@ -138,6 +138,13 @@ const MENU_SEEDS: MenuSeed[] = [
         icon: 'Receipt',
         path: '/logistics/fob-settlement',
         sortOrder: 10,
+        isLeaf: true,
+      },
+      {
+        code: 'logistics.exception_push',
+        name: '异常订单',
+        path: '/logistics/exception-push',
+        sortOrder: 20,
         isLeaf: true,
       },
     ],
@@ -248,7 +255,11 @@ const SUPPLY_MENU_CODES = [
 
 const QUALITY_MENU_CODES = ['quality', 'quality.reinspection'] as const;
 
-const LOGISTICS_MENU_CODES = ['logistics', 'logistics.fob_settlement'] as const;
+const LOGISTICS_MENU_CODES = [
+  'logistics',
+  'logistics.fob_settlement',
+  'logistics.exception_push',
+] as const;
 
 const ASSISTANT_MENU_CODES = ['assistant', 'ai.chat', 'cs.quality', 'intel.news'] as const;
 

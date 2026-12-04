@@ -1,233 +1,131 @@
-### Task 1: 国内事实与天数纯函数
+﻿### Task 1: 正式月查找与创建门禁
 
 **Files:**
-- Create: `apps/web/server/lib/inventory-sales-domestic.ts`
-- Test: `apps/web/server/lib/inventory-sales-domestic.test.ts`
+- Create: `apps/web/server/lib/forecast-formal-month.ts`
+- Create: `apps/web/server/lib/forecast-formal-month.test.ts`
+- Modify: `apps/web/server/lib/forecast-start-month.ts`（复用 `isForecastStartMonthBacktest` / `formatForecastStartMonth`）
 
 **Interfaces:**
-- Consumes: 无
+- Consumes: `isForecastStartMonthBacktest(startMonth, now?)`, `formatForecastStartMonth(now?)`
 - Produces:
-  - `buildDomesticSkuFact(input) => DomesticSkuFact | null`
-  - `summarizeDomesticSkuFacts(facts) => DomesticOverviewNumbers`
-  - `inactiveDomesticOverview() => DomesticOverviewNumbers`
-  - `isDomesticOverviewApplicable(filters) => boolean`
-  - `DomesticSkuFact`、`DomesticOverviewNumbers`、`DomesticSkuFilter`
+  - `isFormalForecastStartMonth(startMonth: string, now?: Date): boolean`
+  - `findActiveFormalVersionByStartMonth(startMonth: string): Promise<VersionRow | null>`（非 archived）
+  - `resolveFormalGenerateAction(input: { startMonth: string; now?: Date }): Promise<{ action: 'create' | 'open_draft' | 'require_unpublish'; version?: VersionRow; message?: string }>`
 
 - [ ] **Step 1: Write the failing test**
 
-Create `apps/web/server/lib/inventory-sales-domestic.test.ts`:
-
 ```ts
-import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import {
-  buildDomesticSkuFact,
-  inactiveDomesticOverview,
-  isDomesticOverviewApplicable,
-  summarizeDomesticSkuFacts,
-} from './inventory-sales-domestic.js';
+  isFormalForecastStartMonth,
+  decideFormalGenerateAction,
+} from './forecast-formal-month.js';
 
-describe('buildDomesticSkuFact', () => {
-  it('keeps network sales and drops zero qty', () => {
-    const fact = buildDomesticSkuFact({
-      skuId: 'sku-1',
-      skuCode: 'SKU-001',
-      productScope: 'goods',
-      lifecycle: null,
-      salesCountry: 'US',
-      qtyDomesticUnshipped: 15,
-      networkSales30d: 90,
-    });
-    assert.deepEqual(fact, {
-      skuId: 'sku-1',
-      skuCode: 'SKU-001',
-      productScope: 'goods',
-      lifecycle: null,
-      salesCountry: 'US',
-      qtyDomesticUnshipped: 15,
-      networkSales30d: 90,
-    });
-    assert.equal(
-      buildDomesticSkuFact({
-        skuId: 'sku-0',
-        skuCode: 'SKU-000',
-        productScope: 'goods',
-        lifecycle: '在售',
-        salesCountry: null,
-        qtyDomesticUnshipped: 0,
-        networkSales30d: 90,
-      }),
-      null,
+describe('isFormalForecastStartMonth', () => {
+  it('treats current and future start months as formal', () => {
+    const now = new Date('2026-12-03T04:00:00.000Z');
+    assert.equal(isFormalForecastStartMonth('2026-12', now), true);
+    assert.equal(isFormalForecastStartMonth('2026-11', now), false);
+  });
+});
+
+describe('decideFormalGenerateAction', () => {
+  it('creates when none exists', () => {
+    assert.deepEqual(
+      decideFormalGenerateAction({ startMonth: '2026-12', existing: null }),
+      { action: 'create' },
     );
   });
-});
 
-describe('summarizeDomesticSkuFacts', () => {
-  it('averages per-SKU cover and skips zero-velocity SKUs', () => {
-    const summary = summarizeDomesticSkuFacts([
-      { qtyDomesticUnshipped: 30, networkSales30d: 30 },
-      { qtyDomesticUnshipped: 10, networkSales30d: 60 },
-      { qtyDomesticUnshipped: 8, networkSales30d: 0 },
-    ]);
-    assert.equal(summary.applicable, true);
-    assert.equal(summary.qtySum, 48);
-    assert.equal(summary.skuCount, 3);
-    assert.equal(summary.withVelocitySkuCount, 2);
-    assert.equal(summary.avgCoverDays, 17.5);
+  it('opens existing draft', () => {
+    assert.deepEqual(
+      decideFormalGenerateAction({
+        startMonth: '2026-12',
+        existing: { id: 'v1', status: 'draft', startMonth: '2026-12' },
+      }),
+      { action: 'open_draft', versionId: 'v1' },
+    );
   });
 
-  it('returns null days when every domestic SKU has no sales', () => {
-    const summary = summarizeDomesticSkuFacts([
-      { qtyDomesticUnshipped: 4, networkSales30d: 0 },
-    ]);
-    assert.equal(summary.qtySum, 4);
-    assert.equal(summary.skuCount, 1);
-    assert.equal(summary.withVelocitySkuCount, 0);
-    assert.equal(summary.avgCoverDays, null);
-  });
-});
-
-describe('isDomesticOverviewApplicable', () => {
-  it('turns off only for warehouse or fulfillment region', () => {
-    assert.equal(isDomesticOverviewApplicable({}), true);
-    assert.equal(isDomesticOverviewApplicable({ warehouseCodes: ['  '] }), true);
-    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: '' }), true);
-    assert.equal(isDomesticOverviewApplicable({ warehouseCodes: ['US-EAST'] }), false);
-    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: 'EU' }), false);
-    assert.equal(isDomesticOverviewApplicable({ fulfillmentRegion: ' OTHER ' }), false);
-    assert.deepEqual(inactiveDomesticOverview(), {
-      applicable: false,
-      qtySum: null,
-      skuCount: null,
-      avgCoverDays: null,
-      withVelocitySkuCount: null,
+  it('requires unpublish when published exists', () => {
+    const result = decideFormalGenerateAction({
+      startMonth: '2026-12',
+      existing: { id: 'v1', status: 'published', startMonth: '2026-12' },
     });
+    assert.equal(result.action, 'require_unpublish');
+    assert.equal(result.versionId, 'v1');
   });
 });
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts`
-
-Expected: FAIL，找不到 `./inventory-sales-domestic.js`。
+Run: `pnpm --filter @scm/web exec tsx --test server/lib/forecast-formal-month.test.ts`  
+Expected: FAIL module/export missing
 
 - [ ] **Step 3: Write minimal implementation**
 
-Create `apps/web/server/lib/inventory-sales-domestic.ts` with the pure functions below. 查询函数留到 Task 4，本任务不要 import `@scm/db`。
-
 ```ts
-import type { ProductScope } from './planning-accessory-filter.js';
+import { and, eq, ne } from 'drizzle-orm';
+import { db, salesForecastVersions } from '@scm/db';
+import { formatForecastStartMonth, isForecastStartMonthBacktest } from './forecast-start-month.js';
 
-export type DomesticSkuFact = {
-  skuId: string;
-  skuCode: string;
-  productScope: ProductScope;
-  lifecycle: string | null;
-  salesCountry: string | null;
-  qtyDomesticUnshipped: number;
-  networkSales30d: number;
-};
-
-export type DomesticOverviewNumbers = {
-  applicable: boolean;
-  qtySum: number | null;
-  skuCount: number | null;
-  avgCoverDays: number | null;
-  withVelocitySkuCount: number | null;
-};
-
-export type DomesticSkuFilter = {
-  q?: string;
-  warehouseCodes?: string[];
-  projectGroups?: string[];
-  lifecycles?: string[];
-  productScope?: string;
-  salesCountry?: string;
-  fulfillmentRegion?: string;
-  projectGroupScope?: import('./data-scope.js').ProjectGroupScope;
-};
-
-export function buildDomesticSkuFact(input: {
-  skuId: string;
-  skuCode: string;
-  productScope: ProductScope;
-  lifecycle: string | null;
-  salesCountry: string | null;
-  qtyDomesticUnshipped: number;
-  networkSales30d: number;
-}): DomesticSkuFact | null {
-  const qty = Math.max(0, Math.trunc(input.qtyDomesticUnshipped));
-  if (qty <= 0) return null;
-  return {
-    skuId: input.skuId,
-    skuCode: input.skuCode,
-    productScope: input.productScope,
-    lifecycle: input.lifecycle,
-    salesCountry: input.salesCountry,
-    qtyDomesticUnshipped: qty,
-    networkSales30d: Math.max(0, Math.trunc(input.networkSales30d)),
-  };
+export function isFormalForecastStartMonth(startMonth: string, now = new Date()): boolean {
+  return !isForecastStartMonthBacktest(startMonth, now);
 }
 
-export function inactiveDomesticOverview(): DomesticOverviewNumbers {
-  return {
-    applicable: false,
-    qtySum: null,
-    skuCount: null,
-    avgCoverDays: null,
-    withVelocitySkuCount: null,
-  };
-}
-
-export function isDomesticOverviewApplicable(filters: {
-  warehouseCodes?: string[];
-  fulfillmentRegion?: string;
-}): boolean {
-  const warehouses = (filters.warehouseCodes ?? []).map((code) => code.trim()).filter(Boolean);
-  if (warehouses.length > 0) return false;
-  if ((filters.fulfillmentRegion ?? '').trim() !== '') return false;
-  return true;
-}
-
-export function summarizeDomesticSkuFacts(
-  facts: Array<{ qtyDomesticUnshipped: number; networkSales30d: number }>,
-): DomesticOverviewNumbers {
-  let qtySum = 0;
-  let skuCount = 0;
-  let withVelocitySkuCount = 0;
-  let coverSum = 0;
-  for (const fact of facts) {
-    const qty = fact.qtyDomesticUnshipped;
-    if (!(qty > 0)) continue;
-    skuCount += 1;
-    qtySum += qty;
-    if (fact.networkSales30d > 0) {
-      withVelocitySkuCount += 1;
-      coverSum += (qty * 30) / fact.networkSales30d;
-    }
+export function decideFormalGenerateAction(input: {
+  startMonth: string;
+  existing: { id: string; status: string; startMonth: string | null } | null;
+}): { action: 'create' | 'open_draft' | 'require_unpublish'; versionId?: string; message?: string } {
+  if (!input.existing) return { action: 'create' };
+  if (input.existing.status === 'draft') {
+    return { action: 'open_draft', versionId: input.existing.id };
   }
-  return {
-    applicable: true,
-    qtySum,
-    skuCount,
-    withVelocitySkuCount,
-    avgCoverDays: withVelocitySkuCount > 0 ? coverSum / withVelocitySkuCount : null,
-  };
+  if (input.existing.status === 'published') {
+    return {
+      action: 'require_unpublish',
+      versionId: input.existing.id,
+      message: `开始月 ${input.startMonth} 已有已发布正式版，请先撤回后再修改`,
+    };
+  }
+  return { action: 'create' };
+}
+
+export async function findActiveFormalVersionByStartMonth(startMonth: string) {
+  const [row] = await db
+    .select()
+    .from(salesForecastVersions)
+    .where(
+      and(
+        eq(salesForecastVersions.startMonth, startMonth),
+        ne(salesForecastVersions.status, 'archived'),
+      ),
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+export async function resolveFormalGenerateAction(startMonth: string, now = new Date()) {
+  if (!isFormalForecastStartMonth(startMonth, now)) {
+    return { action: 'create' as const }; // 回测走原新建逻辑，不走正式唯一门禁
+  }
+  const existing = await findActiveFormalVersionByStartMonth(startMonth);
+  return decideFormalGenerateAction({ startMonth, existing });
 }
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts`
-
-Expected: PASS，3 个用例。
+Run: `pnpm --filter @scm/web exec tsx --test server/lib/forecast-formal-month.test.ts`  
+Expected: PASS
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add apps/web/server/lib/inventory-sales-domestic.ts apps/web/server/lib/inventory-sales-domestic.test.ts
-git commit -m "feat: add domestic factory cover-day calculations"
+git add apps/web/server/lib/forecast-formal-month.ts apps/web/server/lib/forecast-formal-month.test.ts
+git commit -m "feat: gate formal forecast to one active version per start month"
 ```
 
 ---

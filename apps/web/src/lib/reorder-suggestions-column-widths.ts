@@ -5,12 +5,14 @@ import {
 } from '@/lib/column-width-storage';
 
 export const REORDER_SUGGESTIONS_COLUMN_WIDTHS_KEY =
-  'scm.reorder-suggestions.column-widths-v7';
+  'scm.reorder-suggestions.column-widths-v8';
 
 const DEFAULTS: Record<string, number> = {
   select: 42,
   skuCode: 168,
   addedDate: 112,
+  recommendedQty: 118,
+  currentQty: 104,
   suggestedQty: 120,
   ebayQty: 72,
   wayfairQty: 80,

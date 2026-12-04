@@ -11,7 +11,6 @@ import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
 import { ProjectGroupSearchSelect } from '@/components/ProjectGroupSearchSelect';
 import { Input } from '@/components/ui/input';
 import {
-  ALERT_PLATFORM_FILTERS,
   INVENTORY_RISK_SCENES,
   PRICE_REASON_LABEL,
 } from '@/lib/inventory-risk-scenes';
@@ -317,7 +316,6 @@ export function AlertsPage() {
   const suggestOrder = parseRecommendParam(params.get('suggestOrder'));
   const suggestShip = parseRecommendParam(params.get('suggestShip'));
   const fulfillmentRegion = params.get('region')?.trim() ?? '';
-  const platform = (params.get('platform')?.trim() ?? '').toUpperCase();
   const { projectGroups, setProjectGroups } = useInventoryProjectGroupsParam();
   const qc = useQueryClient();
   const [page, setPage] = useState(1);
@@ -331,6 +329,7 @@ export function AlertsPage() {
   const [forecastSku, setForecastSku] = useState<ForecastDrawerTarget | null>(null);
   const [detailSku, setDetailSku] = useState<SkuDetailDrawerTarget | null>(null);
   const [addingAction, setAddingAction] = useState<'replenish' | 'transfer' | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
 
   const summary = useQuery({
     queryKey: ['inventory-risk-counts', productScope],
@@ -356,7 +355,6 @@ export function AlertsPage() {
       suggestOrder,
       suggestShip,
       fulfillmentRegion,
-      platform,
       projectGroups.join(','),
     ],
     queryFn: () =>
@@ -371,7 +369,6 @@ export function AlertsPage() {
         suggestOrder: suggestOrder || undefined,
         suggestShip: suggestShip || undefined,
         fulfillmentRegion: fulfillmentRegion || undefined,
-        platform: platform || undefined,
         projectGroups: projectGroups.length ? projectGroups : undefined,
       }),
     staleTime: 60_000,
@@ -423,29 +420,27 @@ export function AlertsPage() {
     mutationFn: (row: AlertItem) =>
       api.createReorderSuggestionFromAlert({
         skuId: row.skuId,
-        fulfillmentRegion: row.fulfillmentRegion,
-        platform: row.platform,
-        warehouseCode: row.warehouseCode,
+        fulfillmentRegion: grain === 'warehouse' ? row.fulfillmentRegion : null,
       }),
     onMutate: (row) => {
       setAddingSkuId(alertDraftKey(row));
       setAddingAction('replenish');
       setHintKind('replenish');
-      setActionHint(`正在将 ${row.skuCode} 加入补货建议…`);
+      setActionHint(`正在将 ${row.skuCode} 加入备货建议…`);
     },
     onSuccess: (result, row) => {
       qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
       setActionHint(
         result.created
-          ? `✓ ${row.skuCode} 已加入补货建议（数量 ${result.suggestedQty}）`
-          : `✓ ${row.skuCode} 已刷新补货建议（数量 ${result.suggestedQty}）`,
+          ? `✓ ${row.skuCode} 已加入备货建议（数量 ${result.suggestedQty}）`
+          : `✓ ${row.skuCode} 已刷新备货建议（数量 ${result.suggestedQty}）`,
       );
     },
     onError: (err, row) => {
       setActionHint(
         err instanceof Error
           ? `${row.skuCode} 加入失败：${err.message}`
-          : `${row.skuCode} 加入补货失败`,
+          : `${row.skuCode} 加入备货失败`,
       );
     },
     onSettled: () => {
@@ -454,11 +449,30 @@ export function AlertsPage() {
     },
   });
 
+  const batchAddReplenish = useMutation({
+    mutationFn: (items: Array<{ skuId: string; fulfillmentRegion?: string | null }>) =>
+      api.batchCreateReorderSuggestionsFromAlert(items),
+    onMutate: () => {
+      setHintKind('replenish');
+      setActionHint('正在批量加入备货建议…');
+    },
+    onSuccess: (result) => {
+      qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
+      setSelectedKeys(new Set());
+      const failText = result.failed.length ? `，失败 ${result.failed.length} 个` : '';
+      const skipText = result.skipped ? `，跳过无权 ${result.skipped} 个` : '';
+      setActionHint(`✓ 新加入 ${result.created} 条，刷新 ${result.updated} 条${failText}${skipText}`);
+    },
+    onError: (err) => {
+      setActionHint(err instanceof Error ? err.message : '批量加入备货失败');
+    },
+  });
+
   const onAddReplenish = (row: AlertItem) => {
     const qty = row.suggestedQty;
     if (qty == null || qty <= 0) {
       const ok = window.confirm(
-        `「${row.skuCode}」建议补货量为 ${qty == null ? '—' : qty}，仍要加入补货建议吗？`,
+        `「${row.skuCode}」建议备货量为 ${qty == null ? '—' : qty}，仍要加入备货建议吗？`,
       );
       if (!ok) return;
     }
@@ -471,7 +485,7 @@ export function AlertsPage() {
         skuId: row.skuId,
         qty: Math.round(row.transferQty ?? 0),
         fulfillmentRegion: row.fulfillmentRegion,
-        platform: row.platform,
+        platform: null,
         warehouseCode: row.warehouseCode,
       }),
     onMutate: (row) => {
@@ -505,14 +519,19 @@ export function AlertsPage() {
   };
 
   useEffect(() => {
-    if (!actionHint || addReplenish.isPending || addTransfer.isPending) return;
+    if (!actionHint || addReplenish.isPending || addTransfer.isPending || batchAddReplenish.isPending) return;
     const timer = window.setTimeout(() => setActionHint(null), 8000);
     return () => window.clearTimeout(timer);
-  }, [actionHint, addReplenish.isPending, addTransfer.isPending]);
+  }, [actionHint, addReplenish.isPending, addTransfer.isPending, batchAddReplenish.isPending]);
 
   useEffect(() => {
     setPage(1);
-  }, [productScope, view, grain, suggestOrder, suggestShip, fulfillmentRegion, platform, projectGroups]);
+    setSelectedKeys(new Set());
+  }, [productScope, view, grain, suggestOrder, suggestShip, fulfillmentRegion, projectGroups]);
+
+  useEffect(() => {
+    setSelectedKeys(new Set());
+  }, [page, pageSize, appliedKeyword]);
 
   const patchParams = (patch: Record<string, string | null>) => {
     const nextParams = new URLSearchParams(params);
@@ -563,6 +582,56 @@ export function AlertsPage() {
     });
   }, [data?.items, planningBySku]);
 
+  const visibleRows = useMemo(
+    () => (grain === 'sku' ? dedupeSkuNetworkRows(alerts) : alerts),
+    [grain, alerts],
+  );
+  const visibleKeys = useMemo(() => visibleRows.map((row) => alertDraftKey(row)), [visibleRows]);
+  const selectedVisibleCount = visibleKeys.filter((key) => selectedKeys.has(key)).length;
+  const pageAllSelected = visibleKeys.length > 0 && selectedVisibleCount === visibleKeys.length;
+
+  const toggleRow = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const togglePage = (keys: string[]) => {
+    setSelectedKeys((prev) => {
+      const allOn = keys.length > 0 && keys.every((key) => prev.has(key));
+      const next = new Set(prev);
+      if (allOn) keys.forEach((key) => next.delete(key));
+      else keys.forEach((key) => next.add(key));
+      return next;
+    });
+  };
+
+  const onBatchAddReplenish = () => {
+    const picked = visibleRows.filter((row) => selectedKeys.has(alertDraftKey(row)));
+    if (!picked.length) return;
+    if (picked.length > 100) {
+      setHintKind('replenish');
+      setActionHint('一次最多加入 100 条，请减少勾选');
+      return;
+    }
+    const emptyQty = picked.filter((row) => row.suggestedQty == null || row.suggestedQty <= 0);
+    if (emptyQty.length) {
+      const ok = window.confirm(
+        `有 ${emptyQty.length} 个 SKU 建议备货量为 0 或空，仍要加入备货建议吗？`,
+      );
+      if (!ok) return;
+    }
+    batchAddReplenish.mutate(
+      picked.map((row) => ({
+        skuId: row.skuId,
+        fulfillmentRegion: grain === 'warehouse' ? row.fulfillmentRegion : null,
+      })),
+    );
+  };
+
   const exportCsv = async () => {
     setExporting(true);
     try {
@@ -582,7 +651,6 @@ export function AlertsPage() {
           suggestOrder: suggestOrder || undefined,
           suggestShip: suggestShip || undefined,
           fulfillmentRegion: fulfillmentRegion || undefined,
-          platform: platform || undefined,
           projectGroups: projectGroups.length ? projectGroups : undefined,
         });
         total = batch.total;
@@ -661,7 +729,7 @@ export function AlertsPage() {
             setParams(next);
           }}
         >
-          SKU × 区域×平台
+          SKU × 区域
         </Button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -711,24 +779,15 @@ export function AlertsPage() {
               />
             </label>
             {grain === 'warehouse' ? (
-              <>
-                <FilterSelect
-                  label="履约区"
-                  value={fulfillmentRegion}
-                  allLabel="全部"
-                  options={
-                    fulfillmentRegions.data?.items ?? ['US', 'CA', 'EU', 'UK', 'OTHER', 'UNMAPPED']
-                  }
-                  onChange={(next) => patchParams({ region: next || null })}
-                />
-                <FilterSelect
-                  label="平台"
-                  value={platform}
-                  allLabel="全部"
-                  options={ALERT_PLATFORM_FILTERS}
-                  onChange={(next) => patchParams({ platform: next || null })}
-                />
-              </>
+              <FilterSelect
+                label="履约区"
+                value={fulfillmentRegion}
+                allLabel="全部"
+                options={
+                  fulfillmentRegions.data?.items ?? ['US', 'CA', 'EU', 'UK', 'OTHER', 'UNMAPPED']
+                }
+                onChange={(next) => patchParams({ region: next || null })}
+              />
             ) : null}
             <RecommendFilterSelect
               label="建议下单"
@@ -787,20 +846,18 @@ export function AlertsPage() {
             ) : (
               <div className="mt-2 space-y-1.5 leading-relaxed">
                 <p>
-                  一行 = 一个决策单元：本 SKU × 履约区域 ×
-                  平台。「本单元」件数：履约区供给×平台占比计划分摊。「本单元」天数/预计缺货/在途可售/海外在途可售：分摊件数÷区域×平台销量预测日均（无叶子回退近30天销量；无日均显示
-                  —）。
+                  一行 = 本 SKU × 履约区域，分母与「SKU 全网」一致（覆盖全部可规划 SKU 及其有效履约区域，含健康、滞销、新品在途及加拿大等区域）。因海外仓与在途库存由该区域各平台共用，已按平台合并库存、销量与已发布销售预测。「本区域」天数/预计缺货/在途可售/海外在途可售：区域有效库存 ÷ 区域全平台合并预测日均（无预测回退近 30 天区域合并销量；无日均显示 —）。
                 </p>
                 <p>
                   <span className="font-medium text-text-sub">未来需求</span>
                   ：不是固定 7/14/30 天销量，而是「一个采购交期」内的估算需求件数 = 日均 ×
-                  交期。本单元用该区域×平台预测日均（无则近30天销量÷30）×
+                  交期。本区域用该区域合并预测日均（无则近 30 天销量 ÷ 30）×
                   交期（健康快照采购交期，缺省 90 天）；全网用周转「本月预测日均 ×
                   采购周期」。用来对照交期内库存是否够撑到下一批货。
                 </p>
                 <p>
                   「已断货」仅当在库确定已断且无开放海外/在途；仍有海外或在途时按可售分档，并可附「在库已断」。「全网合计」=
-                  本 SKU 三池 + SKU 预测走库。
+                  本 SKU 三池 + SKU 预测走库。加入备货后，备注会自动注明涉及区域及平台构成。
                 </p>
               </div>
             )}
@@ -815,9 +872,9 @@ export function AlertsPage() {
             <div
               className={cn(
                 'mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border px-3 py-2 text-sm',
-                addReplenish.isError || addTransfer.isError
+                addReplenish.isError || addTransfer.isError || batchAddReplenish.isError
                   ? 'border-destructive/40 bg-destructive/5 text-destructive'
-                  : addReplenish.isPending || addTransfer.isPending
+                  : addReplenish.isPending || addTransfer.isPending || batchAddReplenish.isPending
                     ? 'border-border bg-muted text-text-main'
                     : 'border-primary/30 bg-primary/5 text-text-main',
               )}
@@ -829,15 +886,30 @@ export function AlertsPage() {
                   查看调拨建议 →
                 </Link>
               ) : null}
-              {hintKind === 'replenish' && canAddReplenish && !addReplenish.isPending ? (
+              {hintKind === 'replenish' && canAddReplenish && !addReplenish.isPending && !batchAddReplenish.isPending ? (
                 <Link to="/pmc/suggestions" className="text-primary hover:underline">
-                  查看补货建议 →
+                  查看备货建议 →
                 </Link>
               ) : null}
             </div>
           ) : null}
           {planningMetrics.isFetching ? (
             <p className="mb-2 text-xs text-text-hint">规划指标加载中…</p>
+          ) : null}
+          {canAddReplenish ? (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-text-sub">已选 {selectedVisibleCount} 行</span>
+              <Button
+                type="button"
+                size="sm"
+                className="h-8"
+                disabled={!selectedVisibleCount || batchAddReplenish.isPending || addReplenish.isPending}
+                onClick={onBatchAddReplenish}
+              >
+                {batchAddReplenish.isPending ? '加入中…' : '批量加入备货'}
+              </Button>
+              <span className="text-xs text-text-hint">同一 SKU 只保留一条备货建议，后加入会刷新数量和备注。</span>
+            </div>
           ) : null}
           {grain === 'sku' ? (
             <SkuNetworkTable
@@ -850,6 +922,14 @@ export function AlertsPage() {
               addingAction={addingAction}
               onOpenForecast={setForecastSku}
               onOpenSkuDetail={(row) => setDetailSku(skuDetailDrawerTarget(row))}
+              {...(canAddReplenish
+                ? {
+                    selectedKeys,
+                    pageAllSelected,
+                    onToggleSelect: toggleRow,
+                    onTogglePage: () => togglePage(visibleKeys),
+                  }
+                : {})}
             />
           ) : (
             <WarehouseAlertTable
@@ -863,6 +943,14 @@ export function AlertsPage() {
               addingAction={addingAction}
               onOpenForecast={setForecastSku}
               onOpenSkuDetail={(row) => setDetailSku(skuDetailDrawerTarget(row))}
+              {...(canAddReplenish
+                ? {
+                    selectedKeys,
+                    pageAllSelected,
+                    onToggleSelect: toggleRow,
+                    onTogglePage: () => togglePage(visibleKeys),
+                  }
+                : {})}
             />
           )}
           <ListPagination
@@ -954,7 +1042,7 @@ const FORECAST_AVG_DAILY_TIP =
   '已发布销售预测全周期日均的算术平均，0 也计入。每个周期是各销售区域、各平台生效日均的合计。点击查看各周期、销售区域和平台。';
 
 const UNIT_FORECAST_AVG_DAILY_TIP =
-  '本单元口径：该区域×平台已发布销售预测全周期日均的算术平均，0 也计入。点击先看本单元各周期，再看全渠道全平台。';
+  '区域口径：该履约区域下各平台已发布销售预测合并后全周期日均的算术平均，0 也计入。点击先看本区域各周期，再看全渠道全平台明细。';
 
 type ForecastDrawerTarget = {
   skuId: string;
@@ -1001,7 +1089,7 @@ function PlanningMetricCells({
               skuId: row.skuId,
               skuCode: row.skuCode,
               salesRegion: scope === 'unit' ? row.fulfillmentRegion : null,
-              platform: scope === 'unit' ? row.platform : null,
+              platform: null,
             })
           }
         >
@@ -1012,8 +1100,8 @@ function PlanningMetricCells({
         className={alertTdNum}
         title={
           scope === 'unit'
-            ? '本单元补货量：全网规划建议按该区域×平台预测件数占比分摊。全网视图是各单元合计。'
-            : '各区域×平台补货量的合计，与规划详情同口径'
+            ? '本区域备货量：全网规划建议按该区域全平台合并预测件数占比分摊。全网视图是各区域合计。'
+            : '各区域备货量的合计，与规划详情同口径'
         }
       >
         <QtyCell value={suggested} />
@@ -1022,7 +1110,7 @@ function PlanningMetricCells({
         className={alertTdNum}
         title={
           scope === 'unit'
-            ? '本单元调拨量：全网建议调拨按该区域×平台预测件数占比分摊。全网视图是各单元合计。'
+            ? '本区域调拨量：全网建议调拨按该区域全平台合并预测件数占比分摊。全网视图是各区域合计。'
             : transferQtyTitle(row)
         }
       >
@@ -1102,7 +1190,7 @@ function RowActions({
           disabled={locked}
           onClick={() => onAddReplenish(row)}
         >
-          {replenishBusy ? '加入中…' : '加入补货'}
+          {replenishBusy ? '加入中…' : '加入备货'}
         </button>
       ) : (
         <span className="text-text-hint">—</span>
@@ -1144,6 +1232,10 @@ function SkuNetworkTable({
   addingAction,
   onOpenForecast,
   onOpenSkuDetail,
+  selectedKeys,
+  pageAllSelected = false,
+  onToggleSelect,
+  onTogglePage,
 }: {
   alerts: AlertItem[];
   canAddReplenish: boolean;
@@ -1154,6 +1246,10 @@ function SkuNetworkTable({
   onOpenForecast: (sku: ForecastDrawerTarget) => void;
   onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
+  selectedKeys?: Set<string>;
+  pageAllSelected?: boolean;
+  onToggleSelect?: (key: string) => void;
+  onTogglePage?: () => void;
 }) {
   const rows = dedupeSkuNetworkRows(alerts);
   return (
@@ -1162,6 +1258,20 @@ function SkuNetworkTable({
         <thead className="sticky top-0 z-30 bg-muted">
           <tr className="border-b border-border">
             <th rowSpan={2} className={stickySkuTh}>
+              {onTogglePage ? (
+                <input
+                  type="checkbox"
+                  aria-label="全选当前页"
+                  className="mr-1.5 h-4 w-4 align-middle accent-primary"
+                  checked={pageAllSelected}
+                  ref={(el) => {
+                    if (!el || !selectedKeys) return;
+                    const keys = rows.map((row) => alertDraftKey(row));
+                    el.indeterminate = keys.some((key) => selectedKeys.has(key)) && !pageAllSelected;
+                  }}
+                  onChange={onTogglePage}
+                />
+              ) : null}
               SKU
             </th>
             <th colSpan={3} className={alertThGroup} title="历史销量 7/14/30 天">
@@ -1195,7 +1305,7 @@ function SkuNetworkTable({
             <th
               colSpan={3}
               className={alertThGroup}
-              title="预测日均是全网全周期平均。建议补货、建议调拨是各区域×平台数量的合计。"
+              title="预测日均是全网全周期平均。建议备货、建议调拨是各区域数量的合计。"
             >
               规划（网络口径）
             </th>
@@ -1243,7 +1353,7 @@ function SkuNetworkTable({
             >
               预测日均
             </th>
-            <th className={alertThNum}>建议补货</th>
+            <th className={alertThNum}>建议备货</th>
             <th className={alertThText} title="发货缺口与国内未调拨数量取小。同一 SKU 多行按缺口分摊，合计不超过未调拨">
               建议调拨
             </th>
@@ -1256,6 +1366,15 @@ function SkuNetworkTable({
             return (
             <tr key={a.skuId} className={alertTr}>
               <td className={stickySkuTd}>
+                {onToggleSelect ? (
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${a.skuCode}`}
+                    className="mr-1.5 h-4 w-4 align-middle accent-primary"
+                    checked={selectedKeys?.has(alertDraftKey(a)) ?? false}
+                    onChange={() => onToggleSelect(alertDraftKey(a))}
+                  />
+                ) : null}
                 <SkuCodeButton skuCode={a.skuCode} onClick={() => onOpenSkuDetail(a)} />
               </td>
               <SalesQtyCells
@@ -1358,6 +1477,10 @@ function WarehouseAlertTable({
   addingAction,
   onOpenForecast,
   onOpenSkuDetail,
+  selectedKeys,
+  pageAllSelected = false,
+  onToggleSelect,
+  onTogglePage,
 }: {
   alerts: AlertItem[];
   resolve: (id: string) => void;
@@ -1369,6 +1492,10 @@ function WarehouseAlertTable({
   onOpenForecast: (sku: ForecastDrawerTarget) => void;
   onOpenSkuDetail: (row: AlertItem) => void;
   addingAction: 'replenish' | 'transfer' | null;
+  selectedKeys?: Set<string>;
+  pageAllSelected?: boolean;
+  onToggleSelect?: (key: string) => void;
+  onTogglePage?: () => void;
 }) {
   return (
     <div className={alertTableWrap}>
@@ -1376,19 +1503,32 @@ function WarehouseAlertTable({
         <thead className="sticky top-0 z-30 bg-muted">
           <tr className="border-b border-border">
             <th rowSpan={2} className={stickySkuTh}>
+              {onTogglePage ? (
+                <input
+                  type="checkbox"
+                  aria-label="全选当前页"
+                  className="mr-1.5 h-4 w-4 align-middle accent-primary"
+                  checked={pageAllSelected}
+                  ref={(el) => {
+                    if (!el || !selectedKeys) return;
+                    const keys = alerts.map((row) => alertDraftKey(row));
+                    el.indeterminate = keys.some((key) => selectedKeys.has(key)) && !pageAllSelected;
+                  }}
+                  onChange={onTogglePage}
+                />
+              ) : null}
               SKU
             </th>
             <th colSpan={3} className={alertThGroup} title="历史销量 7/14/30 天">
               销量
             </th>
             <th rowSpan={2} className={cn(alertThText, 'min-w-[2.75rem]')}>履约区</th>
-            <th rowSpan={2} className={cn(alertThText, 'min-w-[4.25rem]')}>平台</th>
             <th rowSpan={2} className={cn(alertThText, 'min-w-[3.75rem]')}>分类</th>
-            <th rowSpan={2} className={cn(alertThNum, 'min-w-[2.75rem]')} title="本单元可售天数">
+            <th rowSpan={2} className={cn(alertThNum, 'min-w-[2.75rem]')} title="本区域可售天数（全平台合并）">
               天数
             </th>
-            <th colSpan={9} className={alertThGroup} title="履约区域 × 平台">
-              本单元
+            <th colSpan={9} className={alertThGroup} title="履约区域（各平台库存共用，已按区域合并）">
+              本区域
             </th>
             <th colSpan={7} className={alertThGroup} title="本 SKU 全网">
               全网
@@ -1396,9 +1536,9 @@ function WarehouseAlertTable({
             <th
               colSpan={3}
               className={alertThGroup}
-              title="本单元口径：预测日均、建议补货、建议调拨都按该区域×平台。全网视图是各单元合计。"
+              title="区域口径：预测日均、建议备货、建议调拨均按该区域全平台合并。全网视图是各区域合计。"
             >
-              规划（本单元口径）
+              规划（区域口径）
             </th>
             <th rowSpan={2} className={stickyActionsTh}>
               操作
@@ -1410,7 +1550,7 @@ function WarehouseAlertTable({
             <th className={alertThNum}>30天</th>
             <th
               className={alertThNum}
-              title="采购跟单里单据状态为待入库的未入库数量合计。没有分到区域和平台，同一 SKU 每一行都是这个合计数。"
+              title="采购跟单里单据状态为待入库的未入库数量合计。没有分到具体区域，同一 SKU 每一行都是这个合计数。"
             >
               工厂未定
             </th>
@@ -1435,8 +1575,8 @@ function WarehouseAlertTable({
             >
               预测日均
             </th>
-            <th className={alertThNum} title="全网规划建议按该区域×平台预测件数占比分摊">建议补货</th>
-            <th className={alertThText} title="全网建议调拨按该区域×平台预测件数占比分摊">
+            <th className={alertThNum} title="全网规划建议按该区域全平台合并预测件数占比分摊">建议备货</th>
+            <th className={alertThText} title="全网建议调拨按该区域全平台合并预测件数占比分摊">
               建议调拨
             </th>
           </tr>
@@ -1445,6 +1585,15 @@ function WarehouseAlertTable({
           {alerts.map((a) => (
             <tr key={a.id} className={alertTr}>
               <td className={stickySkuTd}>
+                {onToggleSelect ? (
+                  <input
+                    type="checkbox"
+                    aria-label={`选择 ${a.skuCode}`}
+                    className="mr-1.5 h-4 w-4 align-middle accent-primary"
+                    checked={selectedKeys?.has(alertDraftKey(a)) ?? false}
+                    onChange={() => onToggleSelect(alertDraftKey(a))}
+                  />
+                ) : null}
                 <SkuCodeButton skuCode={a.skuCode} onClick={() => onOpenSkuDetail(a)} />
               </td>
               <SalesQtyCells
@@ -1455,7 +1604,6 @@ function WarehouseAlertTable({
                 d30={a.turnoverSales30d}
               />
               <td className={cn(alertTdText, 'font-mono text-xs text-text-sub')}>{a.fulfillmentRegion ?? '—'}</td>
-              <td className={cn(alertTdText, 'font-mono text-xs text-text-sub')}>{a.platform ?? '—'}</td>
               <td className={alertTdText}>
                 <CategoryCell
                   action={a.action}
@@ -1466,7 +1614,7 @@ function WarehouseAlertTable({
                 />
               </td>
               <td className={alertTdNum}><DaysCell value={a.bandDays} /></td>
-              <td className={alertTdNum} title="采购跟单待入库的未入库数量合计，未分到这个平台">
+              <td className={alertTdNum} title="采购跟单待入库的未入库数量合计，未分到具体区域">
                 <QtyCell value={a.awaitingInboundQty} />
               </td>
               <td className={alertTdNum}><QtyCell value={a.inTransitQty} /></td>
@@ -1494,14 +1642,16 @@ function WarehouseAlertTable({
                   onAddTransfer={onAddTransfer}
                   addingSkuId={addingSkuId}
                   addingAction={addingAction}
-                  resolve={resolve}
+                  resolve={
+                    !a.id.startsWith('region:') && !a.id.startsWith('sku:') ? resolve : undefined
+                  }
                 />
               </td>
             </tr>
           ))}
           {!alerts.length && (
             <tr>
-              <td colSpan={28} className="p-4 text-center text-text-hint">暂无记录</td>
+              <td colSpan={27} className="p-4 text-center text-text-hint">暂无记录</td>
             </tr>
           )}
         </tbody>

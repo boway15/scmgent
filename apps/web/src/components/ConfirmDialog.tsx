@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 type ConfirmDialogProps = {
   open: boolean;
@@ -9,6 +10,8 @@ type ConfirmDialogProps = {
   lines?: string[];
   confirmLabel?: string;
   cancelLabel?: string;
+  /** 删除/清空等危险确认：强调色描边按钮 */
+  danger?: boolean;
   onConfirm: () => void;
   loading?: boolean;
 };
@@ -21,6 +24,7 @@ export function ConfirmDialog({
   lines,
   confirmLabel = '确认',
   cancelLabel = '取消',
+  danger = false,
   onConfirm,
   loading = false,
 }: ConfirmDialogProps) {
@@ -43,11 +47,13 @@ export function ConfirmDialog({
       }}
     >
       <div
-        className="w-full max-w-lg rounded-lg border border-border bg-card p-4 shadow-lg"
+        className="w-full max-w-md rounded-md border border-border bg-card p-5 shadow-card"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="text-base font-semibold text-text-main">{title}</h3>
-        {description ? <p className="mt-2 whitespace-pre-line text-sm text-text-sub">{description}</p> : null}
+        {description ? (
+          <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-text-sub">{description}</p>
+        ) : null}
         {lines && lines.length > 0 ? (
           <ul className="mt-2 max-h-48 overflow-y-auto text-sm text-text-sub">
             {lines.map((line) => (
@@ -57,19 +63,21 @@ export function ConfirmDialog({
             ))}
           </ul>
         ) : null}
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="mt-5 flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={loading} onClick={() => onOpenChange(false)}>
             {cancelLabel}
           </Button>
           <Button
             type="button"
+            variant={danger ? 'outline' : 'default'}
+            className={cn(danger && 'border-destructive/40 text-destructive hover:bg-destructive/5 hover:text-destructive')}
             disabled={loading}
             onClick={() => {
               onConfirm();
               onOpenChange(false);
             }}
           >
-            {loading ? '处理中...' : confirmLabel}
+            {loading ? '处理中…' : confirmLabel}
           </Button>
         </div>
       </div>

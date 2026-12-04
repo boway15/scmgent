@@ -10,7 +10,12 @@ import {
 } from '@scm/db';
 import { parseListPagination } from './list-pagination.js';
 import { FORECAST_V41_PLATFORM_CODES } from './forecast-platform-scope.js';
-import { parseBaselinePlatformFromVersionName } from './forecast-version-label.js';
+import {
+  formatForecastVersionSequenceName,
+  nextForecastVersionSequence,
+  parseBaselinePlatformFromVersionName,
+  parseForecastVersionSequenceName,
+} from './forecast-version-label.js';
 import { invalidateAlertActionCache } from './alert-action-index.js';
 import { invalidatePlanningDemandSourceCache } from './planning-demand-source.js';
 import { isForecastStartMonthBacktest } from './forecast-start-month.js';
@@ -137,12 +142,51 @@ export async function getOrCreateDraftVersion(params: {
   return row;
 }
 
-/** 在 version_name 下分配可用展示名（同日重复生成时追加 · #N）；version_no 仍用短码 */
+/** 按开始月分配 `yyyy-mm-NNN` 展示名（含已归档，避免序号复用） */
+export async function allocateStartMonthSequenceVersionName(
+  startMonth: string,
+  station?: string,
+): Promise<string> {
+  const month = startMonth.trim();
+  if (!/^\d{4}-\d{2}$/.test(month)) {
+    throw Object.assign(new Error(`无效开始月: ${startMonth}`), { status: 400 as const });
+  }
+  const stationKey = station?.trim().toUpperCase();
+  const stationClause = stationKey
+    ? eq(salesForecastVersions.station, stationKey)
+    : isNull(salesForecastVersions.station);
+
+  const rows = await db
+    .select({ versionName: salesForecastVersions.versionName })
+    .from(salesForecastVersions)
+    .where(
+      and(
+        stationClause,
+        or(
+          eq(salesForecastVersions.startMonth, month),
+          ilike(salesForecastVersions.versionName, `${month}-___`),
+        )!,
+      ),
+    );
+
+  const seq = nextForecastVersionSequence(
+    rows.map((r) => r.versionName).filter((name): name is string => Boolean(name?.trim())),
+    month,
+  );
+  return formatForecastVersionSequenceName(month, seq);
+}
+
+/** 在 version_name 下分配可用展示名；序列名走 yyyy-mm-NNN，其它兼容追加 · #N */
 export async function allocateUniqueDraftVersionName(
   baseName: string,
   station?: string,
 ): Promise<string> {
   const trimmed = clampDraftVersionName(baseName);
+  const seqParsed = parseForecastVersionSequenceName(trimmed);
+  if (seqParsed) {
+    return allocateStartMonthSequenceVersionName(seqParsed.startMonth, station);
+  }
+
   const stationKey = station?.trim().toUpperCase();
   const stationClause = stationKey
     ? eq(salesForecastVersions.station, stationKey)
@@ -759,6 +803,7 @@ function toVersionListItem(
 export async function listForecastVersionsPage(input: {
   status?: ForecastVersionStatus;
   q?: string;
+  startMonth?: string;
   page?: number;
   pageSize?: number;
   includeStats?: boolean;
@@ -770,6 +815,10 @@ export async function listForecastVersionsPage(input: {
   );
   const conditions = [];
   if (input.status) conditions.push(eq(salesForecastVersions.status, input.status));
+  const startMonth = input.startMonth?.trim();
+  if (startMonth) {
+    conditions.push(eq(salesForecastVersions.startMonth, startMonth));
+  }
   const q = input.q?.trim();
   if (q) {
     const pattern = `%${q}%`;
@@ -809,13 +858,9 @@ export async function listForecastVersionsPage(input: {
       .where(where),
   ]);
 
-  const statsMap =
-    input.includeStats === false
-      ? new Map<string, ForecastVersionStats>()
-      : await loadVersionStatsMap(
-          rows.map((r) => r.id),
-          input.statsScope ?? 'list',
-        );
+  const statsMap = input.includeStats
+    ? await loadVersionStatsMap(rows.map((r) => r.id), input.statsScope ?? 'list')
+    : new Map<string, ForecastVersionStats>();
 
   const items = rows.map((r) =>
     toVersionListItem(r, statsMap.get(r.id) ?? emptyVersionStats()),

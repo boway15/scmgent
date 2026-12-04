@@ -8,7 +8,7 @@ const LIGHT_META: Record<
   red: {
     label: '红灯',
     dot: 'bg-red-500',
-    title: '必须补货：低于 ROP 时生成补货建议',
+    title: '必须备货：低于 ROP 时生成备货建议',
   },
   yellow: {
     label: '黄灯',
@@ -18,7 +18,7 @@ const LIGHT_META: Record<
   green: {
     label: '绿灯',
     dot: 'bg-emerald-500',
-    title: '不补货：不参与自动补货建议',
+    title: '不备货：不参与自动备货建议',
   },
 };
 

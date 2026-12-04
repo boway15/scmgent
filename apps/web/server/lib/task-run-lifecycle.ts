@@ -10,7 +10,7 @@ let forecastSlot: 'daily_inventory_pipeline' | 'replenishment_forecast' | null =
 export const PROCESS_RESTART_TASK_ERROR = '进程已重启，任务已中断';
 export const PROCESS_EXIT_TASK_ERROR = '进程退出，任务已中断';
 export const FORECAST_BUSY_MESSAGE =
-  '每日库存流水线或补货建议正在运行，请到任务记录查看，不要重复触发';
+  '每日库存流水线或备货建议正在运行，请到任务记录查看，不要重复触发';
 
 export function trackTaskRun(runId: string) {
   activeTaskRunIds.add(runId);

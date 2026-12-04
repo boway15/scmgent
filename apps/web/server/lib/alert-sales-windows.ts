@@ -61,7 +61,7 @@ export function mergeAlertSalesWindow(
   };
 }
 
-/** 将原始 channel 行归并到 sku::region::platform（及 sku 合计）。 */
+/** 将原始 channel 行归并到 sku::region::platform、sku::region（区域全平台合计）及 sku 合计。 */
 export function accumulateAlertSalesWindowRows(
   rows: Array<{
     skuId: string;
@@ -71,8 +71,13 @@ export function accumulateAlertSalesWindowRows(
     sales14d: number;
     sales30d: number;
   }>,
-): { byUnit: Map<string, AlertSalesWindow>; bySku: Map<string, AlertSalesWindow> } {
+): {
+  byUnit: Map<string, AlertSalesWindow>;
+  byRegion: Map<string, AlertSalesWindow>;
+  bySku: Map<string, AlertSalesWindow>;
+} {
   const byUnit = new Map<string, AlertSalesWindow>();
+  const byRegion = new Map<string, AlertSalesWindow>();
   const bySku = new Map<string, AlertSalesWindow>();
   for (const row of rows) {
     const slice: AlertSalesWindow = {
@@ -85,12 +90,14 @@ export function accumulateAlertSalesWindowRows(
     const region = (row.region || 'UNMAPPED').toUpperCase();
     const unitKey = alertSalesWindowKey(row.skuId, region, platform);
     byUnit.set(unitKey, mergeAlertSalesWindow(byUnit.get(unitKey) ?? emptyWindow(), slice));
+    const regionKey = alertSalesWindowKey(row.skuId, region, null);
+    byRegion.set(regionKey, mergeAlertSalesWindow(byRegion.get(regionKey) ?? emptyWindow(), slice));
     bySku.set(
       alertSkuSalesWindowKey(row.skuId),
       mergeAlertSalesWindow(bySku.get(alertSkuSalesWindowKey(row.skuId)) ?? emptyWindow(), slice),
     );
   }
-  return { byUnit, bySku };
+  return { byUnit, byRegion, bySku };
 }
 
 function emptyWindow(): AlertSalesWindow {
@@ -102,10 +109,15 @@ const SKU_CHUNK = 400;
 export async function loadAlertSalesWindows(params: {
   skuIds: string[];
   businessDate?: string;
-}): Promise<{ byUnit: Map<string, AlertSalesWindow>; bySku: Map<string, AlertSalesWindow> }> {
+}): Promise<{
+  byUnit: Map<string, AlertSalesWindow>;
+  byRegion: Map<string, AlertSalesWindow>;
+  bySku: Map<string, AlertSalesWindow>;
+}> {
   const byUnit = new Map<string, AlertSalesWindow>();
+  const byRegion = new Map<string, AlertSalesWindow>();
   const bySku = new Map<string, AlertSalesWindow>();
-  if (!params.skuIds.length) return { byUnit, bySku };
+  if (!params.skuIds.length) return { byUnit, byRegion, bySku };
 
   const businessDate = params.businessDate ?? getShanghaiBusinessDate();
   const end = resolveSalesWindowAsOf(businessDate, INVENTORY_SALES_CUBE_SALES_LAG_DAYS);
@@ -132,33 +144,44 @@ export async function loadAlertSalesWindows(params: {
       GROUP BY sku_id, ${ALERT_SALES_REGION_SQL}, channel
     `);
 
-    const { byUnit: unitChunk, bySku: skuChunk } = accumulateAlertSalesWindowRows(
-      Array.from(
-        queryResult as unknown as Array<{
-          skuId: string;
-          region: string;
-          channel: string | null;
-          sales7d: number;
-          sales14d: number;
-          sales30d: number;
-        }>,
-      ),
-    );
+    const { byUnit: unitChunk, byRegion: regionChunk, bySku: skuChunk } =
+      accumulateAlertSalesWindowRows(
+        Array.from(
+          queryResult as unknown as Array<{
+            skuId: string;
+            region: string;
+            channel: string | null;
+            sales7d: number;
+            sales14d: number;
+            sales30d: number;
+          }>,
+        ),
+      );
     for (const [key, value] of unitChunk) {
       byUnit.set(key, mergeAlertSalesWindow(byUnit.get(key) ?? emptyWindow(), value));
+    }
+    for (const [key, value] of regionChunk) {
+      byRegion.set(key, mergeAlertSalesWindow(byRegion.get(key) ?? emptyWindow(), value));
     }
     for (const [key, value] of skuChunk) {
       bySku.set(key, mergeAlertSalesWindow(bySku.get(key) ?? emptyWindow(), value));
     }
   }
 
-  return { byUnit, bySku };
+  return { byUnit, byRegion, bySku };
 }
 
 export function pickAlertSalesWindow(
-  maps: { byUnit: Map<string, AlertSalesWindow>; bySku: Map<string, AlertSalesWindow> },
+  maps: {
+    byUnit: Map<string, AlertSalesWindow>;
+    byRegion?: Map<string, AlertSalesWindow>;
+    bySku: Map<string, AlertSalesWindow>;
+  },
   unit: AlertSalesUnit,
 ): AlertSalesWindow | null {
+  if (unit.fulfillmentRegion && !unit.platform) {
+    return maps.byRegion?.get(alertSalesWindowKey(unit.skuId, unit.fulfillmentRegion, null)) ?? null;
+  }
   if (unit.fulfillmentRegion || unit.platform) {
     const hit = maps.byUnit.get(
       alertSalesWindowKey(unit.skuId, unit.fulfillmentRegion, unit.platform),

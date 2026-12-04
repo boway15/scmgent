@@ -18,7 +18,11 @@ import {
   skuProjectGroupCondition,
 } from '../lib/data-scope.js';
 import { readProjectGroupsFromHono } from '../lib/project-group-query.js';
-import { upsertReorderSuggestionFromAlert } from '../lib/reorder-from-alert.js';
+import {
+  ALERT_STOCKING_BATCH_LIMIT,
+  upsertReorderSuggestionFromAlert,
+  upsertReorderSuggestionsFromAlerts,
+} from '../lib/reorder-from-alert.js';
 import {
   mergeXunjieIntoMetrics,
   parseExpectedDeliveryDate,
@@ -219,15 +223,17 @@ reorderRoutes.get('/reorder/suggestions', requireMenu('pmc.suggestion'), async (
 reorderRoutes.post('/reorder/suggestions/from-alert', requireMenu('pmc.suggestion'), async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     skuId?: string;
+    fulfillmentRegion?: string | null;
   } | null;
   const skuId = body?.skuId?.trim();
+  const fulfillmentRegion = body?.fulfillmentRegion?.trim() || null;
   if (!skuId) return c.json({ message: 'skuId 必填' }, 400);
   if (!(await skuVisibleToRequest(c, skuId))) {
-    return c.json({ message: '无权操作该项目组的补货建议' }, 403);
+    return c.json({ message: '无权操作该项目组的备货建议' }, 403);
   }
 
   try {
-    const result = await upsertReorderSuggestionFromAlert({ skuId });
+    const result = await upsertReorderSuggestionFromAlert({ skuId, fulfillmentRegion });
     const user = await getCurrentUser(c);
     await writeAuditLog(c, {
       action: result.created
@@ -243,6 +249,44 @@ reorderRoutes.post('/reorder/suggestions/from-alert', requireMenu('pmc.suggestio
     if (status === 404) return c.json({ message: (err as Error).message }, 404);
     throw err;
   }
+});
+
+reorderRoutes.post('/reorder/suggestions/from-alert/batch', requireMenu('pmc.suggestion'), async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    items?: Array<{ skuId?: string; fulfillmentRegion?: string | null }>;
+  } | null;
+  const rawItems = Array.isArray(body?.items) ? body.items : [];
+  const items = rawItems
+    .map((item) => ({
+      skuId: item?.skuId?.trim() ?? '',
+      fulfillmentRegion: item?.fulfillmentRegion?.trim() || null,
+    }))
+    .filter((item) => item.skuId);
+  if (!items.length) return c.json({ message: '请选择要加入的 SKU' }, 400);
+  if (items.length > ALERT_STOCKING_BATCH_LIMIT) {
+    return c.json({ message: `一次最多加入 ${ALERT_STOCKING_BATCH_LIMIT} 条` }, 400);
+  }
+
+  const visible = [];
+  for (const item of items) {
+    if (await skuVisibleToRequest(c, item.skuId)) visible.push(item);
+  }
+  if (!visible.length) return c.json({ message: '无权操作所选项目组的备货建议' }, 403);
+
+  const result = await upsertReorderSuggestionsFromAlerts(visible);
+  const user = await getCurrentUser(c);
+  await writeAuditLog(c, {
+    action: 'reorder_suggestion.batch_create_from_alert',
+    resourceType: 'reorder_suggestion',
+    user,
+    detail: {
+      created: result.created,
+      updated: result.updated,
+      failed: result.failed.length,
+      skipped: items.length - visible.length,
+    },
+  });
+  return c.json({ ...result, skipped: items.length - visible.length });
 });
 
 type SuggestionWrite = {
@@ -329,7 +373,7 @@ reorderRoutes.post('/reorder/suggestions/batch', requireMenu('pmc.suggestion'), 
       continue;
     }
     if (!visible.has(existing.skuId)) {
-      errors.push({ id, skuCode: existing.skuCode, message: '无权修改该项目组的补货建议' });
+      errors.push({ id, skuCode: existing.skuCode, message: '无权修改该项目组的备货建议' });
       continue;
     }
     const built = buildSuggestionPatch(existing, item);
@@ -418,7 +462,7 @@ reorderRoutes.patch('/reorder/suggestions/:id', requireMenu('pmc.suggestion'), a
     .limit(1);
   if (!existing) return c.json({ message: '建议不存在' }, 404);
   if (!(await skuVisibleToRequest(c, existing.skuId))) {
-    return c.json({ message: '无权修改该项目组的补货建议' }, 403);
+    return c.json({ message: '无权修改该项目组的备货建议' }, 403);
   }
 
   const built = buildSuggestionPatch(existing, body);
@@ -462,7 +506,7 @@ reorderRoutes.delete('/reorder/suggestions/:id', requireMenu('pmc.suggestion'), 
     .limit(1);
   if (!existing) return c.json({ message: '建议不存在' }, 404);
   if (!(await skuVisibleToRequest(c, existing.skuId))) {
-    return c.json({ message: '无权删除该项目组的补货建议' }, 403);
+    return c.json({ message: '无权删除该项目组的备货建议' }, 403);
   }
 
   await db
@@ -491,7 +535,7 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
   if (dateRange.error) return c.json({ message: dateRange.error }, 400);
   const productScope = parseProductScope(c.req.query('productScope'));
   const visibility = await suggestionVisibility(c);
-  if (visibility.empty) return c.json({ message: '没有可导出的补货建议' }, 400);
+  if (visibility.empty) return c.json({ message: '没有可导出的备货建议' }, 400);
 
   const conditions: SQL[] = [
     isNull(reorderSuggestions.supersededAt),
@@ -523,6 +567,9 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
       skuCode: skus.code,
       suggestedQty: reorderSuggestions.suggestedQty,
       warehouseCode: reorderSuggestions.warehouseCode,
+      fulfillmentRegion: reorderSuggestions.fulfillmentRegion,
+      platform: reorderSuggestions.platform,
+      reason: reorderSuggestions.reason,
       metrics: reorderSuggestions.metrics,
       leadTimeDays: skus.leadTimeDays,
       generatedAt: reorderSuggestions.generatedAt,
@@ -533,7 +580,7 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
     .orderBy(desc(reorderSuggestions.generatedAt))
     .limit(2000);
 
-  if (!rows.length) return c.json({ message: '没有可导出的补货建议' }, 400);
+  if (!rows.length) return c.json({ message: '没有可导出的备货建议' }, 400);
 
   const { buffer, errors } = await buildXunjieExportWorkbook(
     rows.map((row) => ({
@@ -572,7 +619,7 @@ reorderRoutes.get('/reorder/suggestions/export-xunjie', requireMenu('pmc.suggest
     });
   }
 
-  const filename = `迅捷补货导入_${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const filename = `迅捷备货导入_${new Date().toISOString().slice(0, 10)}.xlsx`;
   const encoded = encodeURIComponent(filename);
   return new Response(new Uint8Array(buffer), {
     status: 200,

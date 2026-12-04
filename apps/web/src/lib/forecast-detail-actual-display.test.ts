@@ -16,6 +16,29 @@ describe('detailActualDailyForMonth (frontend display)', () => {
     );
   });
 
+  it('shows the closed-month actual on a past forecast month', () => {
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-10',
+        currentMonthActualDailyAvg: 19.16,
+        closedMonthActualDailyAvg: 8.5,
+        asOf,
+      }),
+      8.5,
+    );
+  });
+
+  it('does not copy the current-month actual onto a past month', () => {
+    assert.equal(
+      detailActualDailyForMonth({
+        monthLabel: '2026-10',
+        currentMonthActualDailyAvg: 19.16,
+        asOf,
+      }),
+      null,
+    );
+  });
+
   it('hides actual on future months', () => {
     assert.equal(
       detailActualDailyForMonth({

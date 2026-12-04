@@ -1,51 +1,46 @@
-# Task 4 Report: 概览接口返回 domestic
+# Task 4 Report: 详情页撤回 + 下线合入入口
 
-**Status:** DONE_WITH_CONCERNS
+**Status:** DONE
 
 ## What changed
 
-- `apps/web/server/lib/inventory-sales-domestic.ts`
-  - Kept Task 1 pure functions (`buildDomesticSkuFact`, `summarizeDomesticSkuFacts`, `inactiveDomesticOverview`, `isDomesticOverviewApplicable`, types).
-  - Added `queryDomesticOverview(runId, filters)`: skips the domestic table when warehouse or fulfillment-region filters make the overview inapplicable; otherwise filters only by runId, SKU `q`, project groups, lifecycle (incl. `__none__`), productScope, salesCountry, and `projectGroupScope`. Does not apply `primaryRisk`, `coverBand`, `includeIdle`, category, warehouse, or fulfillment region.
-- `apps/web/server/lib/inventory-sales-cube.ts`
-  - Extended the Task 3 domestic import with `queryDomesticOverview`, `inactiveDomesticOverview`, `isDomesticOverviewApplicable`, `summarizeDomesticSkuFacts`, `DomesticOverviewNumbers`.
-  - `InventorySalesAnalyticsOverview` now includes sibling field `domestic: DomesticOverviewNumbers`.
-  - Empty overview seeds `domestic` with applicable zeros; `if (!runId)` returns inactive vs empty summary via `isDomesticOverviewApplicable`.
-  - `getInventorySalesAnalyticsOverview` `Promise.all` adds `queryDomesticOverview(runId, filters)` and puts the result on the response. Totals SQL unchanged.
-- Did **not** query the domestic table when warehouse/fulfillment filters are set (early return). Did **not** touch `InventorySalesAnalyticsPage.tsx` or client API types.
+- `apps/web/src/lib/api.ts`
+  - Added `unpublishSalesForecastVersion` → `POST /api/sales-forecast-versions/:id/unpublish`.
+- `apps/web/src/pages/SalesForecastVersionDetailPage.tsx`
+  - Published formal versions show「撤回为草稿」with confirm copy `撤回后补货将不再使用本版，确认？`.
+  - Removed merge-to-published flow (query, mutation, buttons, guard branch, success/error UI).
+  - Backtest draft hint:不可发布，并注明「不占用正式月名额」; publish remains single「发布草稿」.
+- `apps/web/src/pages/HelpCenterPage.tsx`
+  - §9 同步每月一版、撤回后再改、回测不占正式月名额；无合入主路径说明。
 
 ## Tests
 
-No new tests in this task. Brief Step 3 only.
+No frontend unit test framework for these pages. Manual QA (per brief):
 
-Command:
-
-```bash
-pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts server/lib/inventory-sales-cube.test.ts
-```
-
-Exit code 0:
-
-```
-ℹ tests 18
-ℹ suites 7
-ℹ pass 18
-ℹ fail 0
-```
+| Case | Expected |
+|------|----------|
+| 草稿（正式月） | 「复核与发布」有「发布草稿」，无合入 |
+| 已发布（正式月） | 页头「撤回为草稿」 |
+| 回测草稿 | 不可发布提示 + 不占用正式月名额；无撤回 |
 
 ## Commit
 
-**Skipped.** Git author identity is not configured; instruction was not to change git config, not to use `--no-verify`, and not to run `git commit`. Edits left **unstaged**.
+```
+feat: add forecast unpublish and remove merge-into-published entry
+```
 
-## Concerns
+Author: `scm-agent <scm-agent@local>` (env only; git config unchanged).
 
-1. Commit skipped (author identity).
-2. Frontend `InventorySalesAnalyticsOverview` in `apps/web/src/lib/api.ts` still lacks `domestic`; analytics page untouched by instruction, so the new field is backend-only until a later task.
-3. No Docker rebuild: this task is an intermediate SDD step with unit tests only; page verification was forbidden.
+Staged `api.ts` hunk isolated from unrelated WIP via stash/checkout/stage/pop.
+
+## Docker
+
+`pnpm docker:up` — web/cron rebuilt; `web` Up/healthy.
 
 ## Files
 
 | File | Action |
 |------|--------|
-| `apps/web/server/lib/inventory-sales-domestic.ts` | modified, unstaged |
-| `apps/web/server/lib/inventory-sales-cube.ts` | modified, unstaged |
+| `apps/web/src/lib/api.ts` | modified (committed: unpublish client only) |
+| `apps/web/src/pages/SalesForecastVersionDetailPage.tsx` | modified, committed |
+| `apps/web/src/pages/HelpCenterPage.tsx` | modified, committed |

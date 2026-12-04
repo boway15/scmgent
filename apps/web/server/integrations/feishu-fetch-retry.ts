@@ -20,7 +20,12 @@ export function isRetryableFeishuFetchError(err: unknown): boolean {
     message.includes('socket') ||
     message.includes('econnreset') ||
     message.includes('etimedout') ||
-    message.includes('aborted')
+    message.includes('aborted') ||
+    // 飞书业务限流 / 视图数据未就绪：短暂退避后重试
+    message.includes('toomanyrequest') ||
+    message.includes('data not ready') ||
+    message.includes('rate limit') ||
+    message.includes('frequency limit')
   );
 }
 

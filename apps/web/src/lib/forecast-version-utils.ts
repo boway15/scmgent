@@ -1,3 +1,5 @@
+import type { ForecastVersionListItem, ForecastVersionStats } from './api';
+
 export const mutationErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : '请求失败，请稍后重试';
 
@@ -70,4 +72,45 @@ export function resolveForecastExplorerPlatform(input: {
   if (!raw) return '';
   const normalized = resolveScope(raw);
   return normalized === 'ALL' ? '' : normalized;
+}
+
+export type ForecastVersionListRowWithStats = ForecastVersionListItem & {
+  statsPending: boolean;
+};
+
+/** 首屏先出元数据；stats 到位后再按 id 覆盖，避免整表卡在「加载中」 */
+export function mergeForecastVersionListWithStats(
+  metaItems: ForecastVersionListItem[],
+  statsItems: ForecastVersionListItem[] | undefined,
+): ForecastVersionListRowWithStats[] {
+  const statsById = new Map((statsItems ?? []).map((item) => [item.id, item.stats]));
+  const statsReady = statsItems != null;
+  return metaItems.map((item) => {
+    const stats = statsById.get(item.id);
+    if (!statsReady || !stats) {
+      return { ...item, statsPending: true };
+    }
+    return { ...item, stats, statsPending: false };
+  });
+}
+
+/** 正式月 probe / 最新已发布等附属请求：等元数据列表成功后再打，避免与首屏抢连接 */
+export function shouldLoadForecastListSecondaryQueries(metaListReady: boolean): boolean {
+  return metaListReady;
+}
+
+export function formatForecastVersionListCounts(row: {
+  statsPending: boolean;
+  stats: Pick<ForecastVersionStats, 'skuCount' | 'forecastRowCount'>;
+}): string {
+  if (row.statsPending) return '…';
+  return `${row.stats.skuCount.toLocaleString()} / ${row.stats.forecastRowCount.toLocaleString()}`;
+}
+
+export function formatForecastVersionListMonthCount(row: {
+  statsPending: boolean;
+  stats: Pick<ForecastVersionStats, 'monthCount'>;
+}): string {
+  if (row.statsPending) return '…';
+  return row.stats.monthCount ? String(row.stats.monthCount) : '-';
 }

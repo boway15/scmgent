@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import {
   YES_NO_OPTIONS,
   emptyXunjieDraft,
+  fallbackStockingRemark,
   formatDemandGateFlags,
   formatExpectedDeliveryDate,
   parseExpectedDeliveryDate,
@@ -27,6 +28,7 @@ export type ReorderSuggestionTableRow = {
   healthStatus?: string | null;
   suggestedDate: string;
   addedDate?: string | null;
+  generatedAt?: string | null;
   leadTimeDays?: number | null;
   coverageDays?: string | number | null;
   totalLeadDays?: number | null;
@@ -85,8 +87,23 @@ export function draftFromRow(row: ReorderSuggestionTableRow): ReorderRowDraft {
     expectedDeliveryDate: resolved ? formatExpectedDeliveryDate(resolved) : '',
     sampleSealed: draft.sampleSealed || '是',
     isFree: draft.isFree || '是',
-    remark: draft.remark,
+    remark: draft.remark.trim()
+      ? draft.remark
+      : fallbackStockingRemark({
+          reason: row.reason,
+          fulfillmentRegion: row.fulfillmentRegion,
+          platform: row.platform,
+        }),
   };
+}
+
+export function recommendedQtyOf(row: Pick<ReorderSuggestionTableRow, 'suggestedQty' | 'metrics'>): number {
+  const raw = row.metrics?.recommendedQty;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+  if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
+    return Math.round(Number(raw));
+  }
+  return row.suggestedQty ?? 0;
 }
 
 export function sameReorderDraft(a: ReorderRowDraft, b: ReorderRowDraft): boolean {
@@ -168,7 +185,7 @@ export function ReorderSuggestionsTable({
   warehouses = [],
   getWidth,
   onResizeStart,
-  emptyLabel = '暂无补货建议，可从库存概览加入或点击「运行补货预测」生成',
+  emptyLabel = '暂无备货建议，请从库存概览勾选后加入',
   layoutKey,
 }: Props) {
   const allSelected = items.length > 0 && items.every((row) => selectedIds.has(row.id));
@@ -195,6 +212,8 @@ export function ReorderSuggestionsTable({
       },
       { id: 'skuCode', label: '备货SKU' },
       { id: 'addedDate', label: '添加日期' },
+      { id: 'recommendedQty', label: '总建议备货数', align: 'right' },
+      { id: 'currentQty', label: '当前备货数', align: 'right' },
       { id: 'suggestedQty', label: '亚马逊备货数量*', align: 'right' },
       { id: 'ebayQty', label: 'ebay', align: 'right' },
       { id: 'wayfairQty', label: 'wayfair', align: 'right' },
@@ -266,10 +285,40 @@ export function ReorderSuggestionsTable({
                 ) : null}
               </div>
             );
+          case 'recommendedQty': {
+            const recommended = recommendedQtyOf(item);
+            return (
+              <span
+                className="font-numeric tabular-nums text-text-main"
+                title="加入或刷新时，库存概览给出的建议备货总量。修改各平台数量不会改变它"
+              >
+                {recommended.toLocaleString('zh-CN')}
+              </span>
+            );
+          }
+          case 'currentQty':
+            return (
+              <span
+                className={`font-numeric tabular-nums ${
+                  totalQty !== recommendedQtyOf(item) ? 'font-medium text-primary' : 'text-text-main'
+                }`}
+                title="亚马逊与各平台备货数量的合计，随表格编辑实时变化"
+              >
+                {totalQty.toLocaleString('zh-CN')}
+              </span>
+            );
           case 'addedDate':
             return (
               <div className="flex items-center gap-1 font-numeric tabular-nums text-text-main">
-                <span title="写入当天，不能修改">{item.addedDate?.replaceAll('-', '/') ?? '—'}</span>
+                <span
+                  title={
+                    item.generatedAt
+                      ? `添加时间 ${new Date(item.generatedAt).toLocaleString('zh-CN', { hour12: false })}，不能修改`
+                      : '写入当天，不能修改'
+                  }
+                >
+                  {item.addedDate?.replaceAll('-', '/') ?? '—'}
+                </span>
                 {item.status === 'accepted' ? (
                   <span
                     className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-medium text-emerald-800"

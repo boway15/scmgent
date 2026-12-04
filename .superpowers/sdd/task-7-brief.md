@@ -1,35 +1,51 @@
-﻿### Task 7: 库存明细 / 调拨 / 未定仓
+﻿### Task 7: 按筛选批量清校准
 
 **Files:**
-- Modify: `apps/web/server/routes/inventory-pools.ts`
-- Modify: `apps/web/server/lib/inventory-supply-lot-summary.ts` / `inventory-supply-lot-sync.ts` — filters 增 `categoryKeys` 或在 SQL 侧 AND 类目条件
-- Modify: `apps/web/server/routes/inventory-transfer-detail.ts` + `transfer-detail-snapshot.ts`
-- Modify: `apps/web/server/routes/inventory-unallocated.ts` + `inventory-dest-allocation-store.ts`
-- Modify: `apps/web/src/pages/InventoryPoolsPage.tsx`
-- Modify: `apps/web/src/pages/TransferDetailPage.tsx`
-- Modify: `apps/web/src/pages/InventoryUnallocatedPage.tsx`
-- Modify: exporters 中 pools / transfer / unallocated（若有）
+- Modify: `apps/web/server/lib/forecast-calibration-import.ts`
+- Modify: `apps/web/server/lib/forecast-calibration-import.test.ts`
+- Modify: `apps/web/server/routes/sales-forecast.ts`
 
-- [ ] **Step 1: 各路由统一样板**
+**Interfaces:**
+- Extends `clearForecastVersionCalibrations(input: { versionId; commit; filters?: CalibrationClearFilters })`
+- `CalibrationClearFilters = { skuCode?; platforms?; salesRegions?; projectGroups?; profileSegment?; monthLabels? }`
+
+- [ ] **Step 1: Failing test for filter predicate**
 
 ```ts
-const logicalCodes = readProjectGroupsQuery(c); // 抽到 data-scope 或 shared query util 避免复制
-const scope = await resolveRequestProjectGroupScope(c);
-const { categoryKeys, empty } = await resolveLogicalProjectGroupCategoryFilter({
-  scope,
-  logicalCodes,
+it('builds AND filters for platform and month', () => {
+  const where = buildCalibrationClearConditions('v1', {
+    platforms: ['AMAZON'],
+    monthLabels: ['2026-12'],
+  });
+  // 用 sql 字符串或导出的 normalizeFilters 断言
+  assert.deepEqual(normalizeCalibrationClearFilters({ platforms: ['amazon'], monthLabels: ['2026-12'] }), {
+    platforms: ['AMAZON'],
+    monthLabels: ['2026-12'],
+  });
 });
-if (empty) return c.json({ items: [], total: 0, page, pageSize });
-// filters: { ..., projectGroupScope: scope, categoryKeys }
 ```
 
-将 `readProjectGroupsQuery` 从 `inventory.ts` **抽到** `apps/web/server/lib/project-group-query.ts`（或 `data-scope.ts`）供多路由复用。
+- [ ] **Step 2: Implement filter where**
 
-- [ ] **Step 2: 详情/抽屉** — 已有 `isSkuIdInProjectGroupScope` 保留；若 URL 带 `projectGroups`，额外要求该 SKU 类目 ∈ categoryKeys，否则 404/空
+在原 `calibrationClearWhere` 上追加：
 
-- [ ] **Step 3: 三页 UI** 挂同一 hook + Select
+- `platforms` → `inArray(platform, ...)` 且仍 `ne(platform,'ALL')`
+- `salesRegions` → `inArray(salesRegion, ...)`
+- `monthLabels` → `(year,month) in ...`
+- `skuCode` → join skus + ilike/eq code
+- `projectGroups` → join skus + project_group 过滤（复用现有 project group filter helper）
+- `profileSegment` → `eq(profileSegment, ...)`
 
-- [ ] **Step 4: Commit（可选）**
+preview/commit 共用 where；审计 detail 写入 `filters` 与 `cleared`。
+
+- [ ] **Step 3: Route body 解析 filters JSON**
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add apps/web/server/lib/forecast-calibration-import.ts apps/web/server/lib/forecast-calibration-import.test.ts apps/web/server/routes/sales-forecast.ts
+git commit -m "feat: support filtered forecast calibration clear"
+```
 
 ---
 

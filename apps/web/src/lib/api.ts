@@ -83,8 +83,56 @@ export type InventorySalesAnalyticsRowsResponse = {
   };
 };
 
+export type InventorySalesRegionCollabStatus =
+  | 'unmapped_sales'
+  | 'stockout'
+  | 'tight'
+  | 'imbalance'
+  | 'onhand_tight'
+  | 'overstock'
+  | 'healthy'
+  | 'no_velocity';
+
+export type InventorySalesRegionSummaryItem = {
+  region: string;
+  regionLabel: string;
+  warehouseCount: number;
+  qtyAvailable: number;
+  qtyInTransit: number;
+  effectiveQty: number;
+  sales7d: number;
+  sales14d: number;
+  sales30d: number;
+  avgDaily30d: number | null;
+  onHandCoverDays: number | null;
+  coverDays: number | null;
+  sellThrough30d: number | null;
+  minWarehouseCoverDays: number | null;
+  maxWarehouseCoverDays: number | null;
+  minWarehouseCode: string | null;
+  maxWarehouseCode: string | null;
+  regionLeadDays: number | null;
+  stockSource: 'cube_rows' | 'native_supplemented' | 'sales_only';
+  collabStatus: InventorySalesRegionCollabStatus;
+};
+
+export type InventorySalesSkuDomesticSummary = {
+  qtyDomesticUnshipped: number;
+  networkSales30d: number | null;
+  avgDaily30d: number | null;
+  coverDays: number | null;
+};
+
 export type InventorySalesAnalyticsSkuDetail = {
+  skuCode?: string | null;
   rows: InventorySalesAnalyticsRowItem[];
+  regions?: InventorySalesRegionSummaryItem[];
+  regionSummarySource?: 'snapshot' | 'fallback_from_rows';
+  domesticSummary?: InventorySalesSkuDomesticSummary | null;
+  meta?: {
+    snapshotDate: string | null;
+    sourceSalesAsOf: string | null;
+  };
   queryReconcile: {
     available: boolean;
     note?: string;
@@ -1486,6 +1534,184 @@ export type WarehouseRegionMapItem = {
   warehouseCode: string;
   fulfillmentRegion: string;
   updatedAt?: string;
+};
+
+export type ExceptionPushSettings = {
+  id: string;
+  baseAppToken: string;
+  testChatId: string;
+  testChatName: string;
+  globalTestMode: boolean;
+  selfClearAccounts: string[];
+  countryWarehouseRules: Record<string, unknown>;
+};
+
+export type ExceptionPushRule = {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+  sourceTableKey: string;
+  sourceTableId: string;
+  sourceViewId: string | null;
+  matchMode: string;
+  priority: number;
+  filterAst: Record<string, unknown>;
+  routingMode: 'static' | 'by_field' | 'branches' | string;
+  routingConfig: Record<string, unknown>;
+  aggregationMode?: 'detail_list' | 'summary_by_field' | 'summary_plus_top' | string;
+  aggregationConfig?: Record<string, unknown>;
+  cardTemplate?: Record<string, unknown>;
+  scheduleType: 'interval' | 'daily_times' | 'cron' | string;
+  scheduleConfig: Record<string, unknown>;
+  cooldownHours: string | number;
+  cardFields: string[] | null;
+  runMode: 'test' | 'prod' | 'disabled' | string;
+  lastRunAt: string | null;
+};
+
+export type ExceptionSourceFieldMeta = {
+  name: string;
+  label: string;
+  kind: 'text' | 'number' | 'bool';
+  sampleValues: string[];
+  isDerived?: boolean;
+};
+
+export type ExceptionSourceMeta = {
+  key: string;
+  tableId: string;
+  viewId?: string;
+  viewName?: string;
+  label: string;
+  shortLabel: string;
+  description: string;
+  orderKeyField: string;
+  rowCount: number;
+  pendingCount: number;
+  lastSyncedAt: string | null;
+  lastStatus: string;
+  lastError: string | null;
+  fields: ExceptionSourceFieldMeta[];
+};
+
+export type ExceptionSnapshotItem = {
+  id: string;
+  sourceTableKey: string;
+  sourceTableId: string;
+  recordId: string;
+  orderKey: string;
+  processingStatus: string;
+  platform: string | null;
+  site: string | null;
+  country: string | null;
+  warehouse: string | null;
+  team: string | null;
+  sku: string | null;
+  reason: string | null;
+  account: string | null;
+  orderCreatedAt: string | null;
+  grossMargin: string | null;
+  qty: string | null;
+  rowUrl: string | null;
+  rawFields: Record<string, unknown>;
+  syncedAt: string;
+};
+
+export type ExceptionSnapshotsResponse = {
+  items: ExceptionSnapshotItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  sources: ExceptionSourceMeta[];
+  facets: {
+    platforms: string[];
+    sites: string[];
+    countries: string[];
+    warehouses: string[];
+    teams: string[];
+    statuses: string[];
+  };
+};
+
+export type ExceptionRuleSimulateResponse = {
+  sourceLabel: string;
+  lastSyncedAt: string | null;
+  totalScanned: number;
+  matchedCount: number;
+  groups: Array<{
+    branchName: string | null;
+    formalTargetName: string;
+    actualTargetName: string;
+    actualTargetId: string;
+    isTestPush: boolean;
+    unmatched: boolean;
+    orderCount: number;
+    sampleRows: Array<{
+      orderKey: string;
+      rowUrl?: string;
+      fields: Record<string, unknown>;
+    }>;
+    card: Record<string, unknown>;
+  }>;
+  unmatchedSummary: Array<{ value: string; count: number }>;
+};
+
+export type ExceptionPushTarget = {
+  id: string;
+  targetType: string;
+  feishuId: string;
+  name: string;
+  aliases: string[] | null;
+  email: string | null;
+  isActive: boolean;
+};
+
+export type ExceptionPushLog = {
+  id: string;
+  ruleId?: string | null;
+  ruleCode: string | null;
+  triggerMode: string;
+  formalTargetName: string | null;
+  actualTargetName: string | null;
+  actualTargetId?: string | null;
+  isTestPush: boolean;
+  orderCount: number;
+  orderKeys: string[] | null;
+  unmatchedKeys: string[] | null;
+  status: string;
+  feishuMessageId?: string | null;
+  errorMessage: string | null;
+  previewPayload?: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+export type ExceptionPushLedgerItem = {
+  id: string;
+  ruleId: string;
+  orderKey: string;
+  formalTargetKey: string;
+  formalTargetName: string | null;
+  status: string;
+  lastPushedAt: string;
+  pushCount: number;
+};
+
+export type ExceptionPushRunResult = {
+  dryRun: boolean;
+  ruleCount: number;
+  pushedGroups: number;
+  orderCount: number;
+  unmatchedCount: number;
+  errors: string[];
+  preview: Array<{
+    ruleCode: string;
+    formalTargetName: string;
+    actualTargetId: string;
+    isTestPush: boolean;
+    orderKeys: string[];
+  }>;
+  unmatched?: Array<{ ruleCode: string; orderKey: string; reason: string }>;
 };
 
 export type QcReinspectionListItem = {
@@ -3521,11 +3747,23 @@ export const api = {
     }
     return handleExportResponse(res, 'xunjie-transfer.xlsx');
   },
-  createReorderSuggestionFromAlert: (body: { skuId: string }) =>
+  createReorderSuggestionFromAlert: (body: { skuId: string; fulfillmentRegion?: string | null }) =>
     request<{ id: string; created: boolean; suggestedQty: number }>(
       '/api/reorder/suggestions/from-alert',
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  batchCreateReorderSuggestionsFromAlert: (
+    items: Array<{ skuId: string; fulfillmentRegion?: string | null }>,
+  ) =>
+    request<{
+      created: number;
+      updated: number;
+      failed: Array<{ skuId: string; message: string }>;
+      skipped: number;
+    }>('/api/reorder/suggestions/from-alert/batch', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
   batchUpdateReorderSuggestions: (
     items: Array<{
       id: string;
@@ -4599,13 +4837,20 @@ export const api = {
     if (!res.ok) {
       const text = await res.text();
       let message = res.statusText;
+      let versionId: string | undefined;
       try {
-        const err = JSON.parse(text) as { message?: string };
+        const err = JSON.parse(text) as { message?: string; versionId?: string };
         message = err.message ?? message;
+        versionId = err.versionId;
       } catch {
         if (text) message = text.slice(0, 200);
       }
-      throw new Error(message ? `HTTP ${res.status}: ${message}` : `HTTP ${res.status}`);
+      const error = new Error(
+        message ? `HTTP ${res.status}: ${message}` : `HTTP ${res.status}`,
+      ) as Error & { status?: number; versionId?: string };
+      error.status = res.status;
+      if (versionId) error.versionId = versionId;
+      throw error;
     }
     const data = (await res.json()) as Record<string, unknown>;
     return { ...data, async: res.status === 202 } as
@@ -4996,6 +5241,7 @@ export const api = {
           actualDailyAvg: number;
         }>;
         currentMonthActualDailyAvg: number | null;
+        closedMonthActualDailyAvg?: Record<string, number | null>;
         months: Array<{
           id: string;
           forecastYear: number;
@@ -5233,6 +5479,7 @@ export const api = {
     page?: number;
     pageSize?: number;
     q?: string;
+    startMonth?: string;
   }) => {
     const qs = new URLSearchParams();
     if (params?.status) qs.set('status', params.status);
@@ -5241,13 +5488,10 @@ export const api = {
     if (params?.page) qs.set('page', String(params.page));
     if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params?.q) qs.set('q', params.q);
+    if (params?.startMonth) qs.set('startMonth', params.startMonth);
     const query = qs.toString();
-    if (params?.includeStats) {
-      return request<PaginatedResult<ForecastVersionListItem>>(
-        `/api/sales-forecast-versions${query ? `?${query}` : ''}`,
-      );
-    }
-    return request<PaginatedResult<ForecastVersionBasic>>(
+    // includeStats=false 时仍返回 ListItem 形状（stats 为 0）；列表页应两阶段拉取后再展示数字
+    return request<PaginatedResult<ForecastVersionListItem>>(
       `/api/sales-forecast-versions${query ? `?${query}` : ''}`,
     );
   },
@@ -6490,6 +6734,161 @@ export const api = {
         downloadCenterPath: res.downloadCenterPath ?? '/downloads',
       });
       return res;
+    }),
+
+  getExceptionPushSettings: () =>
+    request<{
+      settings: ExceptionPushSettings | null;
+      sources: Record<string, { key: string; tableId: string; label: string }>;
+    }>('/api/logistics/exception-push/settings'),
+  patchExceptionPushSettings: (body: Partial<ExceptionPushSettings>) =>
+    request<{ settings: ExceptionPushSettings }>('/api/logistics/exception-push/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  getExceptionSourceMeta: () =>
+    request<{ sources: ExceptionSourceMeta[] }>('/api/logistics/exception-push/sources/meta'),
+  syncExceptionSnapshots: (body?: { sourceKeys?: string[] }) =>
+    request<{
+      syncedAt: string;
+      totalRows: number;
+      totalPending: number;
+      results: Array<{
+        sourceKey: string;
+        label: string;
+        rowCount: number;
+        pendingCount: number;
+        status: string;
+        error?: string;
+      }>;
+    }>('/api/logistics/exception-push/snapshots/sync', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  queryExceptionSnapshots: (params: {
+    sources?: string[];
+    statusMode?: string;
+    platform?: string;
+    site?: string;
+    country?: string;
+    warehouse?: string;
+    team?: string;
+    q?: string;
+    page?: number;
+    pageSize?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.sources?.length) qs.set('sources', params.sources.join(','));
+    if (params.statusMode) qs.set('statusMode', params.statusMode);
+    if (params.platform) qs.set('platform', params.platform);
+    if (params.site) qs.set('site', params.site);
+    if (params.country) qs.set('country', params.country);
+    if (params.warehouse) qs.set('warehouse', params.warehouse);
+    if (params.team) qs.set('team', params.team);
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    return request<ExceptionSnapshotsResponse>(
+      `/api/logistics/exception-push/snapshots?${qs.toString()}`,
+    );
+  },
+  listExceptionPushRules: () =>
+    request<{ items: ExceptionPushRule[] }>('/api/logistics/exception-push/rules'),
+  createExceptionPushRule: (body: Partial<ExceptionPushRule>) =>
+    request<{ item: ExceptionPushRule }>('/api/logistics/exception-push/rules', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchExceptionPushRule: (id: string, body: Partial<ExceptionPushRule>) =>
+    request<{ item: ExceptionPushRule }>(`/api/logistics/exception-push/rules/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteExceptionPushRule: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/logistics/exception-push/rules/${id}`, {
+      method: 'DELETE',
+    }),
+  duplicateExceptionPushRule: (id: string) =>
+    request<{ item: ExceptionPushRule }>(`/api/logistics/exception-push/rules/${id}/duplicate`, {
+      method: 'POST',
+    }),
+  simulateExceptionPushRule: (body: Record<string, unknown>) =>
+    request<ExceptionRuleSimulateResponse>('/api/logistics/exception-push/rules/simulate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testPushExceptionRule: (id: string) =>
+    request<ExceptionPushRunResult>(`/api/logistics/exception-push/rules/${id}/test-push`, {
+      method: 'POST',
+    }),
+  listExceptionPushTargets: () =>
+    request<{ items: ExceptionPushTarget[] }>('/api/logistics/exception-push/targets'),
+  syncExceptionPushChats: () =>
+    request<{ synced: number; items: ExceptionPushTarget[] }>(
+      '/api/logistics/exception-push/targets/sync-chats',
+      { method: 'POST' },
+    ),
+  syncExceptionPushUsersFromLogin: () =>
+    request<{ upserted: number }>('/api/logistics/exception-push/targets/users-from-login', {
+      method: 'POST',
+    }),
+  syncExceptionPushChatMembers: (body?: { chatIds?: string[] }) =>
+    request<{
+      scannedChats: number;
+      upserted: number;
+      userCount: number;
+      errors: string[];
+      items: ExceptionPushTarget[];
+    }>('/api/logistics/exception-push/targets/sync-chat-members', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  createExceptionPushTarget: (body: {
+    targetType: 'chat' | 'user';
+    feishuId: string;
+    name: string;
+    aliases?: string[];
+    email?: string;
+  }) =>
+    request<{ item: ExceptionPushTarget }>('/api/logistics/exception-push/targets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchExceptionPushTarget: (id: string, body: Partial<ExceptionPushTarget>) =>
+    request<{ item: ExceptionPushTarget }>(`/api/logistics/exception-push/targets/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  listExceptionPushLogs: (limit = 60) =>
+    request<{ items: ExceptionPushLog[] }>(`/api/logistics/exception-push/logs?limit=${limit}`),
+  listExceptionPushLedger: (limit = 100) =>
+    request<{ items: ExceptionPushLedgerItem[] }>(
+      `/api/logistics/exception-push/ledger?limit=${limit}`,
+    ),
+  resetExceptionPushLedgerCooldown: (id: string) =>
+    request<{ item: ExceptionPushLedgerItem }>(
+      `/api/logistics/exception-push/ledger/${id}/reset-cooldown`,
+      { method: 'POST' },
+    ),
+  resetExceptionPushLedgerBatch: (ids: string[]) =>
+    request<{ updated: number }>('/api/logistics/exception-push/ledger/reset-batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+  dryRunExceptionPush: (body?: { ruleCodes?: string[]; ruleIds?: string[] }) =>
+    request<ExceptionPushRunResult>('/api/logistics/exception-push/dry-run', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  runExceptionPush: (body?: {
+    ruleCodes?: string[];
+    ruleIds?: string[];
+    force?: boolean;
+    ignoreCooldown?: boolean;
+  }) =>
+    request<ExceptionPushRunResult>('/api/logistics/exception-push/run', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
     }),
 };
 

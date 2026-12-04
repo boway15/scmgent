@@ -143,6 +143,22 @@ export function buildXunjieRemark(parts: {
   return bits.join('; ');
 }
 
+/** 备注为空时，用备货原因、区域、平台补齐，供列表和导出展示。 */
+export function fallbackStockingRemark(parts: {
+  reason?: string | null;
+  fulfillmentRegion?: string | null;
+  platform?: string | null;
+}): string {
+  const bits: string[] = [];
+  const reason = parts.reason?.trim();
+  if (reason) bits.push(`备货原因: ${reason}`);
+  const region = parts.fulfillmentRegion?.trim();
+  if (region) bits.push(`区域: ${region}`);
+  const platform = parts.platform?.trim();
+  if (platform) bits.push(`平台: ${platform}`);
+  return bits.join('；');
+}
+
 /** 合同期望交付日期统一成 YYYY-MM-DD。无法识别的文本原样保留。 */
 export function parseExpectedDeliveryDate(value: unknown): string | null {
   if (value == null || value === '') return null;
@@ -295,9 +311,29 @@ export function xunjieDraftToExportRow(
   ];
 }
 
+export type PlatformShareRef = {
+  platform: string;
+  weight: number;
+};
+
+/** 格式化平台参考占比：如 AMAZON 65%/WAYFAIR 35% */
+export function formatPlatformShares(
+  shares: ReadonlyArray<PlatformShareRef> | undefined | null,
+): string {
+  if (!shares?.length) return '';
+  const cleaned = shares
+    .filter((s) => s.platform?.trim() && Number.isFinite(s.weight) && s.weight > 0)
+    .sort((a, b) => b.weight - a.weight || a.platform.localeCompare(b.platform));
+  if (!cleaned.length) return '';
+  return cleaned
+    .map((s) => `${s.platform.trim().toUpperCase()} ${Math.round(s.weight * 100)}%`)
+    .join('/');
+}
+
 export type ChannelBreakdownItem = {
   fulfillmentRegion: string | null;
   platform: string | null;
+  platforms?: PlatformShareRef[];
   suggestedQty: number;
   suggestedDate: string;
   healthStatus: string;
@@ -337,10 +373,10 @@ const HEALTH_SEVERITY: Record<string, number> = {
 };
 
 /**
- * 方案 A：将同一 SKU 的多条区域×渠道建议聚合为单条迅捷备货行。
- * - Amazon 及未在迅捷模板列的平台累加到「亚马逊备货数量*」(`suggestedQty`)；
- * - eBay / Wayfair / Walmart / Overstock / Shopify / ManoMano 自动填入对应平台列；
- * - 备注清晰说明区域×渠道构成、非模板平台归并、候选仓与需复核原因。
+ * 将同一 SKU 的多条区域建议聚合为单条迅捷备货行（每 SKU 一行）：
+ * - 因仓库库存各平台共用，全部建议备货数量统一汇总到主数量列（`suggestedQty`，即「亚马逊备货数量*」）；
+ * - 其余平台列默认留空（保留人工按需微调能力）；
+ * - 备注清晰说明涉及区域、区域内各平台参考占比、候选仓与需复核原因。
  */
 export function aggregateSkuSuggestionsToXunjie(
   items: Array<{
@@ -362,18 +398,9 @@ export function aggregateSkuSuggestionsToXunjie(
   baseDate?: string | null,
 ): AggregatedSkuSuggestion {
   const first = items[0]!;
-  let amazonQty = 0;
-  const platformTotals: Record<XunjiePlatformQtyKey, number> = {
-    ebayQty: 0,
-    wayfairQty: 0,
-    walmartQty: 0,
-    overstockQty: 0,
-    shopifyQty: 0,
-    manomanoQty: 0,
-  };
+  let totalSuggestedQty = 0;
 
   const parts: string[] = [];
-  const outsideNotes: string[] = [];
   const warehouseSet = new Set<string>();
   const regionSet = new Set<string>();
   const platformSet = new Set<string>();
@@ -396,18 +423,24 @@ export function aggregateSkuSuggestionsToXunjie(
     if (region) regionSet.add(region);
     if (plat) platformSet.add(plat);
 
-    const resolved = resolveXunjiePlatformKey(plat);
-    if (resolved.key) {
-      platformTotals[resolved.key] += qty;
-    } else {
-      amazonQty += qty;
-      if (plat && plat.toLowerCase() !== 'amazon') {
-        outsideNotes.push(`${plat}(${qty})并入亚马逊列`);
-      }
-    }
+    totalSuggestedQty += qty;
 
-    const label = [region, plat].filter(Boolean).join('/') || '全网';
-    parts.push(`${label}=${qty}`);
+    const rawShares = Array.isArray(item.metrics?.platformShares)
+      ? (item.metrics.platformShares as PlatformShareRef[]).filter(
+          (s) => s && typeof s.platform === 'string' && Number.isFinite(s.weight) && s.weight > 0,
+        )
+      : [];
+    for (const s of rawShares) platformSet.add(s.platform.trim().toUpperCase());
+
+    const shareText = formatPlatformShares(rawShares);
+    if (region && shareText) {
+      parts.push(`${region}=${qty}(${shareText})`);
+    } else if (region && plat) {
+      parts.push(`${region}/${plat}=${qty}`);
+    } else {
+      const label = [region, plat].filter(Boolean).join('/') || '全网';
+      parts.push(`${label}=${qty}`);
+    }
 
     if (item.warehouseCode?.trim()) warehouseSet.add(item.warehouseCode.trim());
     const triggers = Array.isArray(item.metrics?.triggerWarehouses)
@@ -444,6 +477,7 @@ export function aggregateSkuSuggestionsToXunjie(
     breakdown.push({
       fulfillmentRegion: region,
       platform: plat,
+      ...(rawShares.length ? { platforms: rawShares } : {}),
       suggestedQty: qty,
       suggestedDate: item.suggestedDate,
       healthStatus: item.healthStatus,
@@ -459,8 +493,8 @@ export function aggregateSkuSuggestionsToXunjie(
   const autoDestWarehouse = triggerWarehouses.length === 1 ? triggerWarehouses[0]! : '';
 
   const remarkBits: string[] = [];
-  if (parts.length) remarkBits.push(`构成: ${parts.join(', ')}`);
-  if (outsideNotes.length) remarkBits.push(outsideNotes.join(', '));
+  if (parts.length) remarkBits.push(`区域: ${parts.join(', ')}`);
+  remarkBits.push('库存共用，数量合并至主备货列');
   if (triggerWarehouses.length > 1) {
     remarkBits.push(`候选仓: ${triggerWarehouses.join('/')}`);
   } else if (triggerWarehouses.length === 1) {
@@ -472,12 +506,6 @@ export function aggregateSkuSuggestionsToXunjie(
   }
 
   const draft = emptyXunjieDraft({
-    ebayQty: platformTotals.ebayQty > 0 ? platformTotals.ebayQty : null,
-    wayfairQty: platformTotals.wayfairQty > 0 ? platformTotals.wayfairQty : null,
-    walmartQty: platformTotals.walmartQty > 0 ? platformTotals.walmartQty : null,
-    overstockQty: platformTotals.overstockQty > 0 ? platformTotals.overstockQty : null,
-    shopifyQty: platformTotals.shopifyQty > 0 ? platformTotals.shopifyQty : null,
-    manomanoQty: platformTotals.manomanoQty > 0 ? platformTotals.manomanoQty : null,
     destWarehouse: autoDestWarehouse,
     expectedDeliveryDate: defaultExpectedDeliveryFromLeadDays(skuLeadTimeDays, baseDate),
     remark: remarkBits.join('；'),
@@ -486,7 +514,7 @@ export function aggregateSkuSuggestionsToXunjie(
   const reason =
     items.length === 1
       ? first.reason
-      : `按 SKU 聚合 ${items.length} 条区域×渠道建议（${parts.join('，')}）；${items
+      : `按 SKU 聚合 ${items.length} 条区域建议（${parts.join('，')}）；${items
           .map((i) => i.reason)
           .slice(0, 2)
           .join(' | ')}`;
@@ -494,10 +522,10 @@ export function aggregateSkuSuggestionsToXunjie(
   return {
     skuId: first.skuId,
     skuCode: first.skuCode,
-    suggestedQty: amazonQty,
+    suggestedQty: totalSuggestedQty,
     warehouseCode: autoDestWarehouse || null,
     fulfillmentRegion: regionSet.size === 1 ? [...regionSet][0]! : null,
-    platform: platformSet.size === 1 ? [...platformSet][0]! : null,
+    platform: null,
     suggestedDate: earliestDate,
     healthStatus: worstHealth,
     coverageDays: minCoverage,

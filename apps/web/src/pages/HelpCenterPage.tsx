@@ -295,7 +295,7 @@ const SECTIONS: HelpSection[] = [
       <p>
         头程物流费用分摊：创建 FOB 分账单 → 导入拖车/海运费 CSV → 执行分摊计算。
         商家发货明细导入为预留能力。入口：
-        <Link to="/logistics/fob-settlement" className="ml-1 text-primary hover:underline">物流 → FOB 分账</Link>。
+        <Link to="/logistics/fob-settlement" className="ml-1 text-primary hover:underline">物流订单 → FOB 分账</Link>。
       </p>
     ),
   },

@@ -44,3 +44,30 @@ Not clicked: nav scroll close, window resize close, brand-new tab default.
 Minors for final review: Sidebar.tsx missing trailing newline; flyout title does not truncate; FlyoutRect.left/bottom unused (plan algorithm); writeSidebarCollapsed inside setState updater (plan text).
 Final review: Ready to merge. No critical or important issues. Minors left unfixed.
 Tests re-run: 10 pass, 0 fail.
+
+---
+
+# SDD Progress - forecast-monthly-single-version
+
+Branch: main (in-place; same mode as prior SDD)
+Plan: docs/superpowers/plans/2026-12-03-forecast-monthly-single-version.md
+Spec: docs/superpowers/specs/2026-12-03-forecast-monthly-single-version-design.md
+Started: 2026-12-03
+Base: 93a912b99c3ffb32483df0758b3f861901190dc4
+
+Task 1: complete (commits 93a912b..6bc7612, review clean)
+Task 2: complete (commits 6bc7612..e93fad3, review clean)
+Minors for final: no startMonth legacy skip archive; archive+publish not transactional; audit naming; unused userId
+Task 3: complete (commits e93fad3..d8af189, review clean after api.ts scope fix)
+Task 4: complete (commits d8af189..ab7abf0, review Approved; Minor: HelpCenter extra stocking copy in same commit)
+Task 5: complete (commits ab7abf0..745e01e, review clean after versionId fix)
+Task 6: complete (commits 745e01e..6b2bb8c, review clean)
+Task 7: complete (commits 6b2bb8c..3d1217b, review clean)
+Task 8: complete (commits 3d1217b..c647b15, review clean)
+Task 9: complete (commits c647b15..550e858, review clean)
+Task 10: complete (commit e0b52aa, pending light review)
+Task 11: complete (tests 50/50, docker web healthy, smoke open_existing ok)
+Minors rollup: Task2 legacy startMonth; Task4 HelpCenter extra stocking copy; Task6 toast vs summary; Task8 missing EOF newlines / monthLabels; Task3 was fixed api scope
+Final Important fixes: fd7ac5b (I1-I4 + publish txn)
+I2 residual accepted for now: profileSegment clear still leaf-row vs list SKU-anchor; pendingCalibration→T99 fixed. Treat as follow-up.
+SDD forecast-monthly-single-version: implementation complete through fd7ac5b

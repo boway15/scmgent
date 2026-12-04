@@ -17,6 +17,7 @@ import {
   inventorySalesCubeRows,
   inventorySalesCubeRuns,
   inventorySalesDomesticSkus,
+  inventorySalesRegionSummary,
   inventorySnapshotRuns,
   salesHistory,
   skus,
@@ -32,6 +33,15 @@ import {
   type DomesticOverviewNumbers,
   type DomesticSkuFact,
 } from './inventory-sales-domestic.js';
+import {
+  buildRegionSummaryForSku,
+  fallbackRegionSummaryFromCubeRows,
+  regionSortIndex,
+  toRegionSummaryDto,
+  type RegionStockSource,
+  type RegionSummaryDto,
+  type RegionSummaryFact,
+} from './inventory-sales-region.js';
 import {
   allocateByShare,
   parseSharesFromSnapshot,
@@ -298,9 +308,14 @@ export function assembleCubeSkuOutputs(input: {
   cube: BuildCubeRowsForSkuInput;
   qtyDomesticUnshipped: number;
   networkSales30d: number;
-}): { rows: CubeRowForSku[]; domestic: DomesticSkuFact | null } {
+}): {
+  rows: CubeRowForSku[];
+  domestic: DomesticSkuFact | null;
+  regions: RegionSummaryFact[];
+} {
+  const rows = buildCubeRowsForSku(input.cube);
   return {
-    rows: buildCubeRowsForSku(input.cube),
+    rows,
     domestic: buildDomesticSkuFact({
       skuId: input.cube.skuId,
       skuCode: input.cube.skuCode,
@@ -309,6 +324,15 @@ export function assembleCubeSkuOutputs(input: {
       salesCountry: input.cube.salesCountry ?? null,
       qtyDomesticUnshipped: input.qtyDomesticUnshipped,
       networkSales30d: input.networkSales30d,
+    }),
+    regions: buildRegionSummaryForSku({
+      skuId: input.cube.skuId,
+      skuCode: input.cube.skuCode,
+      cubeRows: rows,
+      nativeByWarehouse: input.cube.nativeByWarehouse,
+      salesByRegion: input.cube.salesByRegion,
+      totalLeadDaysByWarehouse: input.cube.totalLeadDaysByWarehouse,
+      defaultTotalLeadDays: input.cube.defaultTotalLeadDays,
     }),
   };
 }
@@ -681,6 +705,7 @@ export async function rebuildInventorySalesCube(opts?: {
       row: CubeRowForSku;
     }> = [];
     const domesticFacts: DomesticSkuFact[] = [];
+    const regionFacts: RegionSummaryFact[] = [];
 
     for (const sku of skuMetas) {
       const share = parseSharesFromSnapshot(readTurnoverSnapshot(sku.encodingMeta));
@@ -762,6 +787,7 @@ export async function rebuildInventorySalesCube(opts?: {
         });
       }
       if (assembled.domestic) domesticFacts.push(assembled.domestic);
+      if (assembled.regions.length) regionFacts.push(...assembled.regions);
     }
 
     // 批量插入 rows
@@ -807,6 +833,35 @@ export async function rebuildInventorySalesCube(opts?: {
           salesCountry: fact.salesCountry,
           qtyDomesticUnshipped: fact.qtyDomesticUnshipped,
           networkSales30d: fact.networkSales30d,
+        })),
+      );
+    }
+
+    for (let i = 0; i < regionFacts.length; i += ROW_INSERT_CHUNK) {
+      const chunk = regionFacts.slice(i, i + ROW_INSERT_CHUNK);
+      await db.insert(inventorySalesRegionSummary).values(
+        chunk.map((fact) => ({
+          runId: run.id,
+          skuId: fact.skuId,
+          skuCode: fact.skuCode,
+          region: fact.region,
+          warehouseCount: fact.warehouseCount,
+          qtyAvailable: fact.qtyAvailable,
+          qtyInTransit: fact.qtyInTransit,
+          effectiveQty: fact.effectiveQty,
+          sales7d: fact.sales7d,
+          sales14d: fact.sales14d,
+          sales30d: fact.sales30d,
+          avgDaily30d: fact.avgDaily30d,
+          onHandCoverDays: fact.onHandCoverDays,
+          coverDays: fact.coverDays,
+          sellThrough30d: fact.sellThrough30d,
+          minWarehouseCoverDays: fact.minWarehouseCoverDays,
+          maxWarehouseCoverDays: fact.maxWarehouseCoverDays,
+          minWarehouseCode: fact.minWarehouseCode,
+          maxWarehouseCode: fact.maxWarehouseCode,
+          regionLeadDays: fact.regionLeadDays,
+          stockSource: fact.stockSource,
         })),
       );
     }
@@ -1616,8 +1671,23 @@ export async function getInventorySalesAnalyticsOverview(
   };
 }
 
+export type InventorySalesSkuDomesticSummary = {
+  qtyDomesticUnshipped: number;
+  networkSales30d: number | null;
+  avgDaily30d: number | null;
+  coverDays: number | null;
+};
+
 export type InventorySalesCubeSkuDetail = {
+  skuCode: string | null;
   rows: InventorySalesCubeRowItem[];
+  regions: RegionSummaryDto[];
+  regionSummarySource: 'snapshot' | 'fallback_from_rows';
+  domesticSummary: InventorySalesSkuDomesticSummary | null;
+  meta: {
+    snapshotDate: string | null;
+    sourceSalesAsOf: string | null;
+  };
   queryReconcile: {
     available: boolean;
     note?: string;
@@ -1630,47 +1700,191 @@ export async function getInventorySalesCubeSkuDetail(
 ): Promise<InventorySalesCubeSkuDetail> {
   const runId = await getLatestReadyRunId();
   if (!runId) {
-    return { rows: [], queryReconcile: null };
+    return {
+      skuCode: null,
+      rows: [],
+      regions: [],
+      regionSummarySource: 'snapshot',
+      domesticSummary: null,
+      meta: { snapshotDate: null, sourceSalesAsOf: null },
+      queryReconcile: null,
+    };
   }
 
-  const rows = await db
-    .select({
-      id: inventorySalesCubeRows.id,
-      skuId: inventorySalesCubeRows.skuId,
-      skuCode: inventorySalesCubeRows.skuCode,
-      warehouseCode: inventorySalesCubeRows.warehouseCode,
-      productScope: inventorySalesCubeRows.productScope,
-      category: inventorySalesCubeRows.category,
-      lifecycle: inventorySalesCubeRows.lifecycle,
-      salesCountry: inventorySalesCubeRows.salesCountry,
-      qtyAvailable: inventorySalesCubeRows.qtyAvailable,
-      qtyInTransit: inventorySalesCubeRows.qtyInTransit,
-      qtyDomesticUnshipped: inventorySalesCubeRows.qtyDomesticUnshipped,
-      effectiveQty: inventorySalesCubeRows.effectiveQty,
-      shareMethod: inventorySalesCubeRows.shareMethod,
-      shareWeight: inventorySalesCubeRows.shareWeight,
-      sales7d: inventorySalesCubeRows.sales7d,
-      sales14d: inventorySalesCubeRows.sales14d,
-      sales30d: inventorySalesCubeRows.sales30d,
-      avgDaily30d: inventorySalesCubeRows.avgDaily30d,
-      coverDays: inventorySalesCubeRows.coverDays,
-      sellThrough30d: inventorySalesCubeRows.sellThrough30d,
-      primaryRisk: inventorySalesCubeRows.primaryRisk,
-      riskTags: inventorySalesCubeRows.riskTags,
-    })
-    .from(inventorySalesCubeRows)
-    .where(
-      and(
-        eq(inventorySalesCubeRows.runId, runId),
-        eq(inventorySalesCubeRows.skuId, skuId),
+  const [rows, regionRows, [domesticRow], [runMeta], queryReconcile] = await Promise.all([
+    db
+      .select({
+        id: inventorySalesCubeRows.id,
+        skuId: inventorySalesCubeRows.skuId,
+        skuCode: inventorySalesCubeRows.skuCode,
+        warehouseCode: inventorySalesCubeRows.warehouseCode,
+        productScope: inventorySalesCubeRows.productScope,
+        category: inventorySalesCubeRows.category,
+        lifecycle: inventorySalesCubeRows.lifecycle,
+        salesCountry: inventorySalesCubeRows.salesCountry,
+        qtyAvailable: inventorySalesCubeRows.qtyAvailable,
+        qtyInTransit: inventorySalesCubeRows.qtyInTransit,
+        qtyDomesticUnshipped: inventorySalesCubeRows.qtyDomesticUnshipped,
+        effectiveQty: inventorySalesCubeRows.effectiveQty,
+        shareMethod: inventorySalesCubeRows.shareMethod,
+        shareWeight: inventorySalesCubeRows.shareWeight,
+        sales7d: inventorySalesCubeRows.sales7d,
+        sales14d: inventorySalesCubeRows.sales14d,
+        sales30d: inventorySalesCubeRows.sales30d,
+        avgDaily30d: inventorySalesCubeRows.avgDaily30d,
+        coverDays: inventorySalesCubeRows.coverDays,
+        sellThrough30d: inventorySalesCubeRows.sellThrough30d,
+        primaryRisk: inventorySalesCubeRows.primaryRisk,
+        riskTags: inventorySalesCubeRows.riskTags,
+      })
+      .from(inventorySalesCubeRows)
+      .where(
+        and(
+          eq(inventorySalesCubeRows.runId, runId),
+          eq(inventorySalesCubeRows.skuId, skuId),
+        ),
+      )
+      .orderBy(inventorySalesCubeRows.warehouseCode),
+    db
+      .select({
+        skuCode: inventorySalesRegionSummary.skuCode,
+        region: inventorySalesRegionSummary.region,
+        warehouseCount: inventorySalesRegionSummary.warehouseCount,
+        qtyAvailable: inventorySalesRegionSummary.qtyAvailable,
+        qtyInTransit: inventorySalesRegionSummary.qtyInTransit,
+        effectiveQty: inventorySalesRegionSummary.effectiveQty,
+        sales7d: inventorySalesRegionSummary.sales7d,
+        sales14d: inventorySalesRegionSummary.sales14d,
+        sales30d: inventorySalesRegionSummary.sales30d,
+        avgDaily30d: inventorySalesRegionSummary.avgDaily30d,
+        onHandCoverDays: inventorySalesRegionSummary.onHandCoverDays,
+        coverDays: inventorySalesRegionSummary.coverDays,
+        sellThrough30d: inventorySalesRegionSummary.sellThrough30d,
+        minWarehouseCoverDays: inventorySalesRegionSummary.minWarehouseCoverDays,
+        maxWarehouseCoverDays: inventorySalesRegionSummary.maxWarehouseCoverDays,
+        minWarehouseCode: inventorySalesRegionSummary.minWarehouseCode,
+        maxWarehouseCode: inventorySalesRegionSummary.maxWarehouseCode,
+        regionLeadDays: inventorySalesRegionSummary.regionLeadDays,
+        stockSource: inventorySalesRegionSummary.stockSource,
+      })
+      .from(inventorySalesRegionSummary)
+      .where(
+        and(
+          eq(inventorySalesRegionSummary.runId, runId),
+          eq(inventorySalesRegionSummary.skuId, skuId),
+        ),
       ),
-    )
-    .orderBy(inventorySalesCubeRows.warehouseCode);
+    db
+      .select({
+        skuCode: inventorySalesDomesticSkus.skuCode,
+        qtyDomesticUnshipped: inventorySalesDomesticSkus.qtyDomesticUnshipped,
+        networkSales30d: inventorySalesDomesticSkus.networkSales30d,
+      })
+      .from(inventorySalesDomesticSkus)
+      .where(
+        and(
+          eq(inventorySalesDomesticSkus.runId, runId),
+          eq(inventorySalesDomesticSkus.skuId, skuId),
+        ),
+      )
+      .limit(1),
+    db
+      .select({
+        snapshotDate: inventorySalesCubeRuns.snapshotDate,
+        sourceSalesAsOf: inventorySalesCubeRuns.sourceSalesAsOf,
+        meta: inventorySalesCubeRuns.meta,
+      })
+      .from(inventorySalesCubeRuns)
+      .where(eq(inventorySalesCubeRuns.id, runId))
+      .limit(1),
+    resolveQueryReconcile(skuId),
+  ]);
 
-  const queryReconcile = await resolveQueryReconcile(skuId);
+  const mappedRows = rows.map((r) => ({ ...r, riskTags: r.riskTags ?? [] }));
+  const skuCode = mappedRows[0]?.skuCode ?? regionRows[0]?.skuCode ?? domesticRow?.skuCode ?? null;
+  const overstockThresholdDays =
+    runMeta?.meta?.thresholds?.overstockThresholdDays ??
+    REPLENISHMENT_DEFAULTS.overstockThresholdDays;
+
+  let regions: RegionSummaryDto[];
+  let regionSummarySource: 'snapshot' | 'fallback_from_rows' = 'snapshot';
+  if (regionRows.length > 0) {
+    regions = regionRows
+      .map((r) =>
+        toRegionSummaryDto(
+          {
+            region: r.region,
+            warehouseCount: r.warehouseCount,
+            qtyAvailable: r.qtyAvailable,
+            qtyInTransit: r.qtyInTransit,
+            effectiveQty: r.effectiveQty,
+            sales7d: r.sales7d,
+            sales14d: r.sales14d,
+            sales30d: r.sales30d,
+            avgDaily30d: r.avgDaily30d,
+            onHandCoverDays: r.onHandCoverDays,
+            coverDays: r.coverDays,
+            sellThrough30d: r.sellThrough30d,
+            minWarehouseCoverDays: r.minWarehouseCoverDays,
+            maxWarehouseCoverDays: r.maxWarehouseCoverDays,
+            minWarehouseCode: r.minWarehouseCode,
+            maxWarehouseCode: r.maxWarehouseCode,
+            regionLeadDays: r.regionLeadDays,
+            stockSource: r.stockSource as RegionStockSource,
+          },
+          {
+            defaultLeadDays: DEFAULT_TOTAL_LEAD_DAYS,
+            overstockThresholdDays,
+          },
+        ),
+      )
+      .sort(
+        (a, b) =>
+          regionSortIndex(a.region) - regionSortIndex(b.region) ||
+          a.region.localeCompare(b.region),
+      );
+  } else if (mappedRows.length > 0) {
+    regions = fallbackRegionSummaryFromCubeRows({
+      skuId,
+      skuCode: skuCode ?? '',
+      rows: mappedRows,
+      defaultLeadDays: DEFAULT_TOTAL_LEAD_DAYS,
+      overstockThresholdDays,
+    });
+    regionSummarySource = 'fallback_from_rows';
+  } else {
+    regions = [];
+  }
+
+  let domesticSummary: InventorySalesSkuDomesticSummary | null = null;
+  if (domesticRow && domesticRow.qtyDomesticUnshipped > 0) {
+    const avgDaily30d =
+      domesticRow.networkSales30d > 0 ? domesticRow.networkSales30d / 30 : null;
+    domesticSummary = {
+      qtyDomesticUnshipped: domesticRow.qtyDomesticUnshipped,
+      networkSales30d: domesticRow.networkSales30d,
+      avgDaily30d,
+      coverDays: avgDaily30d != null ? calcCoverDays(domesticRow.qtyDomesticUnshipped, avgDaily30d) : null,
+    };
+  } else if ((mappedRows[0]?.qtyDomesticUnshipped ?? 0) > 0) {
+    domesticSummary = {
+      qtyDomesticUnshipped: mappedRows[0]!.qtyDomesticUnshipped,
+      networkSales30d: null,
+      avgDaily30d: null,
+      coverDays: null,
+    };
+  }
 
   return {
-    rows: rows.map((r) => ({ ...r, riskTags: r.riskTags ?? [] })),
+    skuCode,
+    rows: mappedRows,
+    regions,
+    regionSummarySource,
+    domesticSummary,
+    meta: {
+      snapshotDate: runMeta?.snapshotDate ?? null,
+      sourceSalesAsOf: runMeta?.sourceSalesAsOf ?? null,
+    },
     queryReconcile,
   };
 }

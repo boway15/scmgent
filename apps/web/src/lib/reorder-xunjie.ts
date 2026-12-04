@@ -131,6 +131,22 @@ export function resolveExpectedDeliveryDate(
   return defaultExpectedDeliveryFromLeadDays(leadTimeDays, baseDate);
 }
 
+/** 备注为空时，用备货原因、区域、平台补齐。 */
+export function fallbackStockingRemark(parts: {
+  reason?: string | null;
+  fulfillmentRegion?: string | null;
+  platform?: string | null;
+}): string {
+  const bits: string[] = [];
+  const reason = parts.reason?.trim();
+  if (reason) bits.push(`备货原因: ${reason}`);
+  const region = parts.fulfillmentRegion?.trim();
+  if (region) bits.push(`区域: ${region}`);
+  const platform = parts.platform?.trim();
+  if (platform) bits.push(`平台: ${platform}`);
+  return bits.join('；');
+}
+
 export function parseXunjieDraft(metrics: unknown): XunjieDraft {
   const root =
     metrics && typeof metrics === 'object' && !Array.isArray(metrics)

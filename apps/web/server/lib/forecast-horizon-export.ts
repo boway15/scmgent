@@ -110,7 +110,7 @@ export function buildForecastHorizonWideCsv(dataset: HorizonExportDataset): {
   return { csv: buildCsv(headers, rows), rowCount: rows.length };
 }
 
-/** 明细表：仅预测月逐行；实际日均仅当前自然月有值，未来月为空 */
+/** 明细表：仅预测月逐行；已过月写该月实际日均，当前月写本月累计，未来月为空 */
 export function buildForecastHorizonDetailCsv(dataset: HorizonExportDataset): {
   csv: string;
   rowCount: number;
@@ -187,6 +187,7 @@ function buildFutureDetailRow(
       detailActualDailyForMonth({
         monthLabel: cell.monthLabel,
         currentMonthActualDailyAvg: row.currentMonthActualDailyAvg,
+        closedMonthActualDailyAvg: row.closedMonthActualDailyAvg?.[cell.monthLabel],
       }),
     ),
     cell.adjustReason?.trim() ?? '',

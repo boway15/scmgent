@@ -1,4 +1,5 @@
 import {
+  fallbackStockingRemark,
   parseXunjieDraft,
   resolveExpectedDeliveryDate,
   validateXunjieRow,
@@ -15,6 +16,9 @@ export type XunjieExportSourceRow = {
   metrics?: unknown;
   leadTimeDays?: number | null;
   addedDate?: string | null;
+  reason?: string | null;
+  fulfillmentRegion?: string | null;
+  platform?: string | null;
 };
 
 export async function buildXunjieExportWorkbook(rows: XunjieExportSourceRow[]): Promise<{
@@ -26,6 +30,13 @@ export async function buildXunjieExportWorkbook(rows: XunjieExportSourceRow[]): 
 
   for (const row of rows) {
     const draft = parseXunjieDraft(row.metrics);
+    if (!draft.remark.trim()) {
+      draft.remark = fallbackStockingRemark({
+        reason: row.reason,
+        fulfillmentRegion: row.fulfillmentRegion,
+        platform: row.platform,
+      });
+    }
     if (!draft.destWarehouse.trim() && row.warehouseCode?.trim()) {
       draft.destWarehouse = row.warehouseCode.trim();
     }
@@ -55,7 +66,7 @@ export async function buildXunjieExportWorkbook(rows: XunjieExportSourceRow[]): 
     ...dataRows,
   ]);
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, sheet, '迅捷补货导入');
+  XLSX.utils.book_append_sheet(wb, sheet, '迅捷备货导入');
   const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
   return { buffer, errors: [] };
 }

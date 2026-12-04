@@ -66,7 +66,7 @@ export async function buildForecastImpactPreview(versionId: string): Promise<For
     `版本「${version.versionName}」将影响 ${skuIds.length} 个 SKU 的补货需求口径。`,
     `预测明细 ${forecastRows.length} 行，低置信度 ${lowConfidenceCount} 行。`,
     `关联库存健康：红灯 ${redSkuCount} SKU，黄灯 ${yellowSkuCount} SKU。`,
-    '发布后请运行补货预测任务以刷新建议。',
+    '发布后库存概览会按新预测计算建议量。备货清单需在库存概览中加入，不会自动生成。',
   ];
 
   return {

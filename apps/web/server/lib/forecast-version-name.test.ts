@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBaselineDraftVersionName } from './forecast-version-label.js';
+import {
+  buildBaselineDraftVersionName,
+  formatForecastVersionSequenceName,
+} from './forecast-version-label.js';
 import {
   FORECAST_VERSION_NAME_MAX_LEN,
   FORECAST_VERSION_NO_MAX_LEN,
@@ -9,6 +12,13 @@ import {
 } from './forecast-version.js';
 
 describe('forecast draft version identity', () => {
+  it('keeps yyyy-mm-NNN names short enough for version_name and readable as codes', () => {
+    const name = formatForecastVersionSequenceName('2026-12', 12);
+    assert.equal(name, '2026-12-012');
+    assert.ok(name.length <= FORECAST_VERSION_NO_MAX_LEN);
+    assert.ok(name.length <= FORECAST_VERSION_NAME_MAX_LEN);
+  });
+
   it('documents that long project group labels exceed version_no varchar(50)', () => {
     const name = buildBaselineDraftVersionName({
       monthCount: 6,

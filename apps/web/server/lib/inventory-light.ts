@@ -41,7 +41,7 @@ export const INVENTORY_HEALTH_MECHANISM: Record<InventoryHealth, string> = {
   green: '库存健康，覆盖天数处于安全区间',
   yellow: '库存有风险，进入补货计划窗口',
   red: '库存很浅，覆盖低于总提前期，必须补货',
-  gray: '滞销品或即将停售，暂停补货建议',
+  gray: '滞销品或即将停售，暂停备货建议',
 };
 
 /** 兼容旧枚举值（迁移前 API/DB） */

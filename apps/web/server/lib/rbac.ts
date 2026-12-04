@@ -57,6 +57,12 @@ export async function userCanWriteForecast(user: AuthUser): Promise<boolean> {
   return userHasMenu(user, FORECAST_WRITE_MENU_CODE);
 }
 
+function hasValidCronSecret(c: Context): boolean {
+  const secret = process.env.CRON_SECRET?.trim();
+  const header = c.req.header('X-Cron-Secret')?.trim();
+  return Boolean(secret && header && header === secret);
+}
+
 /** Block pending users without any menu from reading business APIs. */
 export function requireBusinessRead() {
   return async (c: Context, next: Next) => {
@@ -68,10 +74,16 @@ export function requireBusinessRead() {
     const path = c.req.path;
     if (
       path.startsWith('/api/auth') ||
+      path.startsWith('/auth') ||
       path === '/api/health' ||
+      path === '/health' ||
       path.startsWith('/api/menus') ||
+      path.startsWith('/menus') ||
       path.startsWith('/api/me') ||
-      path.startsWith('/api/tasks')
+      path.startsWith('/me') ||
+      path.startsWith('/api/tasks') ||
+      path.startsWith('/tasks') ||
+      hasValidCronSecret(c)
     ) {
       return next();
     }

@@ -166,7 +166,7 @@ dashboardRoutes.get('/dashboard', requireMenu('dashboard'), async (c) => {
   if ((pendingReorder?.count ?? 0) > 0) {
     todos.push({
       type: 'reorder',
-      title: `${pendingReorder!.count} 条补货建议待采纳`,
+      title: `${pendingReorder!.count} 条备货建议待采纳`,
       href: '/pmc/suggestions',
       priority: 'high',
     });

@@ -1,25 +1,24 @@
-# Task 8 报告
+# Task 8 Report: 主工具栏清除校准 UI
 
-## §7 验收清单
-1–6：URL/下拉/权限/切签 — 前序 Task 已覆盖，审计无回退。
-7：六 Tab 列表+导出均 `resolveRequestProjectGroupScope` + `resolveLogicalProjectGroupCategoryFilter`（含 pools `empty` 短路）；调拨无独立导出。
+## Done
 
-## 补洞
-- `GET /inventory/overview/:skuId/trend`：补逻辑项目组交集校验（与 SKU 详情一致）。
+- **`ForecastCalibrationClearFilters`** + `preview/commitForecastCalibrationClear(versionId, filters?)`（`api.ts` 仅提交本任务 diff，工作区保留其它 WIP）
+- **`forecast-calibration-clear.ts`**：矩阵筛选 → API filters、`runForecastCalibrationClear`（preview → confirm → commit + invalidate）
+- **`useForecastCalibrationClear`**：整版 / 按筛选清除
+- **`ForecastHorizonPanel`**：草稿矩阵工具栏「清除全部校准」「清除筛选内校准」（与导入并列；已发布无 `calibrationImportEnabled` 不渲染）
+- **`ForecastCalibrationImportDialog`**：「撤销全部校准」改走同一 flow
+- **`SalesForecastVersionDetailPage`**：复核说明补充批量清除文案
 
-## 测试
-- `data-scope.test.ts`：20 pass
-- `inventory-project-groups-url.test.ts`：8 pass
+## Commit
 
-## Docker
-- `pnpm docker:up` 完成；`scm-agent-web-1` **Healthy**
+```
+feat: expose scoped calibration clear on forecast draft toolbar
+```
 
-## Spec
-- 状态已改为 **已实现**；未 commit。
+## Verify
 
-## Final review（2026-11-27）
-- `GET /api/me/project-groups` 增加 `requireMenu('inventory.overview')`（未登录仍 401；无菜单 403）。
-- `InventoryQueryPage` / `ProcurementOpsPage` 项目组标签文案与其它库存 Tab 对齐：`项目组（可多选，不选为全部）`。
-- 测试：`node --test` 复跑上述两文件 → 28 pass。
-- Docker：`pnpm docker:up` 完成，web **Healthy**。
-- 未 commit；浏览器冒烟由用户自验。
+- 手动：草稿详情 → 复核/数据明细 → 矩阵工具栏两枚清除按钮 + 导入弹窗撤销；已发布版无清除按钮
+
+## api.ts 注意
+
+已 `git add` 仅含 `ForecastCalibrationClearFilters` 与 clear API 形参；工作树仍为合并后 WIP。

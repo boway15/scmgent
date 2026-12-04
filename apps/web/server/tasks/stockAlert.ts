@@ -22,9 +22,9 @@ import { db, skus } from '@scm/db';
 import { loadRegionMappingTables } from '../lib/region-mapping.js';
 import { shouldDeferUsRegionUnit, regionDemandDaily } from '../lib/region-channel-planning.js';
 import {
-  buildSkuRegionChannelUnits,
-  projectRegionChannelUnit,
-  type RegionChannelUnit,
+  buildSkuRegionUnits,
+  projectRegionUnit,
+  type RegionUnit,
 } from '../lib/region-channel-units.js';
 import { loadDailySalesBySkuIds } from '../lib/sales-history-query.js';
 import { normalizeSalesPlatformSync } from '../lib/sales-platform.js';
@@ -191,8 +191,8 @@ export async function runStockAlert(options: StockAlertRunOptions = {}) {
     }
   }
 
-  // 预警决策粒度：履约区域 × 渠道（仓级时间轴仅用于健康快照 / 红绿灯）
-  const unitStats = await collectRegionChannelAlerts({
+  // 预警决策粒度：履约区域（各平台共用仓库库存，按区域合并；仓级时间轴仅用于健康快照 / 红绿灯）
+  const unitStats = await collectRegionAlerts({
     healthRows,
     eligibleSkuIds,
     bundle,
@@ -298,7 +298,7 @@ async function projectRow(row: SkuHealthRow, bundle: TimelineBundle, share: Shar
   });
 }
 
-async function collectRegionChannelAlerts(params: {
+async function collectRegionAlerts(params: {
   healthRows: SkuHealthRow[];
   eligibleSkuIds: Set<string>;
   bundle: TimelineBundle;
@@ -335,7 +335,7 @@ async function collectRegionChannelAlerts(params: {
     const sku = skuById.get(skuId);
     if (!sku) continue;
     try {
-      const result = buildSkuRegionChannelUnits({
+      const result = buildSkuRegionUnits({
         sku,
         warehouseHealth,
         tables,
@@ -350,14 +350,14 @@ async function collectRegionChannelAlerts(params: {
       }
       for (const unit of result.units) {
         units += 1;
-        const timeline = projectRegionChannelUnit({
+        const timeline = projectRegionUnit({
           skuId,
           unit,
           plans: result.plans,
           snapshots: params.bundle.snapshots,
           lotsByKey: params.bundle.lotsByKey,
         });
-        pushRegionChannelAlerts(unit, timeline, params.incoming);
+        pushRegionAlerts(unit, timeline, params.incoming);
       }
     } catch (err) {
       errors += 1;
@@ -398,9 +398,9 @@ async function loadAlertSkus(skuIds: string[]) {
   return rows;
 }
 
-function pushRegionChannelAlerts(
-  unit: RegionChannelUnit,
-  timeline: ReturnType<typeof projectRegionChannelUnit>,
+function pushRegionAlerts(
+  unit: RegionUnit,
+  timeline: ReturnType<typeof projectRegionUnit>,
   incoming: StockAlertIncoming[],
 ) {
   const health = unit.health;
@@ -443,7 +443,7 @@ function pushRegionChannelAlerts(
     networkCoverageDays: regionCoverageDays,
     targetCoverageDays: health.coverage.targetCoverageDays,
   });
-  const label = `${health.skuCode}[${unit.fulfillmentRegion}/${unit.platform}]`;
+  const label = `${health.skuCode}[${unit.fulfillmentRegion}]`;
   const alertType = healthToAlertType(decisionHealth, health.effectiveQty);
   if (alertType && shouldEmitImmediateAlert(alertType, health.avgDaily) && !deferUs) {
     const safetyQty = (health.metrics.safetyStockQty as number) ?? 0;
@@ -452,7 +452,7 @@ function pushRegionChannelAlerts(
       skuId: health.skuId,
       warehouseCode: null,
       fulfillmentRegion: unit.fulfillmentRegion,
-      platform: unit.platform,
+      platform: null,
       alertType,
       currentQty: health.effectiveQty,
       safetyQty: alertType === 'below_safety' ? safetyQty : rop || safetyQty,
@@ -478,7 +478,7 @@ function pushRegionChannelAlerts(
       skuId: health.skuId,
       warehouseCode: null,
       fulfillmentRegion: unit.fulfillmentRegion,
-      platform: unit.platform,
+      platform: null,
       alertType: candidate.alertType,
       currentQty: candidate.projectedQty,
       safetyQty: candidate.thresholdQty,

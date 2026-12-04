@@ -249,6 +249,42 @@ describe('assembleCubeSkuOutputs', () => {
     });
     assert.equal(assembled.rows.length, 2);
     assert.equal(assembled.domestic, null);
+    assert.equal(assembled.regions.length, 1);
+    assert.equal(assembled.regions[0]?.region, 'US');
+    assert.equal(assembled.regions[0]?.effectiveQty, 120);
+  });
+
+  it('produces regional summary including native UK warehouse not present in turnover share columns', () => {
+    const assembled = assembleCubeSkuOutputs({
+      cube: baseInput({
+        nativeByWarehouse: new Map([
+          ['US-EAST', { qtyAvailable: 40, qtyInTransit: 20 }],
+          ['UK-OVERSEAS', { qtyAvailable: 15, qtyInTransit: 45 }],
+        ]),
+        salesByRegion: [
+          { region: 'US', sales7d: 7, sales14d: 14, sales30d: 60 },
+          { region: 'UK', sales7d: 5, sales14d: 10, sales30d: 30 },
+        ],
+        totalLeadDaysByWarehouse: new Map([
+          ['US-EAST', 60],
+          ['US-WEST', 45],
+          ['UK-OVERSEAS', 75],
+        ]),
+      }),
+      qtyDomesticUnshipped: 30,
+      networkSales30d: 90,
+    });
+    assert.deepEqual(
+      assembled.regions.map((r) => r.region),
+      ['US', 'UK'],
+    );
+    const uk = assembled.regions.find((r) => r.region === 'UK')!;
+    assert.equal(uk.qtyAvailable, 15);
+    assert.equal(uk.qtyInTransit, 45);
+    assert.equal(uk.effectiveQty, 60);
+    assert.equal(uk.onHandCoverDays, 15);
+    assert.equal(uk.coverDays, 60);
+    assert.equal(uk.stockSource, 'native_supplemented');
   });
 });
 

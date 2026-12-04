@@ -48,13 +48,17 @@ import { runSalesDailyFeishuPull } from '../tasks/salesDailyFeishuPull.js';
 import { SALES_DAILY_FEISHU_PULL_TASK } from '../lib/feishu-sales-daily-pull-task.js';
 import { syncQcReinspection } from '../lib/qc-reinspection-sync.js';
 import { runInventorySalesCubeRebuild } from '../tasks/inventorySalesCubeRebuild.js';
+import {
+  runExceptionOrderPushTask,
+  runExceptionOrderSnapshotSyncTask,
+} from '../tasks/exceptionOrderPush.js';
 
 export const taskRoutes = new Hono();
 
 async function requireCronSecret(c: Context, next: Next) {
   const secret = process.env.CRON_SECRET?.trim();
-  const header = c.req.header('X-Cron-Secret');
-  if (secret && header === secret) return next();
+  const header = c.req.header('X-Cron-Secret')?.trim();
+  if (secret && header && header === secret) return next();
 
   const user = await resolveRequestUser(c);
   if (user?.role.code === 'super_admin') return next();
@@ -139,10 +143,10 @@ taskRoutes.post('/tasks/stock-alert', requireCronSecret, async (c) => {
 
 taskRoutes.post('/tasks/replenishment-forecast', requireCronSecret, async (c) => {
   return startBackgroundForecastTask(c, 'replenishment_forecast', async () => {
-    const result = await runReplenishmentForecast();
+    const result = await runReplenishmentForecast({ skipSuggestionWrite: true });
     return {
       success: true,
-      resultSummary: `suggestions=${result.suggestionCount}; snapshots=${result.snapshotCount}; engine=${result.engine}`,
+      resultSummary: `suggestions=skipped(manual-only); snapshots=${result.snapshotCount}; engine=${result.engine}`,
     };
   });
 });
@@ -489,6 +493,60 @@ taskRoutes.post('/tasks/inventory-sales-cube-rebuild', requireCronSecret, async 
   }
 });
 
+taskRoutes.post('/tasks/exception-order-push', requireCronSecret, async (c) => {
+  const triggeredBy = resolveTriggeredBy(c);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    dryRun?: boolean;
+    force?: boolean;
+    ruleCodes?: string[];
+  };
+  const run = await startTaskRun('exception_order_push', triggeredBy);
+  try {
+    const result = await runExceptionOrderPushTask({
+      dryRun: Boolean(body.dryRun),
+      force: Boolean(body.force),
+      ruleCodes: body.ruleCodes,
+      taskRunId: run.id,
+      triggerMode: body.dryRun ? 'dry_run' : triggeredBy === 'cron' ? 'cron' : 'manual',
+    });
+    const success = !result.errors.length;
+    await finishTaskRun(run.id, {
+      success,
+      resultSummary: `rules=${result.ruleCount}; groups=${result.pushedGroups}; orders=${result.orderCount}; unmatched=${result.unmatchedCount}; dryRun=${result.dryRun}`,
+      errorMessage: success ? undefined : result.errors.join('; '),
+    });
+    return c.json({ ...result, taskRunId: run.id }, success ? 200 : 500);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'exception order push failed';
+    await finishTaskRun(run.id, { success: false, errorMessage: message });
+    return c.json({ message, taskRunId: run.id }, 500);
+  }
+});
+
+taskRoutes.post('/tasks/exception-order-snapshot-sync', requireCronSecret, async (c) => {
+  const triggeredBy = resolveTriggeredBy(c);
+  const body = (await c.req.json().catch(() => ({}))) as { sourceKeys?: string[] };
+  const run = await startTaskRun('exception_order_snapshot_sync', triggeredBy);
+  try {
+    const result = await runExceptionOrderSnapshotSyncTask({
+      sourceKeys: body.sourceKeys as import('../lib/exception-push/sources.js').ExceptionSourceKey[] | undefined,
+    });
+    const failed = result.results.filter((r) => r.status === 'failed');
+    await finishTaskRun(run.id, {
+      success: failed.length === 0,
+      resultSummary: `rows=${result.totalRows}; pending=${result.totalPending}; failed=${failed.length}`,
+      errorMessage: failed.length
+        ? failed.map((f) => `${f.label}: ${f.error ?? 'error'}`).join('; ')
+        : undefined,
+    });
+    return c.json({ ...result, taskRunId: run.id }, failed.length === 0 ? 200 : 500);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'exception order snapshot sync failed';
+    await finishTaskRun(run.id, { success: false, errorMessage: message });
+    return c.json({ message, taskRunId: run.id }, 500);
+  }
+});
+
 taskRoutes.post('/tasks/qc-reinspection-sync', requireCronSecret, async (c) => {
   const triggeredBy = resolveTriggeredBy(c);
   const run = await startTaskRun('qc_reinspection_sync', triggeredBy);
@@ -506,3 +564,4 @@ taskRoutes.post('/tasks/qc-reinspection-sync', requireCronSecret, async (c) => {
     return c.json({ message, taskRunId: run.id }, 500);
   }
 });
+

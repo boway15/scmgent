@@ -25,12 +25,10 @@ export function alertDecisionUnitKey(row: {
   fulfillmentRegion: string | null;
   platform: string | null;
 }): string {
-  return [
-    row.skuId,
-    row.warehouseCode ?? '',
-    row.fulfillmentRegion ?? '',
-    (row.platform ?? '').toUpperCase(),
-  ].join('::');
+  if (row.warehouseCode) {
+    return [row.skuId, row.warehouseCode, '', ''].join('::');
+  }
+  return [row.skuId, '', (row.fulfillmentRegion ?? '').trim().toUpperCase()].join('::');
 }
 
 function urgencyRank(row: ClassifiedAlertLike): [number, number] {

@@ -120,7 +120,7 @@ export async function buildFullSkuContext(input: InventoryContextInput, runId?: 
 
     const suggestions = await getPendingReorderSuggestions({ skuId: id });
     if (suggestions.length) {
-      lines.push('待处理补货建议：');
+      lines.push('待处理备货建议：');
       for (const s of suggestions) {
         lines.push(
           `- 仓 ${s.warehouseCode ?? '-'}：建议 ${s.suggestedQty}，日期 ${String(s.suggestedDate).slice(0, 10)}。${s.reason ?? ''}`,

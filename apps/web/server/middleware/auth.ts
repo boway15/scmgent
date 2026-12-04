@@ -5,14 +5,28 @@ import { isRbacEnforced } from '../lib/rbac.js';
 
 const PUBLIC_PREFIXES = [
   '/api/health',
+  '/health',
   '/api/auth/',
+  '/auth/',
   '/api/tasks/',
+  '/tasks/',
 ];
+
+function hasValidCronSecret(c: Context): boolean {
+  const secret = process.env.CRON_SECRET?.trim();
+  const header = c.req.header('X-Cron-Secret')?.trim();
+  return Boolean(secret && header && header === secret);
+}
+
+function isPublicApiPath(path: string): boolean {
+  return PUBLIC_PREFIXES.some((p) => path.startsWith(p));
+}
 
 export async function authMiddleware(c: Context, next: Next) {
   const path = c.req.path;
 
-  if (PUBLIC_PREFIXES.some((p) => path.startsWith(p))) {
+  // Cron worker calls /api/tasks/* with X-Cron-Secret (no session cookie).
+  if (isPublicApiPath(path) || hasValidCronSecret(c)) {
     return next();
   }
 

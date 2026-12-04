@@ -2,10 +2,74 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBaselineDraftVersionName,
+  formatForecastVersionSequenceName,
+  nextForecastVersionSequence,
   parseBaselinePlatformFromVersionName,
+  parseForecastVersionSequenceName,
+  planForecastVersionSequenceRenames,
 } from './forecast-version-label.js';
 
-describe('forecast-version-label', () => {
+describe('forecast-version-label sequence names', () => {
+  it('formats yyyy-mm-NNN names', () => {
+    assert.equal(formatForecastVersionSequenceName('2026-12', 1), '2026-12-001');
+    assert.equal(formatForecastVersionSequenceName('2026-12', 12), '2026-12-012');
+    assert.equal(formatForecastVersionSequenceName('2026-01', 999), '2026-01-999');
+  });
+
+  it('parses sequence names and ignores legacy labels', () => {
+    assert.deepEqual(parseForecastVersionSequenceName('2026-12-001'), {
+      startMonth: '2026-12',
+      sequence: 1,
+    });
+    assert.equal(parseForecastVersionSequenceName('6 个月 · 全平台 · 全量 SKU · 2026-07-06'), null);
+    assert.equal(parseForecastVersionSequenceName('2026-12-1'), null);
+  });
+
+  it('allocates next sequence within the same start month', () => {
+    assert.equal(nextForecastVersionSequence([], '2026-12'), 1);
+    assert.equal(
+      nextForecastVersionSequence(['2026-12-001', '2026-11-003', 'legacy'], '2026-12'),
+      2,
+    );
+    assert.equal(
+      nextForecastVersionSequence(['2026-12-001', '2026-12-007'], '2026-12'),
+      8,
+    );
+  });
+
+  it('plans historical renames by start month and createdAt', () => {
+    const plans = planForecastVersionSequenceRenames([
+      {
+        id: 'b',
+        versionName: '6 个月 · 全平台 · 全量 SKU · 2026-11-04',
+        startMonth: '2026-11',
+        createdAt: '2026-11-04T00:00:00.000Z',
+      },
+      {
+        id: 'a',
+        versionName: '旧名 A',
+        startMonth: '2026-11',
+        createdAt: '2026-11-03T00:00:00.000Z',
+      },
+      {
+        id: 'c',
+        versionName: '2026-12-001',
+        startMonth: '2026-12',
+        createdAt: '2026-12-01T00:00:00.000Z',
+      },
+    ]);
+    assert.deepEqual(
+      plans.map((p) => ({ id: p.id, newName: p.newName, changed: p.changed })),
+      [
+        { id: 'a', newName: '2026-11-001', changed: true },
+        { id: 'b', newName: '2026-11-002', changed: true },
+        { id: 'c', newName: '2026-12-001', changed: false },
+      ],
+    );
+  });
+});
+
+describe('forecast-version-label legacy helpers', () => {
   it('builds readable draft labels for common generation scopes', () => {
     const now = new Date('2026-07-06T10:00:00.000Z');
     assert.equal(
@@ -83,6 +147,7 @@ describe('forecast-version-label', () => {
       null,
     );
     assert.equal(parseBaselinePlatformFromVersionName('DRAFT-123'), null);
+    assert.equal(parseBaselinePlatformFromVersionName('2026-12-001'), null);
   });
 
   it('labels new catalog platforms in draft version names', () => {

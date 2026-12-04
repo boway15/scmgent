@@ -41,8 +41,8 @@ import {
   mergeDraftIntoPrimaryPublished,
   assertForecastVersionEligibleForReplenishment,
   isForecastPipelineBusy,
+  allocateStartMonthSequenceVersionName,
 } from '../lib/forecast-version.js';
-import { buildBaselineDraftVersionName } from '../lib/forecast-version-label.js';
 import {
   validateForecastRows,
   hasBlockingForecastIssues,
@@ -498,14 +498,8 @@ salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data
   const useBackground =
     !skuCode && (body.background === true || estimatedForecastRows > MAX_BASELINE_FORECAST_ROWS);
 
-  const versionName = body.versionName?.trim();
+  const customVersionName = body.versionName?.trim() || undefined;
   const targetVersionId = body.targetVersionId?.trim() || undefined;
-  const autoVersionName = buildBaselineDraftVersionName({
-    monthCount,
-    platform,
-    projectGroups,
-    skuCode,
-  });
 
   let existingVersionId: string | undefined;
   let forceNewVersion: boolean;
@@ -579,11 +573,18 @@ salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data
     taskProjectGroups = undefined;
   }
 
+  // 新建草稿统一 yyyy-mm-NNN；写入已有草稿时名称仅作任务透传，不改库内 version_name
+  const resolvedVersionName =
+    customVersionName ||
+    (forceNewVersion
+      ? await allocateStartMonthSequenceVersionName(effectiveStartMonth)
+      : `reuse-${existingVersionId}`);
+
   const taskInput = {
     platform,
     projectGroups: taskProjectGroups,
     skuCode: taskSkuCode,
-    versionName: versionName ?? autoVersionName,
+    versionName: resolvedVersionName,
     monthCount,
     startMonth: effectiveStartMonth,
     today: effectiveAsOf,
@@ -1769,6 +1770,7 @@ salesForecastRoutes.get('/sales-forecast-versions', requireMenu('data.forecast')
   const result = await listForecastVersionsPage({
     status: statusQuery as ForecastVersionStatus | undefined,
     q: c.req.query('q')?.trim(),
+    startMonth: c.req.query('startMonth')?.trim(),
     page: Number(c.req.query('page') ?? 1),
     pageSize: Number(c.req.query('pageSize') ?? 20),
     includeStats,

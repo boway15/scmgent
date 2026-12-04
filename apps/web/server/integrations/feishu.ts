@@ -63,6 +63,60 @@ export async function getTenantAccessToken(): Promise<string> {
   return cachedToken.token;
 }
 
+export type FeishuReceiveIdType = 'chat_id' | 'open_id' | 'user_id' | 'email';
+
+export type SendFeishuMessageParams = {
+  receiveIdType: FeishuReceiveIdType;
+  receiveId: string;
+  msgType: 'text' | 'interactive' | 'post';
+  content: string | Record<string, unknown>;
+};
+
+export type SendFeishuMessageResult = {
+  messageId: string | null;
+};
+
+export async function sendFeishuMessage(
+  params: SendFeishuMessageParams,
+): Promise<SendFeishuMessageResult> {
+  const receiveId = params.receiveId?.trim();
+  if (!receiveId) {
+    throw new Error('Feishu receive_id is required');
+  }
+
+  const token = await getTenantAccessToken();
+  const content =
+    typeof params.content === 'string' ? params.content : JSON.stringify(params.content);
+
+  const res = await fetch(
+    `${FEISHU_BASE}/im/v1/messages?receive_id_type=${encodeURIComponent(params.receiveIdType)}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        receive_id: receiveId,
+        msg_type: params.msgType,
+        content,
+      }),
+    },
+  );
+
+  const body = (await res.json()) as {
+    code: number;
+    msg?: string;
+    data?: { message_id?: string };
+  };
+
+  if (!res.ok || body.code !== 0) {
+    throw new Error(`Feishu message failed ${res.status}: ${body.msg ?? JSON.stringify(body)}`);
+  }
+
+  return { messageId: body.data?.message_id ?? null };
+}
+
 export async function sendFeishuGroupMessage(text: string): Promise<void> {
   const chatId = process.env.FEISHU_ALERT_CHAT_ID;
   if (!chatId) {
@@ -70,23 +124,120 @@ export async function sendFeishuGroupMessage(text: string): Promise<void> {
     return;
   }
 
-  const token = await getTenantAccessToken();
-
-  const res = await fetch(`${FEISHU_BASE}/im/v1/messages?receive_id_type=chat_id`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      receive_id: chatId,
-      msg_type: 'text',
-      content: JSON.stringify({ text }),
-    }),
+  await sendFeishuMessage({
+    receiveIdType: 'chat_id',
+    receiveId: chatId,
+    msgType: 'text',
+    content: JSON.stringify({ text }),
   });
+}
 
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Feishu message failed ${res.status}: ${body}`);
-  }
+export type FeishuBotChat = {
+  chatId: string;
+  name: string;
+  chatMode?: string;
+  external?: boolean;
+};
+
+export type FeishuChatMember = {
+  openId: string;
+  name: string;
+  isAgent?: boolean;
+};
+
+/** 拉取机器人所在群的成员（open_id），用于推送目标与 @ 负责人 */
+export async function listChatMembers(chatId: string): Promise<FeishuChatMember[]> {
+  const token = await getTenantAccessToken();
+  const members: FeishuChatMember[] = [];
+  let pageToken = '';
+
+  do {
+    const url = new URL(`${FEISHU_BASE}/im/v1/chats/${encodeURIComponent(chatId)}/members`);
+    url.searchParams.set('member_id_type', 'open_id');
+    url.searchParams.set('page_size', '100');
+    if (pageToken) url.searchParams.set('page_token', pageToken);
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const body = (await res.json()) as {
+      code: number;
+      msg?: string;
+      data?: {
+        items?: Array<{
+          member_id?: string;
+          name?: string;
+          is_agent?: boolean;
+        }>;
+        has_more?: boolean;
+        page_token?: string;
+      };
+    };
+
+    if (body.code !== 0) {
+      throw new Error(`Feishu list chat members failed: ${body.msg ?? body.code}`);
+    }
+
+    for (const item of body.data?.items ?? []) {
+      const openId = item.member_id?.trim();
+      if (!openId || item.is_agent) continue;
+      members.push({
+        openId,
+        name: item.name?.trim() || openId,
+        isAgent: Boolean(item.is_agent),
+      });
+    }
+
+    pageToken = body.data?.has_more ? (body.data.page_token ?? '') : '';
+  } while (pageToken);
+
+  return members;
+}
+
+export async function listBotChats(): Promise<FeishuBotChat[]> {
+  const token = await getTenantAccessToken();
+  const chats: FeishuBotChat[] = [];
+  let pageToken = '';
+
+  do {
+    const url = new URL(`${FEISHU_BASE}/im/v1/chats`);
+    url.searchParams.set('page_size', '100');
+    if (pageToken) url.searchParams.set('page_token', pageToken);
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const body = (await res.json()) as {
+      code: number;
+      msg?: string;
+      data?: {
+        items?: Array<{
+          chat_id?: string;
+          name?: string;
+          chat_mode?: string;
+          external?: boolean;
+        }>;
+        has_more?: boolean;
+        page_token?: string;
+      };
+    };
+
+    if (body.code !== 0) {
+      throw new Error(`Feishu list chats failed: ${body.msg ?? body.code}`);
+    }
+
+    for (const item of body.data?.items ?? []) {
+      if (!item.chat_id) continue;
+      chats.push({
+        chatId: item.chat_id,
+        name: item.name?.trim() || item.chat_id,
+        chatMode: item.chat_mode,
+        external: item.external,
+      });
+    }
+
+    pageToken = body.data?.has_more ? (body.data.page_token ?? '') : '';
+  } while (pageToken);
+
+  return chats;
 }

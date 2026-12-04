@@ -11,16 +11,19 @@ function shanghaiYearMonthLabel(asOf: Date = new Date()): string {
 }
 
 /**
- * 仅当前自然月展示本月实际日均；未来月、无窗口、无销量 → null（页面 `-`）。
+ * 已过月展示该月结算日均；当前自然月展示本月累计；未来月、无销量 → null（页面 `-`）。
  */
 export function detailActualDailyForMonth(input: {
   monthLabel: string;
   currentMonthActualDailyAvg: number | null | undefined;
+  closedMonthActualDailyAvg?: number | null;
   asOf?: Date;
 }): number | null {
   const asOf = input.asOf ?? new Date();
-  if (input.monthLabel !== shanghaiYearMonthLabel(asOf)) return null;
-  const value = input.currentMonthActualDailyAvg;
+  const current = shanghaiYearMonthLabel(asOf);
+  if (input.monthLabel > current) return null;
+  const value =
+    input.monthLabel < current ? input.closedMonthActualDailyAvg : input.currentMonthActualDailyAvg;
   if (value == null || !Number.isFinite(value) || value <= 0) return null;
   return value;
 }

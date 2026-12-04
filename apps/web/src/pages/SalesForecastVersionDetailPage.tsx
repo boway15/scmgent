@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { PageHeader } from '@/components/PageHeader';
 import { ListPagination } from '@/components/ListPagination';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ForecastDataExplorer } from '@/components/ForecastDataExplorer';
 import { ForecastSkuDetailDrawer, type ForecastHorizonRow } from '@/components/ForecastSkuDetailDrawer';
 import { ForecastAccuracyDiagnosticsPanel } from '@/components/ForecastAccuracyDiagnosticsPanel';
@@ -26,6 +27,7 @@ import type { ForecastRegenSummary } from '@/lib/api';
 
 type DetailView = 'data' | 'review' | 'accuracy';
 type AccuracyListTab = 'detail' | 'miss';
+type DetailConfirmKind = 'regenerate' | 'delete' | 'unpublish';
 
 const VIEW_LABEL: Record<DetailView, string> = {
   data: '数据明细',
@@ -60,6 +62,7 @@ export function SalesForecastVersionDetailPage() {
   const [guardReason, setGuardReason] = useState('');
   const [publishAction, setPublishAction] = useState(false);
   const [regenSummaryMessage, setRegenSummaryMessage] = useState<string | null>(null);
+  const [confirmKind, setConfirmKind] = useState<DetailConfirmKind | null>(null);
 
   function formatRegenSummaryMessage(summary: ForecastRegenSummary): string {
     return [
@@ -402,11 +405,7 @@ export function SalesForecastVersionDetailPage() {
               size="sm"
               variant="outline"
               disabled={unpublishVersion.isPending}
-              onClick={() => {
-                if (window.confirm('撤回后补货将不再使用本版，确认？')) {
-                  unpublishVersion.mutate();
-                }
-              }}
+              onClick={() => setConfirmKind('unpublish')}
             >
               {unpublishVersion.isPending ? '撤回中…' : '撤回为草稿'}
             </Button>
@@ -513,14 +512,7 @@ export function SalesForecastVersionDetailPage() {
                 size="sm"
                 variant="outline"
                 disabled={pipelineBusy || regenerateFullForecast.isPending}
-                onClick={() => {
-                  if (
-                    !window.confirm('将按最新销量重算系统预测，保留已有校准值。确定？')
-                  ) {
-                    return;
-                  }
-                  regenerateFullForecast.mutate();
-                }}
+                onClick={() => setConfirmKind('regenerate')}
               >
                 {regenerateFullForecast.isPending ? '重算中…' : '重新全量预测'}
               </Button>
@@ -538,16 +530,7 @@ export function SalesForecastVersionDetailPage() {
                 variant="outline"
                 className="text-destructive"
                 disabled={deleteDraftVersion.isPending}
-                onClick={() => {
-                  const label = version.versionName || version.versionNo;
-                  if (
-                    window.confirm(
-                      `确定删除草稿「${label}」？将同步删除其预测明细与复核项，且不可恢复。`,
-                    )
-                  ) {
-                    deleteDraftVersion.mutate();
-                  }
-                }}
+                onClick={() => setConfirmKind('delete')}
               >
                 {deleteDraftVersion.isPending ? '删除中…' : '删除草稿'}
               </Button>
@@ -812,6 +795,41 @@ export function SalesForecastVersionDetailPage() {
         horizonSplitByRegion={selectedHorizonSplitByRegion}
         horizonSalesRegions={selectedHorizonSalesRegions}
         forecastMonthCount={version.stats.monthCount > 0 ? version.stats.monthCount : undefined}
+      />
+
+      <ConfirmDialog
+        open={confirmKind === 'regenerate'}
+        onOpenChange={(open) => {
+          if (!open) setConfirmKind(null);
+        }}
+        title="重新全量预测"
+        description={`将按最新销量重算「${version.versionName?.trim() || version.versionNo}」的系统预测，并保留已有校准值。`}
+        confirmLabel="确定重算"
+        loading={regenerateFullForecast.isPending}
+        onConfirm={() => regenerateFullForecast.mutate()}
+      />
+      <ConfirmDialog
+        open={confirmKind === 'delete'}
+        onOpenChange={(open) => {
+          if (!open) setConfirmKind(null);
+        }}
+        title="删除草稿"
+        description={`确定删除草稿「${version.versionName || version.versionNo}」？将同步删除其预测明细与复核项，且不可恢复。`}
+        confirmLabel="确定删除"
+        danger
+        loading={deleteDraftVersion.isPending}
+        onConfirm={() => deleteDraftVersion.mutate()}
+      />
+      <ConfirmDialog
+        open={confirmKind === 'unpublish'}
+        onOpenChange={(open) => {
+          if (!open) setConfirmKind(null);
+        }}
+        title="撤回为草稿"
+        description="撤回后补货将不再使用本版，确认撤回？"
+        confirmLabel="确定撤回"
+        loading={unpublishVersion.isPending}
+        onConfirm={() => unpublishVersion.mutate()}
       />
     </div>
   );

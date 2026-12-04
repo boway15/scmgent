@@ -1,33 +1,41 @@
-﻿### Task 6: 分仓明细 + 全链库存
+﻿### Task 6: 「重新全量预测」API + 详情按钮
 
 **Files:**
-- Modify: `apps/web/server/lib/inventory-query-service.ts` — `filterItemsByProjectGroups` 改为按 **SKU 类目 ∈ categoryKeys**（logical 已在路由展开）；或路由只传 `categoryKeys`
-- Modify: `apps/web/server/lib/procurement-ops-service.ts`（及 list 入参）— 同样挂 categoryKeys
-- Modify: `apps/web/server/routes/inventory.ts` — query / procurement-ops / export 走 helper
-- Modify: `apps/web/server/lib/download-exporters.ts` — 对应 job
-- Modify: `apps/web/src/pages/InventoryQueryPage.tsx`
-- Modify: `apps/web/src/pages/ProcurementOpsPage.tsx`
+- Modify: `apps/web/server/routes/sales-forecast.ts`
+- Modify: `apps/web/server/lib/forecast-baseline-task.ts`（透传 `preserveCalibrations` / `existingVersionId`）
+- Modify: `apps/web/src/lib/api.ts`
+- Modify: `apps/web/src/pages/SalesForecastVersionDetailPage.tsx`
 
-- [ ] **Step 1: 改 `filterItemsByProjectGroups`（或重命名）**
+- [ ] **Step 1: Route `POST /sales-forecast-versions/:id/regenerate`**
+
+校验：version 存在、`status==='draft'`、正式月（回测可另议：允许同草稿重算也 preserve）、非 pipeline busy。
 
 ```ts
-async function filterItemsByCategoryKeys(
-  items: InventoryQueryListItem[],
-  categoryKeys?: string[],
-): Promise<InventoryQueryListItem[]> {
-  const wanted = new Set(categoryKeys ?? []);
-  if (!wanted.size) return items;
-  // load skuId/code → category（规范化 /），保留 category ∈ wanted
-}
+const taskInput = {
+  existingVersionId: version.id,
+  forceNewVersion: false,
+  preserveCalibrations: true,
+  monthCount: /* 从现有行或默认地平线 */,
+  startMonth: version.startMonth,
+  excludeAccessories: version.excludeAccessories,
+  createdBy: user.id,
+  versionName: version.versionName,
+};
 ```
 
-`empty` 时路由直接返回空，不必进 service。
+审计 `sales_forecast.generate_baseline` detail 含 `mode: 'regen'`。
 
-- [ ] **Step 2: 两页 UI** 同 Task 5 挂 Select + 传参
+- [ ] **Step 2: UI「重新全量预测」**
 
-- [ ] **Step 3: 导出带同一 `projectGroups` query**
+仅草稿显示；确认文案：`将按最新销量重算系统预测，保留已有校准值。确定？`  
+成功后 toast/摘要展示 `regenSummary`。
 
-- [ ] **Step 4: Commit（可选）**
+- [ ] **Step 3: Commit**
+
+```bash
+git add apps/web/server/routes/sales-forecast.ts apps/web/server/lib/forecast-baseline-task.ts apps/web/src/lib/api.ts apps/web/src/pages/SalesForecastVersionDetailPage.tsx
+git commit -m "feat: add regenerate-full forecast action on draft versions"
+```
 
 ---
 

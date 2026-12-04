@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { db, inventoryDailySnapshots, inventoryHealthSnapshots, salesHistory, skus } from '@scm/db';
 import { getShanghaiBusinessDate } from './inventory-daily-snapshot.js';
-import { IN_PRODUCTION_WAREHOUSE } from './inventory-constants.js';
+import { IN_PRODUCTION_WAREHOUSE, UNALLOCATED_TRANSIT_WAREHOUSE } from './inventory-constants.js';
 import { productScopeOnSkuAlias, type ProductScope } from './planning-accessory-filter.js';
 import {
   clearWarehouseShippingLeadCache,
@@ -30,6 +30,18 @@ import {
 import type { SkuNetworkClassified } from './alert-sku-network-classify.js';
 import { dedupeClassifiedAlertsByDecisionUnit } from './alert-decision-unit.js';
 import { effectiveShipDaysWithOpenTransit } from './alert-unit-supply-coverage.js';
+import {
+  classifySupplementRegionRow,
+  normalizeAlertRegionCode,
+  resolveRegionsForSku,
+} from './alert-region-universe.js';
+import { alertSupplyKey, loadAlertListSupply } from './alert-list-supply.js';
+import { loadAlertSalesWindows, pickAlertSalesWindow } from './alert-sales-windows.js';
+import {
+  loadRegionMappingTables,
+  resolveFulfillmentRegion,
+  resolveSalesRegion,
+} from './region-mapping.js';
 import { alertActionOverrides, alertDecisionPolicy, loadPlanningRuleResolvers, type AlertDecisionPolicy } from '../rules/runtime.js';
 import { filterRowsByProjectGroupScope, type ProjectGroupScope } from './data-scope.js';
 
@@ -69,14 +81,19 @@ type NetworkCacheEntry = { at: number; rows: SkuNetworkClassified[] };
 const networkCache = new Map<ProductScope, NetworkCacheEntry>();
 const networkInflight = new Map<ProductScope, Promise<SkuNetworkClassified[]>>();
 
+const regionUniverseCache = new Map<ProductScope, CacheEntry>();
+const regionUniverseInflight = new Map<ProductScope, Promise<ClassifiedAlert[]>>();
+
 let cacheGeneration = 0;
 
 export function invalidateAlertActionCache(): void {
   cacheGeneration += 1;
   cache.clear();
   networkCache.clear();
+  regionUniverseCache.clear();
   classifiedInflight.clear();
   networkInflight.clear();
+  regionUniverseInflight.clear();
   clearWarehouseShippingLeadCache();
   invalidatePlanningDashboardCache();
   invalidatePlanningDemandSourceCache();
@@ -91,6 +108,7 @@ export async function warmPlanningDashboardCaches(
     ...scopes.flatMap((scope) => [
       getPlanningDashboard(undefined, scope),
       getInventoryRiskCounts(scope),
+      loadFullRegionClassifiedAlerts(scope),
     ]),
   ]);
 }
@@ -621,6 +639,294 @@ export async function getInventoryRiskCountsForScope(
 }
 
 const LEVEL_RANK: Record<string, number> = { l3: 0, l2: 1, l1: 2 };
+const REGION_DISCOVERY_CHUNK = 2000;
+
+async function discoverSkuRegionsForUniverse(skuIds: string[]): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  if (!skuIds.length) return result;
+
+  const tables = await loadRegionMappingTables(db);
+  const factRegionsBySku = new Map<string, Set<string>>();
+  const addFact = (skuId: string, region: string | null | undefined) => {
+    const code = normalizeAlertRegionCode(region);
+    if (!code) return;
+    let set = factRegionsBySku.get(skuId);
+    if (!set) {
+      set = new Set();
+      factRegionsBySku.set(skuId, set);
+    }
+    set.add(code);
+  };
+
+  for (let offset = 0; offset < skuIds.length; offset += REGION_DISCOVERY_CHUNK) {
+    const chunk = skuIds.slice(offset, offset + REGION_DISCOVERY_CHUNK);
+    const idList = sql.join(
+      chunk.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    );
+    const [alertRegs, fcRegs, salesRegs, lotWhs] = await Promise.all([
+      db.execute(sql`
+        SELECT DISTINCT sku_id::text AS sku_id, fulfillment_region AS region
+        FROM stock_alerts
+        WHERE is_resolved = false
+          AND fulfillment_region IS NOT NULL
+          AND trim(fulfillment_region) <> ''
+          AND sku_id IN (${idList})
+      `),
+      db.execute(sql`
+        SELECT DISTINCT m.sku_id::text AS sku_id, m.sales_region AS region
+        FROM sales_forecast_monthly m
+        JOIN sales_forecast_versions v ON v.id = m.version_id AND v.status = 'published'
+        WHERE m.sku_id IN (${idList})
+          AND m.sales_region IS NOT NULL
+          AND upper(trim(m.sales_region)) NOT IN ('', 'ALL')
+          AND coalesce(m.manual_daily_avg, m.forecast_daily_avg, 0) > 0
+      `),
+      db.execute(sql`
+        SELECT DISTINCT sku_id::text AS sku_id, sales_region, station
+        FROM sales_history
+        WHERE sku_id IN (${idList})
+          AND sale_date >= CURRENT_DATE - INTERVAL '90 days'
+          AND qty_sold > 0
+      `),
+      db.execute(sql`
+        SELECT DISTINCT sku_id::text AS sku_id, warehouse_code
+        FROM inventory_supply_lots
+        WHERE sku_id IN (${idList})
+          AND status = 'open'
+          AND qty > 0
+          AND warehouse_code NOT IN (${IN_PRODUCTION_WAREHOUSE}, ${UNALLOCATED_TRANSIT_WAREHOUSE}, 'ALL')
+      `),
+    ]);
+
+    for (const row of Array.from(alertRegs as unknown as Array<{ sku_id: string; region: string }>)) {
+      addFact(row.sku_id, row.region);
+    }
+    for (const row of Array.from(fcRegs as unknown as Array<{ sku_id: string; region: string }>)) {
+      addFact(row.sku_id, row.region);
+    }
+    for (const row of Array.from(
+      salesRegs as unknown as Array<{
+        sku_id: string;
+        sales_region: string | null;
+        station: string | null;
+      }>,
+    )) {
+      addFact(row.sku_id, resolveSalesRegion(row.station, tables, row.sales_region));
+    }
+    for (const row of Array.from(
+      lotWhs as unknown as Array<{ sku_id: string; warehouse_code: string }>,
+    )) {
+      addFact(row.sku_id, resolveFulfillmentRegion(row.warehouse_code, tables));
+    }
+  }
+
+  // 对 4 个事实来源均无区域的 SKU（例如仅工厂在产新品 / 清零断货品），补查周转占比与主数据 sales_country
+  const fallbackIds = skuIds.filter((id) => !(factRegionsBySku.get(id)?.size));
+  const metaBySku = new Map<string, { salesCountry: string | null; encodingMeta: unknown }>();
+  for (let offset = 0; offset < fallbackIds.length; offset += REGION_DISCOVERY_CHUNK) {
+    const chunk = fallbackIds.slice(offset, offset + REGION_DISCOVERY_CHUNK);
+    const idList = sql.join(
+      chunk.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    );
+    const metaRows = await db.execute(sql`
+      SELECT id::text AS id, sales_country, encoding_meta
+      FROM skus
+      WHERE id IN (${idList})
+    `);
+    for (const row of Array.from(
+      metaRows as unknown as Array<{
+        id: string;
+        sales_country: string | null;
+        encoding_meta: unknown;
+      }>,
+    )) {
+      metaBySku.set(row.id, {
+        salesCountry: row.sales_country,
+        encodingMeta: row.encoding_meta,
+      });
+    }
+  }
+
+  for (const skuId of skuIds) {
+    const meta = metaBySku.get(skuId);
+    result.set(
+      skuId,
+      resolveRegionsForSku({
+        factRegions: factRegionsBySku.get(skuId),
+        encodingMeta: meta?.encodingMeta,
+        salesCountry: meta?.salesCountry,
+      }),
+    );
+  }
+  return result;
+}
+
+/**
+ * 构建与「SKU 全网」同宇宙的完整「SKU × 区域」决策列表：
+ * - 保留已有有效开放预警行（保留真实 stock_alerts.id）
+ * - 补齐健康/滞销/新品在途/CA 等未写预警的区域，以及被 isAlertNoise 误杀为 none 的开放预警
+ * - 保证去重 SKU 集合与「SKU 全网」完全一致
+ */
+async function buildFullRegionClassifiedAlerts(
+  productScope: ProductScope,
+): Promise<ClassifiedAlert[]> {
+  const [rawAlerts, skuNetworkRows] = await Promise.all([
+    loadClassifiedAlerts(productScope),
+    loadSkuNetworkClassified(productScope),
+  ]);
+  if (!skuNetworkRows.length) return [];
+
+  // 先按决策单元去重已有真实预警：区分「有效非-none 预警」与「被噪点误杀为 none 的原预警 ID」
+  const validAlerts = dedupeClassifiedAlertsByDecisionUnit(
+    rawAlerts.filter((row) => row.action !== 'none'),
+  ).map((row) => (row.warehouseCode ? row : { ...row, platform: null }));
+
+  const validByUnitKey = new Map<string, ClassifiedAlert>();
+  const legacyWarehouseRows: ClassifiedAlert[] = [];
+  for (const row of validAlerts) {
+    if (row.warehouseCode) {
+      legacyWarehouseRows.push(row);
+      continue;
+    }
+    const region = normalizeAlertRegionCode(row.fulfillmentRegion);
+    if (!region) continue;
+    validByUnitKey.set(`${row.skuId}::${region}`, { ...row, fulfillmentRegion: region });
+  }
+
+  const droppedAlertIdByUnitKey = new Map<string, string>();
+  for (const row of rawAlerts) {
+    if (row.warehouseCode || row.action !== 'none') continue;
+    const region = normalizeAlertRegionCode(row.fulfillmentRegion);
+    if (!region) continue;
+    const key = `${row.skuId}::${region}`;
+    if (!validByUnitKey.has(key) && !droppedAlertIdByUnitKey.has(key)) {
+      droppedAlertIdByUnitKey.set(key, row.id);
+    }
+  }
+
+  const skuIds = skuNetworkRows.map((row) => row.skuId);
+  const regionsBySku = await discoverSkuRegionsForUniverse(skuIds);
+
+  const output: ClassifiedAlert[] = [...legacyWarehouseRows];
+  const supplementTasks: Array<{
+    sku: SkuNetworkClassified;
+    region: string;
+    regionCountForSku: number;
+    existingAlertId: string | null;
+  }> = [];
+
+  for (const sku of skuNetworkRows) {
+    const regions = regionsBySku.get(sku.skuId) ?? ['UNMAPPED'];
+    for (const region of regions) {
+      const unitKey = `${sku.skuId}::${region}`;
+      const existingValid = validByUnitKey.get(unitKey);
+      if (existingValid) {
+        output.push(existingValid);
+        continue;
+      }
+      supplementTasks.push({
+        sku,
+        region,
+        regionCountForSku: regions.length,
+        existingAlertId: droppedAlertIdByUnitKey.get(unitKey) ?? null,
+      });
+    }
+  }
+
+  if (supplementTasks.length > 0) {
+    const today = getShanghaiBusinessDate();
+    const supplementSkuIds = [...new Set(supplementTasks.map((t) => t.sku.skuId))];
+    const [supplyByKey, salesMaps, shippingLead, resolvers] = await Promise.all([
+      loadAlertListSupply(
+        supplementTasks.map((t) => ({
+          skuId: t.sku.skuId,
+          warehouseCode: null,
+          projectedStockoutDate: null,
+          fulfillmentRegion: t.region,
+          platform: null,
+        })),
+      ),
+      loadAlertSalesWindows({ skuIds: supplementSkuIds, businessDate: today }),
+      loadWarehouseShippingLeadMap(),
+      loadPlanningRuleResolvers(),
+    ]);
+
+    for (const task of supplementTasks) {
+      const supply = supplyByKey.get(alertSupplyKey(task.sku.skuId, null, task.region, null));
+      const salesWin = pickAlertSalesWindow(salesMaps, {
+        skuId: task.sku.skuId,
+        fulfillmentRegion: task.region,
+        platform: null,
+      });
+      const policy = alertDecisionPolicy(resolvers, {
+        projectGroup: task.sku.projectGroup,
+        warehouse: task.sku.warehouseCode,
+      });
+      output.push(
+        classifySupplementRegionRow({
+          sku: task.sku,
+          region: task.region,
+          regionCountForSku: task.regionCountForSku,
+          existingAlertId: task.existingAlertId,
+          supply,
+          sales30d: salesWin?.sales30d ?? null,
+          shippingLeadDays:
+            task.sku.shippingLeadDays ?? shippingLeadFor(task.sku.warehouseCode ?? '', shippingLead),
+          today,
+          policy,
+        }),
+      );
+    }
+  }
+
+  return dedupeClassifiedAlertsByDecisionUnit(output)
+    .map((row) => (row.warehouseCode ? row : { ...row, platform: null }))
+    .sort((a, b) => {
+      const levelDelta = (LEVEL_RANK[a.level ?? ''] ?? 3) - (LEVEL_RANK[b.level ?? ''] ?? 3);
+      if (levelDelta !== 0) return levelDelta;
+      return (a.bandDays ?? 9999) - (b.bandDays ?? 9999);
+    });
+}
+
+function refreshFullRegionClassifiedAlerts(productScope: ProductScope): Promise<ClassifiedAlert[]> {
+  const pending = regionUniverseInflight.get(productScope);
+  if (pending) return pending;
+
+  const generation = cacheGeneration;
+  const promise = buildFullRegionClassifiedAlerts(productScope)
+    .then((rows) => {
+      if (generation === cacheGeneration) {
+        regionUniverseCache.set(productScope, { at: Date.now(), rows });
+      }
+      return rows;
+    })
+    .finally(() => {
+      if (regionUniverseInflight.get(productScope) === promise) {
+        regionUniverseInflight.delete(productScope);
+      }
+    });
+  regionUniverseInflight.set(productScope, promise);
+  return promise;
+}
+
+async function loadFullRegionClassifiedAlerts(
+  productScope: ProductScope,
+): Promise<ClassifiedAlert[]> {
+  const hit = regionUniverseCache.get(productScope);
+  if (hit) {
+    const age = Date.now() - hit.at;
+    if (age < CACHE_FRESH_MS) return hit.rows;
+    if (age < CACHE_STALE_MS) {
+      void refreshFullRegionClassifiedAlerts(productScope).catch((err) => {
+        console.warn('[alert-action-index] background full region alerts refresh failed:', err);
+      });
+      return hit.rows;
+    }
+  }
+  return refreshFullRegionClassifiedAlerts(productScope);
+}
 
 export async function listClassifiedAlerts(input: {
   productScope: ProductScope;
@@ -632,11 +938,9 @@ export async function listClassifiedAlerts(input: {
   platform?: string;
 }): Promise<ClassifiedAlert[]> {
   const needle = input.q?.trim().toLowerCase();
-  const regionFilter = input.fulfillmentRegion?.trim();
-  const platformFilter = input.platform?.trim().toUpperCase();
-  const rows = (await loadClassifiedAlerts(input.productScope)).filter((row) => {
-    if (regionFilter && row.fulfillmentRegion !== regionFilter) return false;
-    if (platformFilter && (row.platform ?? '').toUpperCase() !== platformFilter) return false;
+  const regionFilter = input.fulfillmentRegion?.trim().toUpperCase();
+  const rows = (await loadFullRegionClassifiedAlerts(input.productScope)).filter((row) => {
+    if (regionFilter && (row.fulfillmentRegion ?? '').toUpperCase() !== regionFilter) return false;
     if (row.action === 'none') return false;
     if (input.action && input.action !== 'all') {
       if (
@@ -653,18 +957,12 @@ export async function listClassifiedAlerts(input: {
     if (input.priceReason && row.priceReason !== input.priceReason) return false;
     return true;
   });
-  const matched = needle
+  return needle
     ? rows.filter(
         (row) =>
           row.skuCode.toLowerCase().includes(needle) || row.skuName.toLowerCase().includes(needle),
       )
     : rows;
-  // 同一 SKU×区域×渠道（或遗留仓）下多条 alert_type/horizon 只留一条决策行
-  return dedupeClassifiedAlertsByDecisionUnit(matched).sort((a, b) => {
-    const levelDelta = (LEVEL_RANK[a.level ?? ''] ?? 3) - (LEVEL_RANK[b.level ?? ''] ?? 3);
-    if (levelDelta !== 0) return levelDelta;
-    return (a.bandDays ?? 9999) - (b.bandDays ?? 9999);
-  });
 }
 
 export async function listSkuNetworkAlerts(input: {

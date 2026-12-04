@@ -187,7 +187,7 @@ export function AiChatPage() {
             <div className="max-h-[420px] min-h-[280px] space-y-3 overflow-y-auto rounded-md border border-border bg-muted/20 p-4">
               {!messages.length && (
                 <p className="text-sm text-text-hint">
-                  可提问：安全库存如何计算？补货建议流程？PMC 计划如何下发？
+                  可提问：安全库存如何计算？备货建议流程？PMC 计划如何下发？
                 </p>
               )}
               {messages.map((m, i) => (

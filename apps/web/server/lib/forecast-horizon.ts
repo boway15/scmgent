@@ -25,7 +25,9 @@ import { getForecastVersionById } from './forecast-version.js';
 import { resolveProjectGroupFilters } from './sku-category.js';
 import { loadMonthlySalesBySkuIds } from './sales-history-query.js';
 import {
+  applyClosedMonthActual,
   applyCurrentMonthActual,
+  loadClosedMonthActualByIdentity,
   loadCurrentMonthActualByIdentity,
 } from './forecast-detail-actual-daily.js';
 import {
@@ -420,6 +422,8 @@ export type ForecastHorizonRow = {
   historyMonths: ForecastHistoryCell[];
   /** 本月实际日均。仅明细请求计算；其它视图为 null */
   currentMonthActualDailyAvg: number | null;
+  /** 已过绝对月的实际日均。键为 YYYY-MM。仅明细请求计算 */
+  closedMonthActualDailyAvg: Record<string, number | null>;
 };
 
 export type ForecastHorizonResult = {
@@ -1138,17 +1142,23 @@ async function withCurrentMonthActual(
   enabled: boolean | undefined,
 ): Promise<ForecastHorizonRow[]> {
   if (!enabled || items.length === 0) {
-    return items.map((item) => ({ ...item, currentMonthActualDailyAvg: null }));
+    return items.map((item) => ({
+      ...item,
+      currentMonthActualDailyAvg: null,
+      closedMonthActualDailyAvg: {},
+    }));
   }
-  const values = await loadCurrentMonthActualByIdentity({
-    identities: items.map((item) => ({
-      skuId: item.skuId,
-      platform: item.platform,
-      salesRegion: item.salesRegion,
-    })),
-    asOf,
-  });
-  return applyCurrentMonthActual(items, values);
+  const identities = items.map((item) => ({
+    skuId: item.skuId,
+    platform: item.platform,
+    salesRegion: item.salesRegion,
+  }));
+  const monthLabels = [...new Set(items.flatMap((item) => item.months.map((cell) => cell.monthLabel)))];
+  const [currentValues, closedValues] = await Promise.all([
+    loadCurrentMonthActualByIdentity({ identities, asOf }),
+    loadClosedMonthActualByIdentity({ identities, monthLabels, asOf }),
+  ]);
+  return applyClosedMonthActual(applyCurrentMonthActual(items, currentValues), closedValues);
 }
 
 function resolveHorizonIdentityPage(input: {
@@ -1509,6 +1519,7 @@ async function listForecastHorizonAggregated(input: {
       months,
       historyMonths,
       currentMonthActualDailyAvg: null,
+      closedMonthActualDailyAvg: {},
     };
   });
 
@@ -1924,6 +1935,7 @@ export async function listForecastHorizon(input: {
       months: orderedMonths,
       historyMonths,
       currentMonthActualDailyAvg: null,
+      closedMonthActualDailyAvg: {},
     };
   });
 

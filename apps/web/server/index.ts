@@ -41,6 +41,7 @@ import { procurementRoutes } from './routes/procurement.js';
 import { procurementListRoutes } from './routes/procurement-lists.js';
 import { pmcRoutes } from './routes/pmc.js';
 import { logisticsRoutes } from './routes/logistics.js';
+import { exceptionPushRoutes } from './routes/exception-push.js';
 import { bitableSyncRoutes } from './routes/bitable-sync.js';
 
 import { newsIntelRoutes } from './routes/news-intel.js';
@@ -126,6 +127,11 @@ app.get('/api/health', async (c) => {
   return c.json(payload, payload.status === 'ok' ? 200 : 503);
 });
 
+// Mount cron task routes BEFORE /api/* auth middleware.
+// Hono can fail to reach app.route('/api', ...) handlers registered after app.use('/api/*').
+// Each task handler still enforces X-Cron-Secret (or super_admin) via requireCronSecret.
+app.route('/api', taskRoutes);
+
 app.use('/api/*', authMiddleware);
 app.use('/api/*', requireBusinessRead());
 
@@ -133,9 +139,14 @@ app.use('/api/*', async (c, next) => {
   const path = c.req.path;
   const method = c.req.method;
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return next();
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  const cronHeader = c.req.header('X-Cron-Secret')?.trim();
+  const isCron = Boolean(cronSecret && cronHeader && cronHeader === cronSecret);
   if (
+    isCron ||
     path.startsWith('/api/auth/') ||
     path.startsWith('/api/tasks/') ||
+    path.startsWith('/tasks/') ||
     path.startsWith('/api/downloads')
   ) {
     return next();
@@ -164,11 +175,11 @@ app.route('/api', procurementRoutes);
 app.route('/api', procurementListRoutes);
 app.route('/api', pmcRoutes);
 app.route('/api', logisticsRoutes);
+app.route('/api', exceptionPushRoutes);
 app.route('/api', bitableSyncRoutes);
 app.route('/api', roleRoutes);
 app.route('/api', importRoutes);
 app.route('/api', aiRoutes);
-app.route('/api', taskRoutes);
 app.route('/api', downloadRoutes);
 app.route('/api', productRoutes);
 app.route('/api', dashboardRoutes);

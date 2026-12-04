@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type ForecastVersionListItem } from '@/lib/api';
+import { api } from '@/lib/api';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,12 +20,18 @@ import {
 } from '@/lib/forecast-horizon-meta';
 import {
   formatForecastDateTime,
+  formatForecastVersionListCounts,
+  formatForecastVersionListMonthCount,
   isTransientGatewayError,
+  mergeForecastVersionListWithStats,
   mutationErrorMessage,
+  shouldLoadForecastListSecondaryQueries,
   sleep,
   buildForecastVersionDetailSearch,
+  type ForecastVersionListRowWithStats,
 } from '@/lib/forecast-version-utils';
 import { StickyDataTable, type StickyColumnDef } from '@/components/StickyDataTable';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useResizableColumnWidths } from '@/hooks/use-resizable-column-widths';
 import {
   defaultSalesForecastVersionColumnWidth,
@@ -35,6 +41,9 @@ import {
 
 type ListTab = 'versions' | 'effective' | 'strategy';
 type StatusFilter = 'all' | 'draft' | 'published' | 'archived';
+type ListConfirmState =
+  | { kind: 'reset' }
+  | { kind: 'delete'; id: string; label: string };
 
 const FORECAST_VERSION_COLUMNS: StickyColumnDef[] = [
   { id: 'version', label: '版本', flexGrow: true },
@@ -92,7 +101,14 @@ export function SalesForecastListPage() {
   const startMonthOptions = useMemo(() => buildForecastStartMonthOptions(), []);
   const [baselineProgress, setBaselineProgress] = useState<string | null>(null);
   const [generationSummary, setGenerationSummary] = useState<string | null>(null);
+  const [existingFormalNotice, setExistingFormalNotice] = useState<{
+    versionId: string;
+    label: string;
+    status: string;
+    kind: 'already_exists' | 'require_unpublish';
+  } | null>(null);
   const [excludeAccessories, setExcludeAccessories] = useState(true);
+  const [confirmState, setConfirmState] = useState<ListConfirmState | null>(null);
   const isBacktestStartMonth = generationStartMonth < formatForecastStartMonth();
   const isFormalStartMonth = !isBacktestStartMonth;
 
@@ -101,16 +117,32 @@ export function SalesForecastListPage() {
     setGenerationProjectGroups([]);
     setGenerationSkuCode('');
   }, [isFormalStartMonth, generationStartMonth]);
+
+  useEffect(() => {
+    setExistingFormalNotice(null);
+    setGenerationSummary(null);
+  }, [generationStartMonth]);
+
   const generationSkuCodes = useMemo(
     () => splitGenerationSkuCodes(generationSkuCode),
     [generationSkuCode],
   );
 
-  const { data, isLoading } = useQuery({
+  const versionListParams = {
+    page: versionPage,
+    pageSize: versionPageSize,
+    status: statusFilter === 'all' ? undefined : statusFilter,
+    q: appliedVersionKeyword.trim() || undefined,
+  } as const;
+
+  const {
+    data: metaPage,
+    isLoading,
+    isSuccess: metaListReady,
+  } = useQuery({
     queryKey: [
       'sales-forecast-versions',
-      'stats',
-      'list',
+      'meta',
       versionPage,
       versionPageSize,
       statusFilter,
@@ -118,12 +150,8 @@ export function SalesForecastListPage() {
     ],
     queryFn: () =>
       api.getSalesForecastVersions({
-        includeStats: true,
-        statsScope: 'list',
-        page: versionPage,
-        pageSize: versionPageSize,
-        status: statusFilter === 'all' ? undefined : statusFilter,
-        q: appliedVersionKeyword.trim() || undefined,
+        ...versionListParams,
+        includeStats: false,
       }),
     staleTime: 30_000,
     refetchInterval: (query) => {
@@ -135,17 +163,76 @@ export function SalesForecastListPage() {
         : false;
     },
   });
-  const versions = data?.items ?? [];
-  const total = data?.total ?? 0;
+
+  const { data: statsPage } = useQuery({
+    queryKey: [
+      'sales-forecast-versions',
+      'stats',
+      'list',
+      versionPage,
+      versionPageSize,
+      statusFilter,
+      appliedVersionKeyword,
+    ],
+    queryFn: () =>
+      api.getSalesForecastVersions({
+        ...versionListParams,
+        includeStats: true,
+        statsScope: 'list',
+      }),
+    enabled: shouldLoadForecastListSecondaryQueries(metaListReady),
+    staleTime: 30_000,
+    refetchInterval: (query) => {
+      const rows = query.state.data?.items ?? metaPage?.items ?? [];
+      return rows.some(
+        (v) => v.pipelineStatus === 'generating' || v.pipelineStatus === 'landing',
+      )
+        ? 5000
+        : false;
+    },
+  });
+
+  const versions = useMemo(
+    () => mergeForecastVersionListWithStats(metaPage?.items ?? [], statsPage?.items),
+    [metaPage?.items, statsPage?.items],
+  );
+  const total = metaPage?.total ?? 0;
+  const secondaryQueriesEnabled = shouldLoadForecastListSecondaryQueries(metaListReady);
 
   const legacyTab = searchParams.get('tab');
   const needsLegacyDraft =
     legacyTab === 'publish' || searchParams.get('calibrationImport') === '1';
 
+  const { data: formalMonthProbe } = useQuery({
+    queryKey: ['sales-forecast-versions', 'formal-month-probe', generationStartMonth],
+    queryFn: () =>
+      api.getSalesForecastVersions({
+        page: 1,
+        pageSize: 10,
+        startMonth: generationStartMonth,
+      }),
+    enabled: isFormalStartMonth && secondaryQueriesEnabled,
+    staleTime: 15_000,
+  });
+  const existingFormalVersion = useMemo(() => {
+    if (!isFormalStartMonth) return null;
+    const active = formalMonthProbe?.items.filter(
+      (item) => item.status === 'draft' || item.status === 'published',
+    );
+    if (!active?.length) return null;
+    return (
+      active.find((item) => item.status === 'draft') ??
+      active.find((item) => item.status === 'published') ??
+      active[0] ??
+      null
+    );
+  }, [formalMonthProbe?.items, isFormalStartMonth]);
+
   const { data: latestPublishedPage, isSuccess: latestPublishedReady } = useQuery({
     queryKey: ['sales-forecast-versions', 'latest-published'],
     queryFn: () =>
       api.getSalesForecastVersions({ status: 'published', page: 1, pageSize: 1 }),
+    enabled: secondaryQueriesEnabled,
     staleTime: 30_000,
   });
   const latestPublishedVersion = latestPublishedPage?.items?.[0];
@@ -214,6 +301,14 @@ export function SalesForecastListPage() {
   const generateBaseline = useMutation({
     mutationFn: async () => {
       setBaselineProgress(null);
+      setExistingFormalNotice(null);
+      if (isFormalStartMonth && existingFormalVersion) {
+        return {
+          async: false as const,
+          action: 'open_existing' as const,
+          version: existingFormalVersion,
+        };
+      }
       const initial = await api.generateSalesForecastBaseline({
         projectGroups:
           isBacktestStartMonth && generationProjectGroups.length
@@ -269,23 +364,31 @@ export function SalesForecastListPage() {
     onSuccess: async (data) => {
       setBaselineProgress(null);
       if ('action' in data && data.action === 'open_existing') {
-        setGenerationSummary(`已打开 ${generationStartMonth} 正式月现有草稿（未重复生成）`);
+        const label =
+          data.version.versionName?.trim() ||
+          data.version.versionNo?.trim() ||
+          generationStartMonth;
+        setExistingFormalNotice({
+          versionId: data.version.id,
+          label,
+          status: data.version.status,
+          kind: data.version.status === 'published' ? 'require_unpublish' : 'already_exists',
+        });
+        setGenerationSummary(null);
         await Promise.all([
           qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
           qc.invalidateQueries({ queryKey: ['sales-forecast-version'] }),
         ]);
-        navigate(
-          `/data/forecast/${data.version.id}${buildForecastVersionDetailSearch({
-            view: 'review',
-          })}`,
-        );
         return;
       }
       const rowInfo = `${data.forecastRows.toLocaleString()} 行预测`;
       const platformInfo = data.platformsGenerated?.length
         ? `（${data.platformsGenerated.length} 个平台）`
         : '';
-      setGenerationSummary(`草稿已生成：${rowInfo}${platformInfo}`);
+      const name =
+        data.version.versionName?.trim() || data.version.versionNo?.trim() || generationStartMonth;
+      setExistingFormalNotice(null);
+      setGenerationSummary(`已生成 ${name}：${rowInfo}${platformInfo}`);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['sales-forecast-horizon'] }),
         qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
@@ -301,8 +404,25 @@ export function SalesForecastListPage() {
         })}`,
       );
     },
-    onError: () => {
+    onError: (err) => {
       setBaselineProgress(null);
+      const versionId =
+        err && typeof err === 'object' && 'versionId' in err
+          ? String((err as { versionId?: string }).versionId ?? '')
+          : '';
+      const status =
+        err && typeof err === 'object' && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : undefined;
+      if (status === 409 && versionId) {
+        setExistingFormalNotice({
+          versionId,
+          label: generationStartMonth,
+          status: 'published',
+          kind: 'require_unpublish',
+        });
+        setGenerationSummary(null);
+      }
     },
   });
 
@@ -373,15 +493,7 @@ export function SalesForecastListPage() {
             size="sm"
             className="text-destructive hover:text-destructive"
             disabled={resetAllForecast.isPending}
-            onClick={() => {
-              if (
-                window.confirm(
-                  '将删除全部预测版本、明细、复核项、准确率记录与趋势系数缓存。销量历史不受影响。确定清空？',
-                )
-              ) {
-                resetAllForecast.mutate();
-              }
-            }}
+            onClick={() => setConfirmState({ kind: 'reset' })}
           >
             {resetAllForecast.isPending ? '清空中…' : '清空预测数据'}
           </Button>
@@ -405,82 +517,20 @@ export function SalesForecastListPage() {
 
       {listTab === 'versions' && (
         <>
-          <Card id="forecast-generate-section" className="border-primary/20">
-            <CardHeader className="space-y-1 pb-2">
-              <CardTitle>生成预测</CardTitle>
-              <p className="text-xs text-text-sub">
-                基于销量历史生成草稿（固定 6 个月）· ① 生成 → ② 列表复核 → ③ 发布复盘
+          <Card id="forecast-generate-section" className="border-primary/20 shadow-card">
+            <CardHeader className="space-y-1 pb-3">
+              <CardTitle>生成草稿</CardTitle>
+              <p className="text-sm text-text-sub">
+                选择开始月生成 6 个月预测 · 名称格式 <span className="font-mono">yyyy-mm-序号</span>
+                （如 2026-12-001）
               </p>
             </CardHeader>
-            <CardContent className="space-y-3">
-              <details className="rounded-md border border-border bg-muted/30 p-3 text-xs text-text-sub">
-                <summary className="cursor-pointer font-medium text-text-main">操作流程与生成规则（可选阅读）</summary>
-                <div className="mt-2 space-y-2 leading-relaxed">
-                  <p>
-                    <span className="text-text-main">正式月度（当月及未来）</span>
-                    ：每个开始月仅维护一版全平台全量草稿或已发布正式版。再次点「生成草稿」时，若该月已有草稿将直接打开；若已发布须先在版本详情「撤回为草稿」。详情「重新全量预测」只刷新系统预测日均，保留运营校准；发布前可在复核矩阵「清校准」整版清空，或按筛选批量清校准。
-                  </p>
-                  <p>
-                    <span className="text-text-main">回测月（开始月早于当月）</span>
-                    ：可多份试算草稿（可选项目组/SKU 过滤，逗号或空格分隔多 SKU），仅供准确率复盘；不可发布、
-                    <span className="text-text-main">不占用正式月名额</span>，不参与备货/补货消费。
-                  </p>
-                  <p>V4.1 全平台按平台写入。明细默认看合计，需要各平台分行时切换「分平台」。回测月项目组可多选，不选为全部。</p>
-                  <ul className="list-disc space-y-1 pl-5">
-                    <li>
-                      <span className="text-text-main">有预测行</span>：准入通过并写入明细。
-                    </li>
-                    <li>
-                      <span className="text-text-main">仅有复核、无预测行</span>：近端无销量且历史不足，后台留痕。
-                    </li>
-                    <li>
-                      <span className="text-text-main">未触及</span>：无销量记录则跳过。
-                    </li>
-                    <li>
-                      <span className="text-text-main">T99</span>：保守保底；近30=0 归零。
-                    </li>
-                  </ul>
-                </div>
-              </details>
-              <div className="flex flex-wrap items-end gap-2">
-                <label className="w-56 shrink-0 space-y-1 text-sm">
-                  <span className="text-text-sub">
-                    项目组（可多选，不选为全部）
-                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
-                  </span>
-                  <div className={isFormalStartMonth ? 'pointer-events-none opacity-50' : undefined}>
-                    <ProjectGroupSearchSelect
-                      value={generationProjectGroups}
-                      onChange={(next) => {
-                        setGenerationProjectGroups(next);
-                        generateBaseline.reset();
-                      }}
-                      placeholder={isFormalStartMonth ? '正式月仅全量' : '搜索项目组…'}
-                    />
-                  </div>
-                </label>
-                <label className="w-72 shrink-0 space-y-1 text-sm">
-                  <span className="text-text-sub">
-                    SKU（可选，可多个）
-                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
-                  </span>
-                  <Input
-                    placeholder={
-                      isFormalStartMonth ? '正式月请全量生成' : '多个用逗号或空格分隔'
-                    }
-                    className="h-9 w-full"
-                    value={generationSkuCode}
-                    disabled={isFormalStartMonth}
-                    onChange={(e) => {
-                      setGenerationSkuCode(e.target.value);
-                      generateBaseline.reset();
-                    }}
-                  />
-                </label>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <label className="space-y-1 text-sm">
                   <span className="text-text-sub">开始月</span>
                   <select
-                    className="flex h-9 rounded-md border border-border bg-card px-2 text-sm"
+                    className="flex h-9 w-full rounded-md border border-border bg-card px-2 text-sm"
                     value={generationStartMonth}
                     onChange={(e) => {
                       setGenerationStartMonth(e.target.value);
@@ -490,15 +540,31 @@ export function SalesForecastListPage() {
                     {startMonthOptions.map((month) => (
                       <option key={month} value={month}>
                         {month}
-                        {month === formatForecastStartMonth() ? '（当月）' : ''}
+                        {month === formatForecastStartMonth()
+                          ? '（当月 · 正式）'
+                          : month > formatForecastStartMonth()
+                            ? '（正式）'
+                            : '（回测）'}
                       </option>
                     ))}
                   </select>
                 </label>
-                <span className="text-sm text-text-sub">预测周期：固定 6 个月</span>
-                <label className="flex cursor-pointer items-center gap-2 text-sm">
+                <div className="space-y-1 text-sm">
+                  <span className="text-text-sub">预测周期</span>
+                  <div className="flex h-9 items-center rounded-md border border-border bg-muted/40 px-3 text-text-main">
+                    固定 6 个月
+                  </div>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <span className="text-text-sub">范围</span>
+                  <div className="flex h-9 items-center rounded-md border border-border bg-muted/40 px-3 text-text-main">
+                    {isFormalStartMonth ? '全平台 · 全量 SKU' : '回测可筛项目组 / SKU'}
+                  </div>
+                </div>
+                <label className="flex h-full items-end gap-2 pb-1 text-sm">
                   <input
                     type="checkbox"
+                    className="mt-0.5"
                     checked={excludeAccessories}
                     onChange={(e) => {
                       setExcludeAccessories(e.target.checked);
@@ -507,37 +573,143 @@ export function SalesForecastListPage() {
                   />
                   <span className="text-text-sub">不含配件</span>
                 </label>
-                <Button
-                  disabled={generateBaseline.isPending}
-                  onClick={() => {
-                    generateBaseline.reset();
-                    generateBaseline.mutate();
-                  }}
-                >
-                  {generateBaseline.isPending
-                    ? '生成中…'
-                    : generationSkuCodes.length > 1
-                      ? `生成 ${generationSkuCodes.length} 个 SKU`
-                      : generationSkuCodes.length === 1
-                        ? '生成单 SKU'
-                        : '生成草稿'}
-                </Button>
               </div>
-              {isBacktestStartMonth && (
-                <p className="text-xs text-text-sub">训练数据截止至开始月之前（严格回测）</p>
-              )}
-              {isFormalStartMonth && (
+
+              {isBacktestStartMonth ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-sm">
+                    <span className="text-text-sub">项目组（可多选，不选为全部）</span>
+                    <ProjectGroupSearchSelect
+                      value={generationProjectGroups}
+                      onChange={(next) => {
+                        setGenerationProjectGroups(next);
+                        generateBaseline.reset();
+                      }}
+                      placeholder="搜索项目组…"
+                    />
+                  </label>
+                  <label className="space-y-1 text-sm">
+                    <span className="text-text-sub">SKU（可选，可多个）</span>
+                    <Input
+                      placeholder="多个用逗号或空格分隔"
+                      className="h-9 w-full"
+                      value={generationSkuCode}
+                      onChange={(e) => {
+                        setGenerationSkuCode(e.target.value);
+                        generateBaseline.reset();
+                      }}
+                    />
+                  </label>
+                </div>
+              ) : null}
+
+              {(existingFormalVersion || existingFormalNotice) && isFormalStartMonth ? (
+                <div className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 text-sm">
+                      <p className="font-medium text-text-main">
+                        {(existingFormalNotice ?? existingFormalVersion)?.status === 'published' ||
+                        existingFormalNotice?.kind === 'require_unpublish'
+                          ? `${generationStartMonth} 已有已发布正式版，不会再次生成`
+                          : `${generationStartMonth} 已有正式草稿，不会再次生成`}
+                      </p>
+                      <p className="text-text-sub">
+                        版本{' '}
+                        <span className="font-mono text-text-main">
+                          {existingFormalNotice?.label ||
+                            existingFormalVersion?.versionName ||
+                            existingFormalVersion?.versionNo ||
+                            generationStartMonth}
+                        </span>
+                        。如需刷新系统预测，请进入该版本详情「重新全量预测」（会二次确认）。
+                        {(existingFormalNotice?.kind === 'require_unpublish' ||
+                          existingFormalVersion?.status === 'published') &&
+                          ' 已发布版本须先撤回为草稿后再改。'}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const id =
+                          existingFormalNotice?.versionId || existingFormalVersion?.id;
+                        if (!id) return;
+                        navigate(
+                          `/data/forecast/${id}${buildForecastVersionDetailSearch({
+                            view: 'review',
+                          })}`,
+                        );
+                      }}
+                    >
+                      去查看
+                    </Button>
+                  </div>
+                </div>
+              ) : (
                 <p className="text-xs text-text-sub">
-                  正式月（当月及未来）每月一版全量：仅支持全平台全量生成；已有草稿将直接打开，已发布需先撤回为草稿再改。回测月不占正式月名额且不可进补货。
+                  {isFormalStartMonth
+                    ? '正式月每个开始月仅一版；若已存在则提示去查看，不会重复生成。'
+                    : '回测月可多份试算，仅供准确率复盘，不进补货。'}
                 </p>
               )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {isFormalStartMonth && existingFormalVersion ? (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      navigate(
+                        `/data/forecast/${existingFormalVersion.id}${buildForecastVersionDetailSearch({
+                          view: 'review',
+                        })}`,
+                      );
+                    }}
+                  >
+                    去查看已有版本
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={generateBaseline.isPending}
+                    onClick={() => {
+                      generateBaseline.reset();
+                      generateBaseline.mutate();
+                    }}
+                  >
+                    {generateBaseline.isPending
+                      ? '生成中…'
+                      : isFormalStartMonth
+                        ? '生成正式月草稿'
+                        : generationSkuCodes.length > 1
+                          ? `生成 ${generationSkuCodes.length} 个 SKU`
+                          : generationSkuCodes.length === 1
+                            ? '生成单 SKU'
+                            : '生成回测草稿'}
+                  </Button>
+                )}
+                <details className="text-xs text-text-sub">
+                  <summary className="cursor-pointer text-text-main">规则说明</summary>
+                  <div className="mt-2 max-w-2xl space-y-1 leading-relaxed">
+                    <p>正式月：全平台全量；再次点生成不重复建版。重算请在版本详情「重新全量预测」。</p>
+                    <p>回测月：可筛项目组/SKU；不可发布、不占正式月名额。</p>
+                  </div>
+                </details>
+              </div>
+
               {baselineProgress && <p className="text-sm text-text-sub">{baselineProgress}</p>}
               {generationSummary && !generateBaseline.isPending && (
                 <p className="text-sm text-primary">{generationSummary}</p>
               )}
-              {generateBaseline.isError && (
-                <p className="text-sm text-destructive">{mutationErrorMessage(generateBaseline.error)}</p>
-              )}
+              {generateBaseline.isError &&
+                !(
+                  generateBaseline.error &&
+                  typeof generateBaseline.error === 'object' &&
+                  'status' in generateBaseline.error &&
+                  Number((generateBaseline.error as { status?: number }).status) === 409
+                ) && (
+                  <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                    {mutationErrorMessage(generateBaseline.error)}
+                  </div>
+                )}
               {resetAllForecast.isSuccess && (
                 <p className="text-xs text-text-sub">
                   已清空：版本 {resetAllForecast.data.deleted.versions} · 预测行{' '}
@@ -610,13 +782,7 @@ export function SalesForecastListPage() {
                         deleteDraftVersion.variables === version.id,
                       onDelete: (id) => {
                         const label = version.versionName || version.versionNo || id;
-                        if (
-                          window.confirm(
-                            `确定删除草稿「${label}」？将同步删除其预测明细与复核项，且不可恢复。`,
-                          )
-                        ) {
-                          deleteDraftVersion.mutate(id);
-                        }
+                        setConfirmState({ kind: 'delete', id, label });
                       },
                     })
                   }
@@ -642,14 +808,48 @@ export function SalesForecastListPage() {
       {listTab === 'effective' && <EffectiveForecastList />}
 
       {listTab === 'strategy' && <ForecastStrategySection active />}
+
+      <ConfirmDialog
+        open={confirmState?.kind === 'reset'}
+        onOpenChange={(open) => {
+          if (!open) setConfirmState(null);
+        }}
+        title="清空预测数据"
+        description="将删除全部预测版本、明细、复核项、准确率记录与趋势系数缓存。销量历史不受影响。"
+        confirmLabel="确定清空"
+        danger
+        loading={resetAllForecast.isPending}
+        onConfirm={() => resetAllForecast.mutate()}
+      />
+      <ConfirmDialog
+        open={confirmState?.kind === 'delete'}
+        onOpenChange={(open) => {
+          if (!open) setConfirmState(null);
+        }}
+        title="删除草稿"
+        description={
+          confirmState?.kind === 'delete'
+            ? `确定删除草稿「${confirmState.label}」？将同步删除其预测明细与复核项，且不可恢复。`
+            : undefined
+        }
+        confirmLabel="确定删除"
+        danger
+        loading={deleteDraftVersion.isPending}
+        onConfirm={() => {
+          if (confirmState?.kind === 'delete') deleteDraftVersion.mutate(confirmState.id);
+        }}
+      />
     </div>
   );
 }
 
 function renderForecastVersionCell(
-  version: ForecastVersionListItem,
+  version: ForecastVersionListRowWithStats,
   columnId: string,
-  opts: { deleting?: boolean; onDelete?: (id: string) => void },
+  opts: {
+    deleting?: boolean;
+    onDelete?: (id: string) => void;
+  },
 ) {
   const scopeLabel =
     version.versionName && version.versionName !== version.versionNo
@@ -663,13 +863,14 @@ function renderForecastVersionCell(
     platform: version.generationPlatform,
   });
   const accuracySearch = buildForecastVersionDetailSearch({ view: 'accuracy' });
+  const monthCountLabel = formatForecastVersionListMonthCount(version);
 
   switch (columnId) {
     case 'version':
       return scopeLabel ? (
         <>
-          <p className="text-sm font-medium text-text-main">{scopeLabel}</p>
-          <p className="font-mono text-sm text-text-sub">{version.versionNo}</p>
+          <p className="font-mono text-sm font-medium text-text-main">{scopeLabel}</p>
+          <p className="font-mono text-xs text-text-sub">{version.versionNo}</p>
         </>
       ) : (
         <p className="font-mono text-sm font-medium">{version.versionNo}</p>
@@ -682,16 +883,25 @@ function renderForecastVersionCell(
           <span>{version.startMonth ?? '—'}</span>
           <span className="text-text-sub">
             {' · '}
-            {version.stats.monthCount || '-'} 月
-            {version.stats.monthCount && version.stats.monthCount !== 6 ? '（历史周期）' : ''}
+            {monthCountLabel} 月
+            {!version.statsPending &&
+            version.stats.monthCount &&
+            version.stats.monthCount !== 6
+              ? '（历史周期）'
+              : ''}
           </span>
         </span>
       );
     case 'counts':
       return (
-        <span className="font-numeric tabular-nums">
-          {version.stats.skuCount.toLocaleString()} /{' '}
-          {version.stats.forecastRowCount.toLocaleString()}
+        <span
+          className={
+            version.statsPending
+              ? 'font-numeric tabular-nums text-text-sub'
+              : 'font-numeric tabular-nums'
+          }
+        >
+          {formatForecastVersionListCounts(version)}
         </span>
       );
     case 'creator':

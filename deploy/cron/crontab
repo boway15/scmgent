@@ -19,6 +19,10 @@
 30 8 * * * /usr/local/bin/run-task.sh /api/tasks/qc-reinspection-sync
 # 独立补货已关闭：与 08:50 流水线叠跑会拖超时。需要时在系统任务页手动触发（与流水线互斥）
 # 0 9 * * 1 /usr/local/bin/run-task.sh /api/tasks/replenishment-forecast
+# 异常订单只读快照刷新（供看板跨表查询与规则编辑器实时试算）
+*/10 * * * * /usr/local/bin/run-task.sh /api/tasks/exception-order-snapshot-sync
+# 异常订单飞书推送（规则内部自行判断 interval / daily_times / cron）
+*/15 * * * * /usr/local/bin/run-task.sh /api/tasks/exception-order-push
 # 下载中心过期文件清理
 15 3 * * * /usr/local/bin/run-task.sh /api/tasks/download-jobs-cleanup
 # 销量月表重聚合 + 日表超期滚动裁剪（每周日凌晨）

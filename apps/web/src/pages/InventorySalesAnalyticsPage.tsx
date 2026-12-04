@@ -7,6 +7,9 @@ import type {
   InventorySalesAnalyticsRowItem,
   InventorySalesAnalyticsSkuDetail,
   InventorySalesBreakdownBucket,
+  InventorySalesRegionCollabStatus,
+  InventorySalesRegionSummaryItem,
+  InventorySalesSkuDomesticSummary,
 } from '@/lib/api';
 import { PageHeader } from '@/components/PageHeader';
 import { ProductScopeSwitch } from '@/components/ProductScopeSwitch';
@@ -44,7 +47,11 @@ import { useProductScope } from '@/lib/product-scope';
 import type { ProductScope } from '@/lib/product-scope';
 import { useCurrentUser } from '@/hooks/useAuth';
 import { cn, formatDateTimeCst } from '@/lib/utils';
-import { CUBE_FULFILLMENT_REGIONS, cubeWarehouseLabel } from '../../server/lib/warehouse-zone';
+import {
+  CUBE_FULFILLMENT_REGIONS,
+  cubeWarehouseLabel,
+  fulfillmentRegionForCubeWarehouse,
+} from '../../server/lib/warehouse-zone';
 
 const LOTS_PER_POOL_CAP = 200;
 
@@ -91,6 +98,57 @@ const RISK_TONE: Record<string, string> = {
   slow_moving: 'text-amber-600',
   imbalance: 'text-blue-600',
   unallocated: 'text-purple-600',
+};
+
+const REGION_LABEL_BY_CODE: Record<string, string> = {
+  ...Object.fromEntries(CUBE_FULFILLMENT_REGIONS.map((r) => [r.code, r.label])),
+  UNMAPPED: '未归区',
+};
+
+const COLLAB_STATUS_META: Record<
+  InventorySalesRegionCollabStatus,
+  { label: string; badgeClass: string; tip: string }
+> = {
+  stockout: {
+    label: '区域断货',
+    badgeClass: 'border-red-200 bg-red-50 text-red-700',
+    tip: '该区域近 30 日有销量，但海外在库与在途有效供给均为 0，需立即从国内调拨或补货。',
+  },
+  tight: {
+    label: '整体偏紧·需补货',
+    badgeClass: 'border-red-200 bg-red-50 text-red-700',
+    tip: '区域含在途总可售天数不超过参考全链路提前期，仅靠区内互调不够，需尽快安排国内发运/下单。',
+  },
+  imbalance: {
+    label: '区内失衡·优先互调',
+    badgeClass: 'border-blue-200 bg-blue-50 text-blue-700',
+    tip: '区域整体可售高于提前期，但区内已有分仓低于提前期，建议优先在同区域仓间互调救急。',
+  },
+  onhand_tight: {
+    label: '现货偏紧·待在途',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-800',
+    tip: '区域含在途总可售充足，但仅海外现货可售 ≤ 14 天，需重点跟踪在途上架节奏防止衔接断货。',
+  },
+  overstock: {
+    label: '区域偏高',
+    badgeClass: 'border-amber-200 bg-amber-50 text-amber-700',
+    tip: '区域含在途总可售达到超储阈值，建议控货、促销消化或评估跨仓调整。',
+  },
+  healthy: {
+    label: '区域健康',
+    badgeClass: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    tip: '区域整体及现货可售处于合理区间，按常规节奏跟踪即可。',
+  },
+  no_velocity: {
+    label: '无动销',
+    badgeClass: 'border-border bg-muted/40 text-text-sub',
+    tip: '近 30 日该区域无销量，暂不计算可售天数。',
+  },
+  unmapped_sales: {
+    label: '待归区销量',
+    badgeClass: 'border-purple-200 bg-purple-50 text-purple-700',
+    tip: '历史销量尚未识别销售区域，已单列展示；建议在区域映射中补全站点归属。',
+  },
 };
 
 /** 主表列顺序；title 供鼠标悬停释义 */
@@ -433,6 +491,7 @@ export function InventorySalesAnalyticsPage() {
       await qc.invalidateQueries({ queryKey: ['inventory-sales-analytics-rows'] });
       await qc.invalidateQueries({ queryKey: ['inventory-sales-analytics-overview'] });
       await qc.invalidateQueries({ queryKey: ['inventory-sales-analytics-facet-options'] });
+      await qc.invalidateQueries({ queryKey: ['inventory-sales-analytics-sku'] });
     },
     onError: async () => {
       await qc.invalidateQueries({ queryKey: ['inventory-sales-analytics-status'] });
@@ -819,7 +878,12 @@ export function InventorySalesAnalyticsPage() {
         loading={skuDetailQuery.isLoading}
         skuId={drawerSkuId}
         productScope={productScope}
+        skuCode={skuDetailQuery.data?.skuCode ?? null}
         rows={skuDetailQuery.data?.rows ?? []}
+        regions={skuDetailQuery.data?.regions ?? []}
+        regionSummarySource={skuDetailQuery.data?.regionSummarySource ?? 'snapshot'}
+        domesticSummary={skuDetailQuery.data?.domesticSummary ?? null}
+        sourceSalesAsOf={skuDetailQuery.data?.meta?.sourceSalesAsOf ?? null}
         queryReconcile={skuDetailQuery.data?.queryReconcile ?? null}
         onClose={() => setDrawerSkuId(null)}
       />
@@ -1032,15 +1096,32 @@ const SkuDetailDialog = forwardRef<
     loading: boolean;
     skuId: string | null;
     productScope: ProductScope;
+    skuCode: string | null;
     rows: InventorySalesAnalyticsRowItem[];
+    regions: InventorySalesRegionSummaryItem[];
+    regionSummarySource: 'snapshot' | 'fallback_from_rows';
+    domesticSummary: InventorySalesSkuDomesticSummary | null;
+    sourceSalesAsOf: string | null;
     queryReconcile: InventorySalesAnalyticsSkuDetail['queryReconcile'];
     onClose: () => void;
   }
 >(function SkuDetailDialog(
-  { loading, skuId, productScope, rows, queryReconcile, onClose },
+  {
+    loading,
+    skuId,
+    productScope,
+    skuCode: skuCodeProp,
+    rows,
+    regions,
+    regionSummarySource,
+    domesticSummary,
+    sourceSalesAsOf,
+    queryReconcile,
+    onClose,
+  },
   ref,
 ) {
-  const skuCode = rows[0]?.skuCode ?? '';
+  const skuCode = skuCodeProp ?? rows[0]?.skuCode ?? '';
   const timelineHref = skuId ? `/inventory/planning/${skuId}?scope=network` : '/inventory/planning';
   const unallocatedHref = skuId
     ? `/inventory/overview?tab=unallocated&skuId=${encodeURIComponent(skuId)}`
@@ -1096,26 +1177,27 @@ const SkuDetailDialog = forwardRef<
   const lotsError = poolQueries.some((q) => q.isError);
   const unallocatedItems = unallocatedQuery.data?.items ?? [];
   const reconcileEntries = Object.entries(queryReconcile?.highlights ?? {});
+  const hasUnmappedRegion = regions.some((r) => r.region === 'UNMAPPED');
 
   return (
     <dialog
       ref={ref}
-      className="m-0 ml-auto h-full max-h-full w-full max-w-xl border-l border-border bg-card p-0 shadow-card backdrop:bg-black/30"
+      className="m-0 ml-auto h-full max-h-full w-full max-w-2xl border-l border-border bg-card p-0 shadow-card backdrop:bg-black/30"
       onClose={onClose}
     >
       <div className="flex h-full flex-col">
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0 flex-1">
             {skuCode ? <p className="font-mono text-sm text-text-sub">{skuCode}</p> : null}
-            <h2 className="mt-1 text-module-title font-semibold text-text-main">SKU 各仓对比</h2>
-            {skuId ? (
-              <Link
-                to={timelineHref}
-                className="mt-2 inline-flex text-sm text-primary hover:underline"
-              >
-                打开库存时间轴
-              </Link>
-            ) : null}
+            <h2 className="mt-1 text-module-title font-semibold text-text-main">SKU 区域与各仓存销</h2>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-text-sub">
+              {skuId ? (
+                <Link to={timelineHref} className="text-sm text-primary hover:underline">
+                  打开库存时间轴
+                </Link>
+              ) : null}
+              {sourceSalesAsOf ? <span>销量窗口截至 {sourceSalesAsOf}（近 30 日）</span> : null}
+            </div>
           </div>
           <Button variant="outline" size="sm" onClick={onClose}>
             关闭
@@ -1123,6 +1205,194 @@ const SkuDetailDialog = forwardRef<
         </div>
 
         <div className="flex-1 space-y-8 overflow-y-auto px-5 py-4 text-sm">
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-text-main">区域整体可售（协同视图）</h3>
+              <span className="text-xs text-text-hint">
+                按履约区域汇总库存与卖速，区分「仅在库」与「含在途」可售天数
+              </span>
+            </div>
+            {!loading && regionSummarySource === 'fallback_from_rows' && regions.length > 0 ? (
+              <p className="rounded-md border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800">
+                当前为按分仓行实时汇总（仅覆盖美/欧等已分仓区域），重建 Cube 后将包含英国、加拿大等全区域数据。
+              </p>
+            ) : null}
+            {loading ? (
+              <p className="text-text-hint">加载区域汇总…</p>
+            ) : !regions.length ? (
+              <p className="text-text-hint">暂无区域存销数据</p>
+            ) : (
+              <div className={inventoryTableFrameClass}>
+                <table className="w-full border-collapse text-sm">
+                  <thead className={inventoryTableHeadClass}>
+                    <tr>
+                      <th
+                        className={cn(thTextClass, 'cursor-help')}
+                        title="履约区域汇总（含英国、加拿大及未归区销量）。"
+                      >
+                        区域
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="区域有效供给合计 = 海外在库 + 调拨在途（不含国内未发）。"
+                      >
+                        有效供给
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="该区域近 30 日真实销量及日均（30日销 ÷ 30），欧洲含墨西哥、巴西。悬停可看 7d / 14d。"
+                      >
+                        30d / 日均
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="仅海外在库 ÷ 区域日均：在途尚未上架前，现货还能撑几天。≤ 14 天高亮提醒。"
+                      >
+                        在库可售
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="区域有效供给（在库+在途）÷ 区域日均：整个区域合计还能卖多久。"
+                      >
+                        总可售
+                      </th>
+                      <th
+                        className={cn(thNumClass, 'cursor-help')}
+                        title="区内各分仓（有动销）的最短~最长覆盖天数，用于判断是否适合区内互调。"
+                      >
+                        仓间区间
+                      </th>
+                      <th
+                        className={cn(thTextClass, 'cursor-help')}
+                        title="结合区域总可售、仅在库可售、仓间覆盖差异及区域参考提前期给出的协同建议。"
+                      >
+                        协同建议
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {regions.map((reg) => {
+                      const statusMeta = COLLAB_STATUS_META[reg.collabStatus];
+                      const hasRange =
+                        reg.minWarehouseCoverDays != null &&
+                        reg.maxWarehouseCoverDays != null &&
+                        reg.minWarehouseCode != null &&
+                        reg.maxWarehouseCode != null &&
+                        reg.minWarehouseCode !== reg.maxWarehouseCode;
+                      const rangeTip = hasRange
+                        ? `最短：${cubeWarehouseLabel(reg.minWarehouseCode!)} ${fmtNum(reg.minWarehouseCoverDays, ' 天')}；最长：${cubeWarehouseLabel(reg.maxWarehouseCode!)} ${fmtNum(reg.maxWarehouseCoverDays, ' 天')}`
+                        : reg.warehouseCount <= 1
+                          ? '该区域仅 1 个仓区'
+                          : '无多仓分摊动销可对比';
+                      const statusTip = reg.regionLeadDays
+                        ? `${statusMeta.tip}（参考提前期 ${reg.regionLeadDays} 天）`
+                        : statusMeta.tip;
+                      const onHandUrgent =
+                        reg.onHandCoverDays != null &&
+                        reg.onHandCoverDays <= 14 &&
+                        reg.region !== 'UNMAPPED';
+                      const regionTitle =
+                        reg.stockSource === 'native_supplemented'
+                          ? '包含未进入周转占比列的原生仓区库存（如英国/加拿大或无占比原生仓），因此有效供给可能大于下方分仓表之和。'
+                          : reg.region === 'UNMAPPED'
+                            ? '历史未识别区域的销量单列展示；下方分仓表已将其按全网占比分摊。'
+                            : '与下方同区域各仓有效供给之和一致。';
+                      return (
+                        <tr key={reg.region} className="border-b border-border/60 align-top">
+                          <td className={tdTextClass} title={regionTitle}>
+                            <div className="font-medium text-text-main">{reg.regionLabel}</div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-text-hint">
+                              {reg.warehouseCount > 0 ? <span>{reg.warehouseCount} 仓</span> : null}
+                              {reg.stockSource === 'native_supplemented' ? (
+                                <span className="rounded bg-muted px-1 py-0.5 text-[11px] text-text-sub">
+                                  含原生仓
+                                </span>
+                              ) : null}
+                              {reg.stockSource === 'sales_only' && reg.region !== 'UNMAPPED' ? (
+                                <span className="text-[11px]">无在库/在途</span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className={tdNumClass}>
+                            <div className="font-medium text-text-main">{fmtInt(reg.effectiveQty)}</div>
+                            <div className="mt-0.5 text-xs text-text-hint">
+                              库 {fmtInt(reg.qtyAvailable)} · 途 {fmtInt(reg.qtyInTransit)}
+                            </div>
+                          </td>
+                          <td
+                            className={cn(tdNumClass, 'cursor-help')}
+                            title={`7d ${fmtInt(reg.sales7d)} · 14d ${fmtInt(reg.sales14d)} · 30d ${fmtInt(reg.sales30d)}`}
+                          >
+                            <div>{fmtInt(reg.sales30d)}</div>
+                            <div className="mt-0.5 text-xs text-text-hint">
+                              {reg.avgDaily30d != null ? `日均 ${fmtNum(reg.avgDaily30d)}` : '无动销'}
+                            </div>
+                          </td>
+                          <td
+                            className={cn(
+                              tdNumClass,
+                              onHandUrgent ? 'font-medium text-red-600' : 'text-text-main',
+                            )}
+                          >
+                            {fmtNum(reg.onHandCoverDays, ' 天')}
+                          </td>
+                          <td className={cn(tdNumClass, 'font-semibold text-text-main')}>
+                            {fmtNum(reg.coverDays, ' 天')}
+                          </td>
+                          <td className={cn(tdNumClass, 'cursor-help text-xs text-text-sub')} title={rangeTip}>
+                            {hasRange
+                              ? `${fmtNum(reg.minWarehouseCoverDays)}~${fmtNum(reg.maxWarehouseCoverDays)} 天`
+                              : '—'}
+                          </td>
+                          <td className={tdTextClass}>
+                            <span
+                              title={statusTip}
+                              className={cn(
+                                'inline-flex cursor-help items-center rounded border px-1.5 py-0.5 text-xs font-medium',
+                                statusMeta.badgeClass,
+                              )}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {!loading && domesticSummary ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/20 px-3.5 py-2.5 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-medium text-text-main">国内未发（全网共用）</p>
+                  <p className="text-text-hint">不归属单一区域，可按各区缺口优先调拨发运</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-numeric tabular-nums">
+                  <span>
+                    未发 <strong className="text-text-main">{fmtInt(domesticSummary.qtyDomesticUnshipped)}</strong> 件
+                  </span>
+                  {domesticSummary.networkSales30d != null ? (
+                    <span className="text-text-sub">
+                      全网 30d {fmtInt(domesticSummary.networkSales30d)}（日均 {fmtNum(domesticSummary.avgDaily30d)}）
+                    </span>
+                  ) : null}
+                  <span>
+                    国内可售{' '}
+                    <strong className="text-text-main">
+                      {fmtNum(domesticSummary.coverDays, ' 天')}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            ) : null}
+            {!loading && hasUnmappedRegion ? (
+              <p className="text-xs text-text-hint">
+                说明：历史「未归区」销量在上表单列以保留各区真实卖速；下方分仓表仍按全网占比分摊，因此上下 30d 销量之和可能存在未归区差额。
+              </p>
+            ) : null}
+          </section>
+
           <section className="space-y-3">
             <h3 className="text-sm font-semibold text-text-main">各仓存销对比</h3>
             {loading ? (
@@ -1136,13 +1406,13 @@ const SkuDetailDialog = forwardRef<
                     <tr>
                       <th
                         className={cn(thTextClass, 'cursor-help')}
-                        title="周转仓区。未分仓表示销售占比没能拆到美东、美西、德国等仓区。"
+                        title="周转仓区及所属履约区域。未分仓表示销售占比没能拆到美东、美西、德国等仓区。"
                       >
                         仓区
                       </th>
                       <th
                         className={cn(thNumClass, 'cursor-help')}
-                        title="该仓有效供给（海外库存+在途）。不含国内未发。"
+                        title="该仓有效供给（海外库存+在途）。不含国内未发。悬停可看在库与在途拆分。"
                       >
                         有效供给
                       </th>
@@ -1173,25 +1443,37 @@ const SkuDetailDialog = forwardRef<
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((r) => (
-                      <tr key={r.id} className="border-b border-border/60">
-                        <td className={tdTextClass}>{cubeWarehouseLabel(r.warehouseCode)}</td>
-                        <td className={tdNumClass}>{fmtInt(r.effectiveQty)}</td>
-                        <td className={tdNumClass}>{fmtInt(r.qtyDomesticUnshipped)}</td>
-                        <td className={tdNumClass}>{fmtInt(r.sales30d)}</td>
-                        <td className={tdNumClass}>{fmtNum(r.coverDays)}</td>
-                        <td
-                          className={cn(
-                            tdTextClass,
-                            r.primaryRisk ? (RISK_TONE[r.primaryRisk] ?? '') : '',
-                          )}
-                        >
-                          {r.primaryRisk
-                            ? (RISK_LABEL[r.primaryRisk] ?? r.primaryRisk)
-                            : '—'}
-                        </td>
-                      </tr>
-                    ))}
+                    {rows.map((r) => {
+                      const regCode = fulfillmentRegionForCubeWarehouse(r.warehouseCode);
+                      const regLabel = REGION_LABEL_BY_CODE[regCode] ?? regCode;
+                      return (
+                        <tr key={r.id} className="border-b border-border/60">
+                          <td className={tdTextClass}>
+                            <span>{cubeWarehouseLabel(r.warehouseCode)}</span>
+                            <span className="ml-1.5 text-xs text-text-hint">{regLabel}</span>
+                          </td>
+                          <td
+                            className={cn(tdNumClass, 'cursor-help')}
+                            title={`在库 ${fmtInt(r.qtyAvailable)} · 在途 ${fmtInt(r.qtyInTransit)}`}
+                          >
+                            {fmtInt(r.effectiveQty)}
+                          </td>
+                          <td className={tdNumClass}>{fmtInt(r.qtyDomesticUnshipped)}</td>
+                          <td className={tdNumClass}>{fmtInt(r.sales30d)}</td>
+                          <td className={tdNumClass}>{fmtNum(r.coverDays)}</td>
+                          <td
+                            className={cn(
+                              tdTextClass,
+                              r.primaryRisk ? (RISK_TONE[r.primaryRisk] ?? '') : '',
+                            )}
+                          >
+                            {r.primaryRisk
+                              ? (RISK_LABEL[r.primaryRisk] ?? r.primaryRisk)
+                              : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

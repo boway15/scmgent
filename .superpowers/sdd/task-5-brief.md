@@ -1,102 +1,98 @@
-### Task 5: 上方两张卡
+﻿### Task 5: 重算保校准 — 落选清理纯函数 + 跳过 purge
 
 **Files:**
-- Modify: `apps/web/src/lib/api.ts` 的 `InventorySalesAnalyticsOverview`
-- Modify: `apps/web/src/pages/InventorySalesAnalyticsPage.tsx`
-- Modify: `docs/superpowers/specs/2026-12-01-inventory-sales-domestic-factory-kpi-design.md` 状态行
+- Create: `apps/web/server/lib/forecast-regen-preserve.ts`
+- Create: `apps/web/server/lib/forecast-regen-preserve.test.ts`
+- Modify: `apps/web/server/lib/forecast-collaboration.ts`
 
 **Interfaces:**
-- Consumes: `InventorySalesAnalyticsOverview.domestic`
-- Produces: 页面上四张仓区卡下面的两张国内卡
+- Produces:
+  - `classifyRegenStaleRow(row: { hasManual: boolean }): 'keep_zero_system' | 'delete'`
+  - `buildSystemOnlyForecastUpdate(values)` — 断言 keys 不含 manual/adjustReason
+  - `generateBaseline...` 增加 `preserveCalibrations?: boolean`（正式草稿重算默认 true）
 
-- [ ] **Step 1: Extend the client type**
-
-在 `apps/web/src/lib/api.ts` 的 `InventorySalesAnalyticsOverview` 上，与 `totals` 并列增加：
+- [ ] **Step 1: Failing tests**
 
 ```ts
-domestic: {
-  applicable: boolean;
-  qtySum: number | null;
-  skuCount: number | null;
-  avgCoverDays: number | null;
-  withVelocitySkuCount: number | null;
-};
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  classifyRegenStaleRow,
+  SYSTEM_FORECAST_UPDATE_KEYS,
+} from './forecast-regen-preserve.js';
+
+describe('classifyRegenStaleRow', () => {
+  it('keeps calibrated rows', () => {
+    assert.equal(classifyRegenStaleRow({ hasManual: true }), 'keep_zero_system');
+  });
+  it('deletes uncalibrated stale rows', () => {
+    assert.equal(classifyRegenStaleRow({ hasManual: false }), 'delete');
+  });
+});
+
+describe('SYSTEM_FORECAST_UPDATE_KEYS', () => {
+  it('never includes calibration fields', () => {
+    assert.equal(SYSTEM_FORECAST_UPDATE_KEYS.includes('manualDailyAvg'), false);
+    assert.equal(SYSTEM_FORECAST_UPDATE_KEYS.includes('adjustReason'), false);
+  });
+});
 ```
 
-- [ ] **Step 2: Render the cards**
+- [ ] **Step 2: Implement**
 
-在 `InventorySalesAnalyticsPage` 里，`<CommandTotals ... />` 正下方插入：
+```ts
+export type RegenStaleAction = 'keep_zero_system' | 'delete';
 
-```tsx
-<DomesticFactoryCards overview={overview} loading={overviewQuery.isLoading} />
+export function classifyRegenStaleRow(input: { hasManual: boolean }): RegenStaleAction {
+  return input.hasManual ? 'keep_zero_system' : 'delete';
+}
+
+export const SYSTEM_FORECAST_UPDATE_KEYS = [
+  'forecastDailyAvg',
+  'baselineDailyAvg',
+  'lifecycle',
+  'confidenceLevel',
+  'horizonFactors',
+  'forecastProfileClass',
+  'profileSegment',
+  'horizonBand',
+  'continuity12m',
+  'cv12m',
+  'forecastDailyP10',
+  'forecastDailyP90',
+  'forecastModel',
+  'source',
+  'updatedAt',
+] as const;
 ```
 
-在 `CommandTotals` 函数之后追加。不改 `CommandTotals` 的四张卡，不改 `TABLE_COLUMNS`。
+- [ ] **Step 3: Collaboration changes**
 
-```tsx
-const DOMESTIC_INACTIVE_SUB = '已选仓区或履约区域，国内工厂不按仓统计，本次不显示';
+1. `upsertForecastMonthlyRow` 已只 set 系统列 — 保持；加注释引用 `SYSTEM_FORECAST_UPDATE_KEYS`。
+2. 当 `input.preserveCalibrations === true`（或 `existingVersionId` 且全量正式重算）：
+   - **跳过** `purgeForecastVersionScope` / `purgeSkuForecastScopeForVersion`。
+   - 生成过程收集 `touchedKeys: Set<string>`（`skuId::region::platform::year-month`）。
+   - 结束后扫描版本内叶子行：不在 touched 且 `classify === delete` → DELETE；`keep_zero_system` → UPDATE `forecast_daily_avg='0'`（及 baseline 等系统列置 0），**保留 manual**。
+3. 返回摘要字段：
 
-function DomesticFactoryCards({
-  overview,
-  loading,
-}: {
-  overview?: InventorySalesAnalyticsOverview;
-  loading: boolean;
-}) {
-  const domestic = overview?.domestic;
-  const inactive = !loading && domestic?.applicable === false;
-  const cards = [
-    {
-      key: 'domestic-qty',
-      label: '国内未发',
-      tip: '采购跟单国内未发（待入库 / 部分入库 / 生产中），按 SKU 计一次。不按仓区拆。选了仓区或履约区域时本卡不显示数字。',
-      value: loading ? '…' : inactive ? '—' : fmtInt(domestic?.qtySum ?? 0),
-      sub: loading ? '' : inactive ? DOMESTIC_INACTIVE_SUB : `${fmtInt(domestic?.skuCount ?? 0)} 个 SKU`,
-    },
-    {
-      key: 'domestic-cover',
-      label: '国内可售天数',
-      tip: '有国内未发且近 30 日全网有销量的 SKU，各自用国内未发 ÷（近 30 日总销量 ÷ 30），再取算术平均。全网销量含英国、加拿大。选了仓区或履约区域时本卡不显示数字。',
-      value: loading ? '…' : inactive ? '—' : fmtNum(domestic?.avgCoverDays ?? null, ' 天'),
-      sub: loading
-        ? ''
-        : inactive
-          ? DOMESTIC_INACTIVE_SUB
-          : `有动销 ${fmtInt(domestic?.withVelocitySkuCount ?? 0)}/${fmtInt(domestic?.skuCount ?? 0)} 个 SKU`,
-    },
-  ];
-  return (
-    <div className="grid items-stretch gap-4 sm:grid-cols-2">
-      {cards.map((kpi) => (
-        <Card key={kpi.key} title={kpi.tip} className="cursor-help">
-          <CardContent className="flex min-h-[8rem] flex-col px-6 pb-5 pt-6">
-            <p className={inventoryKpiLabelClass}>{kpi.label}</p>
-            <p className={cn(inventoryKpiValueClass, 'mt-2')}>{kpi.value}</p>
-            {kpi.sub ? (
-              <p className="mt-auto pt-2 text-sm leading-snug text-text-hint line-clamp-2">{kpi.sub}</p>
-            ) : null}
-          </CardContent>
-        </Card>
-      ))}
-    </div>
-  );
+```ts
+regenSummary?: {
+  updated: number;
+  inserted: number;
+  keptCalibratedStale: number;
+  deletedStale: number;
+  largeCalibrationGapSamples: number; // |sys-manual|/manual >= 0.5 且 manual>0
 }
 ```
 
-把规格文件状态从「待实现」改为「已实现」。
+4. SI reshape 路径确认不写 `manual_daily_avg`（若有写入则改为系统列 only）。
 
-- [ ] **Step 3: Run tests and rebuild the local web container**
-
-Run: `pnpm --filter @scm/web exec tsx --test server/lib/inventory-sales-domestic.test.ts server/lib/inventory-sales-cube.test.ts`
-
-Expected: PASS。
-
-然后在仓库根目录执行 `pnpm docker:up`。确认 `web` 为 Up。刷新存销分析：未选仓区时能看到两张新卡；选一个仓区后两张卡主数字为「—」，副文案为「已选仓区或履约区域，国内工厂不按仓统计，本次不显示」。未重建立方前，未选仓区的件数是 0、天数是「—」。明细列不新增、不删除。
-
-- [ ] **Step 4: Commit**
+- [ ] **Step 4: Run tests + Commit**
 
 ```bash
-git add apps/web/src/lib/api.ts apps/web/src/pages/InventorySalesAnalyticsPage.tsx docs/superpowers/specs/2026-12-01-inventory-sales-domestic-factory-kpi-design.md
-git commit -m "feat: show domestic factory qty and cover days on sales analytics"
+git add apps/web/server/lib/forecast-regen-preserve.ts apps/web/server/lib/forecast-regen-preserve.test.ts apps/web/server/lib/forecast-collaboration.ts
+git commit -m "feat: regenerate forecast system values without clearing calibrations"
 ```
+
+---
 

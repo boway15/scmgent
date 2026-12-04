@@ -36,6 +36,7 @@ export function resolveUnitAvgDaily(input: {
 export type UnitSupplyCoverage = {
   bandDays: number | null;
   stockoutDate: string | null;
+  onHandDays: number | null;
   inTransitDays: number | null;
   onHandTransitDays: number | null;
 };
@@ -76,17 +77,20 @@ export function resolveUnitSupplyCoverage(input: {
     return {
       bandDays: null,
       stockoutDate: null,
+      onHandDays: null,
       inTransitDays: null,
       onHandTransitDays: null,
     };
   }
   const total = localQty + overseasQty + inTransitQty;
   const bandDays = coverageDaysFromQtyStrict(total, avgDaily);
+  const onHandDays = coverageDaysFromQtyStrict(overseasQty, avgDaily);
   const inTransitDays = coverageDaysFromQtyStrict(inTransitQty, avgDaily);
   const onHandTransitDays = coverageDaysFromQtyStrict(overseasQty + inTransitQty, avgDaily);
   return {
     bandDays,
     stockoutDate: stockoutDateFromBandDays(today, bandDays),
+    onHandDays,
     inTransitDays,
     onHandTransitDays,
   };

@@ -100,8 +100,8 @@ const ALERT_TYPE_LABEL: Record<string, string> = {
 
 const ALERT_ACTION: Record<string, string> = {
   stockout: '立即补货 / 确认 PMC 计划',
-  below_safety: '检查补货建议并采纳',
-  below_rop: '运行补货预测或采纳建议',
+  below_safety: '检查备货建议并采纳',
+  below_rop: '从库存概览加入备货建议',
 };
 
 export function formatAlertSummary(
@@ -112,7 +112,7 @@ export function formatAlertSummary(
   const lines = [`共 ${alerts.length} 条预警：`];
   for (const a of alerts) {
     const label = ALERT_TYPE_LABEL[a.type] ?? a.type;
-    const action = ALERT_ACTION[a.type] ?? '查看补货建议';
+    const action = ALERT_ACTION[a.type] ?? '查看备货建议';
     lines.push(
       `• [${label}] ${a.skuCode}：有效供给 ${a.currentQty}，阈值 ${a.threshold} → 建议：${action}`,
     );

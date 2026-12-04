@@ -50,26 +50,20 @@ export function compareSuggestionsByUrgency(a: SuggestionSortRow, b: SuggestionS
   return ha - hb;
 }
 
-function toDayKey(value: Date | string | null | undefined): string {
-  if (!value) return '0000-00-00';
+function toInstant(value: Date | string | null | undefined): number {
+  if (!value) return 0;
   const d = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(d.getTime())) return '0000-00-00';
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
+  const time = d.getTime();
+  return Number.isNaN(time) ? 0 : time;
 }
 
-/** 按添加日期降序，同日内按紧急度排。 */
+/** 按添加时间倒序。同一时刻才用紧急度打破平局。 */
 export function compareSuggestionsByAddedDateDesc(
   a: SuggestionSortRow,
   b: SuggestionSortRow,
 ): number {
-  const dayA = toDayKey(a.generatedAt);
-  const dayB = toDayKey(b.generatedAt);
-  if (dayA !== dayB) return dayB.localeCompare(dayA);
+  const diff = toInstant(b.generatedAt) - toInstant(a.generatedAt);
+  if (diff !== 0) return diff;
   return compareSuggestionsByUrgency(a, b);
 }
 

@@ -99,8 +99,8 @@ function timelinePoWarning(timeline: NonNullable<SkuPlanningView['timeline']>): 
 
 function decisionConclusion(item: PlanningView): string {
   if (item.needsManualConfirm) return '需人工确认';
-  if (item.suggestedQty > 0) return '建议补货';
-  return '暂不补货';
+  if (item.suggestedQty > 0) return '建议备货';
+  return '暂不备货';
 }
 
 function formatAvg(value: number | null | undefined): string {
@@ -409,7 +409,7 @@ export function SkuInventoryPlanningPage() {
           to={`/pmc/suggestions?sku=${encodeURIComponent(item.skuCode)}`}
           className="rounded-md border border-border bg-white px-3 py-2 text-sm text-text-main hover:bg-muted"
         >
-          返回补货建议
+          返回备货建议
         </Link>
       </PageHeader>
 
@@ -492,11 +492,11 @@ export function SkuInventoryPlanningPage() {
             <DecisionMetric
               label="结论"
               value={conclusion}
-              tip="展示层结论：需人工确认优先；否则建议量>0 为建议补货，否则暂不补货。健康灯单独展示。"
-              emphasize={conclusion === '建议补货' || conclusion === '需人工确认'}
+              tip="展示层结论：需人工确认优先；否则建议量>0 为建议备货，否则暂不备货。健康灯单独展示。"
+              emphasize={conclusion === '建议备货' || conclusion === '需人工确认'}
             />
             <DecisionMetric
-              label="建议补货量"
+              label="建议备货量"
               value={item.suggestedQty}
               tip={FIELD_TIPS.suggestedQty}
               emphasize

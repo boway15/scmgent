@@ -108,7 +108,7 @@ export const SKU_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
   { label: '建议发货', children: ['是否', '发货日期', '发货数量'] },
   {
     label: '规划（网络口径）',
-    children: ['预测日均', '建议补货', '建议调拨'],
+    children: ['预测日均', '建议备货', '建议调拨'],
   },
 ];
 
@@ -197,16 +197,15 @@ export function skuListRowValues(item: AlertListItem): string[] {
   ];
 }
 
-/** SKU × 区域×渠道导出（不含「操作」列；已去掉仓库/等级/原因独立列） */
+/** SKU × 区域导出（不含「操作」列；已合并平台维度） */
 export const WAREHOUSE_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
   { label: 'SKU' },
   { label: '销量', children: ['7天', '14天', '30天'] },
   { label: '履约区域' },
-  { label: '平台' },
   { label: '分类' },
   { label: '天数' },
   {
-    label: '本单元(区域×平台)',
+    label: '本区域',
     children: ['工厂未定', '在途', '海外', '海外可售', '在途可售', '海外在途可售', '在途未定', '未来需求', '预计缺货'],
   },
   {
@@ -214,8 +213,8 @@ export const WAREHOUSE_LIST_HEADER: readonly AlertExportHeaderSpan[] = [
     children: ['天数', '海外在途可售', '工厂', '在途', '海外', '未来需求', '预计缺货'],
   },
   {
-    label: '规划（本单元口径）',
-    children: ['预测日均', '建议补货', '建议调拨'],
+    label: '规划（区域口径）',
+    children: ['预测日均', '建议备货', '建议调拨'],
   },
 ];
 
@@ -224,7 +223,6 @@ export function warehouseListRowValues(item: AlertListItem): string[] {
     item.skuCode,
     ...formatAlertSalesDays(item),
     item.fulfillmentRegion ?? ALERT_EMPTY,
-    item.platform ?? ALERT_EMPTY,
     formatAlertCategory(item),
     formatAlertDays(item.bandDays),
     formatAlertQty(item.awaitingInboundQty),

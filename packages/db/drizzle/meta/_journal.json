@@ -1170,6 +1170,48 @@
       "when": 1791423200000,
       "tag": "0164_dedupe_inventory_health_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 167,
+      "version": "6",
+      "when": 1791509600000,
+      "tag": "0165_rename_reorder_menu_to_stocking",
+      "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "6",
+      "when": 1791596000000,
+      "tag": "0166_inventory_sales_region_summary",
+      "breakpoints": true
+    },
+    {
+      "idx": 169,
+      "version": "6",
+      "when": 1791682400000,
+      "tag": "0167_exception_order_push",
+      "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "6",
+      "when": 1791768800000,
+      "tag": "0168_exception_push_v2",
+      "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "6",
+      "when": 1791855200000,
+      "tag": "0169_forecast_version_name_yyyy_mm_seq",
+      "breakpoints": true
+    },
+    {
+      "idx": 172,
+      "version": "6",
+      "when": 1791941600000,
+      "tag": "0170_rename_menu_labels",
+      "breakpoints": true
     }
   ]
 }

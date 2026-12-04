@@ -30,6 +30,43 @@ export function regionPlatformKey(region: string, platform: string): string {
   return `${region}::${platform}`;
 }
 
+/** 将同一区域下多个平台的已发布预测叶子按周期相加合并为区域合计曲线。 */
+export function mergeRegionPlatformLeaves(
+  leavesByPlatform: ReadonlyMap<string, RegionPlatformLeaf> | undefined | null,
+): {
+  map: Map<string, number>;
+  p90Map: Map<string, number>;
+  lifecycle?: string;
+  profileSegment?: string;
+  profileClass?: string | null;
+  versionId?: string | null;
+} {
+  const map = new Map<string, number>();
+  const p90Map = new Map<string, number>();
+  let lifecycle: string | undefined;
+  let profileSegment: string | undefined;
+  let profileClass: string | null | undefined;
+  let versionId: string | null | undefined;
+  if (!leavesByPlatform) return { map, p90Map };
+  for (const leaf of leavesByPlatform.values()) {
+    for (const [period, value] of leaf.map) {
+      if (!Number.isFinite(value)) continue;
+      map.set(period, (map.get(period) ?? 0) + value);
+    }
+    if (leaf.p90Map) {
+      for (const [period, value] of leaf.p90Map) {
+        if (!Number.isFinite(value)) continue;
+        p90Map.set(period, (p90Map.get(period) ?? 0) + value);
+      }
+    }
+    if (!lifecycle && leaf.lifecycle) lifecycle = leaf.lifecycle;
+    if (!profileSegment && leaf.profileSegment) profileSegment = leaf.profileSegment;
+    if (profileClass == null && leaf.profileClass != null) profileClass = leaf.profileClass;
+    if (versionId == null && leaf.versionId != null) versionId = leaf.versionId;
+  }
+  return { map, p90Map, lifecycle, profileSegment, profileClass, versionId };
+}
+
 export type RegionPlatformLeaf = {
   /** 月 key → 日均（已含手工优先口径） */
   map: Map<string, number>;

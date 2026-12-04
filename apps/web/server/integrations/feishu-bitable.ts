@@ -80,9 +80,9 @@ export async function listAllRecords(
   appToken: string,
   tableId: string,
   importType?: string,
-  options?: { displayFormulaRef?: boolean; viewId?: string },
+  options?: { displayFormulaRef?: boolean; viewId?: string; maxRows?: number },
 ): Promise<BitableRecord[]> {
-  const maxRows = getMaxRows(importType);
+  const maxRows = options?.maxRows ?? getMaxRows(importType);
   const token = await getTenantAccessToken();
   const records: BitableRecord[] = [];
   let pageToken: string | undefined;
@@ -101,12 +101,23 @@ export async function listAllRecords(
     if (viewId) url.searchParams.set('view_id', viewId);
     if (pageToken) url.searchParams.set('page_token', pageToken);
 
-    const body = await withFeishuFetchRetry(async () => {
-      const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      return (await res.json()) as ListRecordsResponse;
-    });
+    const body = await withFeishuFetchRetry(
+      async () => {
+        const res = await fetch(url.toString(), {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = (await res.json()) as ListRecordsResponse;
+        if (json.code !== 0) {
+          const msg = json.msg ?? 'unknown';
+          // 交给 withFeishuFetchRetry 识别并退避
+          if (/TooManyRequest|Data not ready|frequency|rate limit/i.test(msg)) {
+            throw new Error(`Feishu Bitable list failed: ${msg}`);
+          }
+        }
+        return json;
+      },
+      { retries: 6, baseDelayMs: 1500 },
+    );
 
     if (body.code !== 0) {
       const msg = body.msg ?? 'unknown';

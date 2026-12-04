@@ -57,6 +57,7 @@ import {
   type ProjectGroupScope,
 } from '../lib/data-scope.js';
 import { readProjectGroupsFromHono } from '../lib/project-group-query.js';
+import { isSyntheticAlertId } from '../lib/alert-region-universe.js';
 import type { ClassifiedAlert } from '../lib/alert-action-index.js';
 
 export const alertRoutes = new Hono();
@@ -459,18 +460,38 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       listed = await filterAlertsByRecommendation(listed, { today, suggestOrder, suggestShip });
     }
     const pageRows = listed.slice(offset, offset + pageSize);
-    const ids = pageRows.map((row) => row.id);
-    const selected = ids.length
+    const realIds = pageRows.filter((row) => !isSyntheticAlertId(row.id)).map((row) => row.id);
+    const selected = realIds.length
       ? await db
           .select(selectFields)
           .from(stockAlerts)
           .innerJoin(skus, eq(skus.id, stockAlerts.skuId))
-          .where(inArray(stockAlerts.id, ids))
+          .where(inArray(stockAlerts.id, realIds))
       : [];
     const byId = new Map(selected.map((row) => [row.id, row]));
-    const ordered = pageRows.flatMap((row) => {
+    const ordered = pageRows.map((row) => {
       const found = byId.get(row.id);
-      return found ? [found] : [];
+      if (found) return found;
+      return {
+        id: row.id,
+        skuId: row.skuId,
+        skuCode: row.skuCode,
+        skuName: row.skuName,
+        warehouseCode: row.warehouseCode,
+        fulfillmentRegion: row.fulfillmentRegion,
+        platform: null as string | null,
+        alertType: row.action,
+        currentQty: 0,
+        safetyQty: 0,
+        horizonDays: null as number | null,
+        projectedQty: null as number | null,
+        projectedStockoutDate: null as string | null,
+        notifiedAt: null as Date | null,
+        isResolved: false,
+        resolvedAt: null as Date | null,
+        resolvedBy: null as string | null,
+        projectGroup: row.projectGroup,
+      };
     });
     const classById = new Map(pageRows.map((row) => [row.id, row]));
     const pageSkuIds = [...new Set(ordered.map((row) => row.skuId))];
@@ -481,28 +502,24 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
           warehouseCode: row.warehouseCode,
           projectedStockoutDate: row.projectedStockoutDate,
           fulfillmentRegion: row.fulfillmentRegion,
-          platform: row.platform,
+          platform: null,
         })),
       ),
       loadWarehouseShippingLeadMap(),
       pageSkuIds.length ? loadAlertSalesWindows({ skuIds: pageSkuIds, businessDate: today }) : Promise.resolve(null),
     ]);
     const items = ordered.map((row) => {
-      const supply = supplyByKey.get(
-        alertSupplyKey(
-          row.skuId,
-          row.warehouseCode,
-          row.fulfillmentRegion ?? classById.get(row.id)?.fulfillmentRegion,
-          row.platform ?? classById.get(row.id)?.platform,
-        ),
-      );
       const classifiedRow = classById.get(row.id);
+      const region = row.fulfillmentRegion ?? classifiedRow?.fulfillmentRegion ?? null;
+      const supply = supplyByKey.get(
+        alertSupplyKey(row.skuId, row.warehouseCode, region, null),
+      );
       const salesFields = alertListSalesFields(
         salesMaps,
         {
           skuId: row.skuId,
-          fulfillmentRegion: row.fulfillmentRegion ?? classifiedRow?.fulfillmentRegion,
-          platform: row.platform ?? classifiedRow?.platform,
+          fulfillmentRegion: region,
+          platform: null,
         },
         supply,
       );
@@ -607,6 +624,7 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
       });
       return {
         ...row,
+        platform: row.warehouseCode ? row.platform : null,
         grain,
         localQty: supply?.localQty ?? null,
         awaitingInboundQty: supply?.awaitingInboundQty ?? 0,
@@ -648,7 +666,10 @@ alertRoutes.get('/alerts', requireMenu('inventory.alert'), async (c) => {
         shipNow: ship.shipNow,
         orderWindowCovered: network.horizons?.windowCovered ?? false,
         shipWindowCovered: network.horizons?.shipWindowCovered ?? false,
-        onHandCoverageDays: classifiedRow?.onHandCoverageDays ?? null,
+        onHandCoverageDays:
+          unitCoverage.onHandDays != null && Number.isFinite(unitCoverage.onHandDays)
+            ? unitCoverage.onHandDays
+            : (classifiedRow?.onHandCoverageDays ?? null),
         inTransitCoverageDays:
           inTransitCoverageDays != null && Number.isFinite(inTransitCoverageDays)
             ? inTransitCoverageDays
@@ -817,11 +838,15 @@ alertRoutes.get('/alerts/planning-metrics', requireMenu('inventory.alert'), asyn
 });
 
 alertRoutes.patch('/alerts/:id/resolve', requireMenu('inventory.alert'), async (c) => {
+  const alertId = c.req.param('id');
+  if (isSyntheticAlertId(alertId)) {
+    return c.json({ message: '该区域行暂无开放预警记录，无需标记已处理' }, 404);
+  }
   const user = await getCurrentUser(c);
   const [row] = await db
     .update(stockAlerts)
     .set({ isResolved: true, resolvedAt: new Date(), resolvedBy: user.id })
-    .where(eq(stockAlerts.id, c.req.param('id')))
+    .where(eq(stockAlerts.id, alertId))
     .returning();
 
   if (!row) return c.json({ message: 'Alert not found' }, 404);

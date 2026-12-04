@@ -118,3 +118,44 @@ export const inventorySalesDomesticSkus = pgTable(
     runIdx: index('inventory_sales_domestic_skus_run_idx').on(t.runId),
   }),
 );
+
+export const inventorySalesRegionSummary = pgTable(
+  'inventory_sales_region_summary',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => inventorySalesCubeRuns.id, { onDelete: 'cascade' }),
+    skuId: uuid('sku_id')
+      .notNull()
+      .references(() => skus.id),
+    skuCode: varchar('sku_code', { length: 64 }).notNull(),
+    region: varchar('region', { length: 20 }).notNull(),
+    warehouseCount: integer('warehouse_count').notNull().default(0),
+    qtyAvailable: integer('qty_available').notNull().default(0),
+    qtyInTransit: integer('qty_in_transit').notNull().default(0),
+    effectiveQty: integer('effective_qty').notNull().default(0),
+    sales7d: integer('sales_7d').notNull().default(0),
+    sales14d: integer('sales_14d').notNull().default(0),
+    sales30d: integer('sales_30d').notNull().default(0),
+    avgDaily30d: doublePrecision('avg_daily_30d'),
+    onHandCoverDays: doublePrecision('on_hand_cover_days'),
+    coverDays: doublePrecision('cover_days'),
+    sellThrough30d: doublePrecision('sell_through_30d'),
+    minWarehouseCoverDays: doublePrecision('min_warehouse_cover_days'),
+    maxWarehouseCoverDays: doublePrecision('max_warehouse_cover_days'),
+    minWarehouseCode: varchar('min_warehouse_code', { length: 32 }),
+    maxWarehouseCode: varchar('max_warehouse_code', { length: 32 }),
+    regionLeadDays: integer('region_lead_days'),
+    stockSource: varchar('stock_source', { length: 32 }).notNull().default('cube_rows'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    uniq: uniqueIndex('inventory_sales_region_summary_run_sku_region_uidx').on(
+      t.runId,
+      t.skuId,
+      t.region,
+    ),
+    runSkuIdx: index('inventory_sales_region_summary_run_sku_idx').on(t.runId, t.skuId),
+  }),
+);

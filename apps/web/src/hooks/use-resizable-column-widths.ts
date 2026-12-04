@@ -39,6 +39,7 @@ export function useResizableColumnWidths(
   options: ResizableColumnWidthsOptions = INVENTORY_OVERVIEW_RESIZE_OPTIONS,
 ) {
   const {
+    storageKey,
     loadWidths,
     saveWidths,
     defaultColumnWidth,
@@ -59,6 +60,14 @@ export function useResizableColumnWidths(
   useEffect(() => {
     maxWidthRef.current = maxWidth;
   }, [maxWidth]);
+
+  // 数据源切换导致 storageKey 变化时，重新加载对应列宽（海外包裹与订单表分开存）
+  useEffect(() => {
+    const next = loadWidths();
+    setWidths(next);
+    widthsRef.current = next;
+    setLayoutKey((k) => k + 1);
+  }, [storageKey, loadWidths]);
 
   const getWidth = useCallback(
     (columnId: string) => widths[columnId] ?? defaultColumnWidth(columnId),

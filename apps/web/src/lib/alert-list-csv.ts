@@ -86,7 +86,7 @@ export async function downloadAlertListCsv(items: AlertListItem[], grain: 'sku' 
   }
   downloadXlsx(
     xlsx,
-    `库存概览-SKU区域渠道-${stamp}.xlsx`,
+    `库存概览-SKU区域-${stamp}.xlsx`,
     WAREHOUSE_LIST_HEADER,
     items.map(warehouseListRowValues),
   );

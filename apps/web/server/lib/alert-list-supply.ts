@@ -33,7 +33,10 @@ import {
   type AlertPoolQtys,
   type AlertTransitWindowQtys,
 } from './alert-list-region-channel-supply.js';
-import type { RegionPlatformLeaf } from './region-channel-planning.js';
+import {
+  mergeRegionPlatformLeaves,
+  type RegionPlatformLeaf,
+} from './region-channel-planning.js';
 import { calcForwardAvgDaily } from './forecast-demand.js';
 
 export type AlertListSupply = {
@@ -117,7 +120,7 @@ function p90Record(map: Map<string, number> | undefined): Record<string, number>
   return Object.fromEntries(map);
 }
 
-/** 物理仓：sku::warehouse；区域×渠道：sku::region::PLATFORM；仅 SKU：sku:: */
+/** 物理仓：sku::warehouse；区域：sku::region；区域×渠道：sku::region::PLATFORM；仅 SKU：sku:: */
 export function alertSupplyKey(
   skuId: string,
   warehouseCode: string | null | undefined,
@@ -125,9 +128,11 @@ export function alertSupplyKey(
   platform?: string | null,
 ) {
   if (warehouseCode) return `${skuId}::${warehouseCode}`;
-  const region = (fulfillmentRegion ?? '').trim();
+  const region = (fulfillmentRegion ?? '').trim().toUpperCase();
   const plat = (platform ?? '').trim().toUpperCase();
-  if (region || plat) return `${skuId}::${region}::${plat}`;
+  if (region && plat) return `${skuId}::${region}::${plat}`;
+  if (region) return `${skuId}::${region}`;
+  if (plat) return `${skuId}::::${plat}`;
   return `${skuId}::`;
 }
 
@@ -650,8 +655,25 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
   }
 
   const metricsByKey = new Map<string, SnapshotRow>();
+  const regionSnapshotAgg = new Map<string, { avgDaily: number; totalLeadDays: number | null }>();
   for (const row of Array.from(snapshotResult as unknown as SnapshotRow[])) {
     metricsByKey.set(alertSupplyKey(row.skuId, row.warehouseCode), row);
+    if (regionTables && row.warehouseCode) {
+      const region = resolveFulfillmentRegion(row.warehouseCode, regionTables);
+      const rKey = `${row.skuId}::${region}`;
+      const cur = regionSnapshotAgg.get(rKey) ?? { avgDaily: 0, totalLeadDays: null };
+      const daily = row.avgDaily == null ? 0 : Number(row.avgDaily);
+      const lead = row.totalLeadDays == null ? null : Number(row.totalLeadDays);
+      regionSnapshotAgg.set(rKey, {
+        avgDaily: cur.avgDaily + (Number.isFinite(daily) ? daily : 0),
+        totalLeadDays:
+          lead != null && Number.isFinite(lead)
+            ? cur.totalLeadDays == null
+              ? lead
+              : Math.max(cur.totalLeadDays, lead)
+            : cur.totalLeadDays,
+      });
+    }
   }
 
   const turnoverBySku = new Map<string, Record<string, string>>();
@@ -746,8 +768,21 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
     const snapshot = metricsByKey.get(
       row.warehouseCode ? alertSupplyKey(row.skuId, row.warehouseCode) : alertSupplyKey(row.skuId, null),
     );
-    const avgDaily = snapshot?.avgDaily == null ? null : Number(snapshot.avgDaily);
-    const leadDays = snapshot?.totalLeadDays == null ? null : Number(snapshot.totalLeadDays);
+    const regionKeyForAgg =
+      networkGrain && row.fulfillmentRegion
+        ? `${row.skuId}::${row.fulfillmentRegion.trim().toUpperCase()}`
+        : null;
+    const regionSnap = regionKeyForAgg ? regionSnapshotAgg.get(regionKeyForAgg) : undefined;
+    const avgDaily =
+      snapshot?.avgDaily != null
+        ? Number(snapshot.avgDaily)
+        : regionSnap && regionSnap.avgDaily > 0
+          ? regionSnap.avgDaily
+          : null;
+    const leadDays =
+      snapshot?.totalLeadDays != null
+        ? Number(snapshot.totalLeadDays)
+        : regionSnap?.totalLeadDays ?? null;
     const published = forecastBySku.get(row.skuId);
     const publishedForecastDaily = publishedForecastDailyRecord(published);
     const publishedDaily = publishedNetworkAvgDaily(published, businessDate);
@@ -767,31 +802,46 @@ export async function loadAlertListSupply(rows: SupplyRow[]): Promise<Map<string
       const platform = (row.platform ?? '').trim().toUpperCase();
       const skuRegion = regionSupplyBySku.get(row.skuId);
       const regionSlice = skuRegion?.byRegion.get(region);
-      const plan = skuRegion?.planByRegion.get(region);
-      const allocated = resolveUnitAllocatedSupply({
-        regionPools: regionSlice?.pools ?? EMPTY_POOLS,
-        regionTransit: regionSlice?.transit ?? emptyWindow,
-        channelWeights: plan?.weights ?? {},
-        channelShareSource: plan?.channelShareSource ?? 'empty',
-        platform,
-      });
-      if (!allocated) {
-        unitQtyUnavailable = true;
+
+      if (region && !platform) {
+        // SKU × 区域模式：各平台共用区域仓库库存，直接取真实区域池，不按平台二次分摊
         hasOpenLots = true;
-        lotPools = EMPTY_POOLS;
-        inTransitWindow = emptyWindow;
+        lotPools = regionSlice?.pools ?? EMPTY_POOLS;
+        inTransitWindow = regionSlice?.transit ?? emptyWindow;
+        const mergedRegionLeaf = mergeRegionPlatformLeaves(skuRegion?.leavesByRegion.get(region));
+        if (mergedRegionLeaf.map.size) {
+          const forward = calcForwardAvgDaily(mergedRegionLeaf.map, asOfForLeaf, 90, 0);
+          if (forward > 0) unitForecastAvgDaily = forward;
+          unitForecastPeriodAvg = meanOfForecastPeriods(mergedRegionLeaf.map);
+        }
+        unitForecastShare = forecastQuantityShare(mergedRegionLeaf.map, published?.map);
       } else {
-        hasOpenLots = true;
-        lotPools = allocated.pools;
-        inTransitWindow = allocated.transit;
+        const plan = skuRegion?.planByRegion.get(region);
+        const allocated = resolveUnitAllocatedSupply({
+          regionPools: regionSlice?.pools ?? EMPTY_POOLS,
+          regionTransit: regionSlice?.transit ?? emptyWindow,
+          channelWeights: plan?.weights ?? {},
+          channelShareSource: plan?.channelShareSource ?? 'empty',
+          platform,
+        });
+        if (!allocated) {
+          unitQtyUnavailable = true;
+          hasOpenLots = true;
+          lotPools = EMPTY_POOLS;
+          inTransitWindow = emptyWindow;
+        } else {
+          hasOpenLots = true;
+          lotPools = allocated.pools;
+          inTransitWindow = allocated.transit;
+        }
+        const leaf = skuRegion?.leavesByRegion.get(region)?.get(platform);
+        if (leaf?.map?.size) {
+          const forward = calcForwardAvgDaily(leaf.map, asOfForLeaf, 90, 0);
+          if (forward > 0) unitForecastAvgDaily = forward;
+          unitForecastPeriodAvg = meanOfForecastPeriods(leaf.map);
+        }
+        unitForecastShare = forecastQuantityShare(leaf?.map, published?.map);
       }
-      const leaf = skuRegion?.leavesByRegion.get(region)?.get(platform);
-      if (leaf?.map?.size) {
-        const forward = calcForwardAvgDaily(leaf.map, asOfForLeaf, 90, 0);
-        if (forward > 0) unitForecastAvgDaily = forward;
-        unitForecastPeriodAvg = meanOfForecastPeriods(leaf.map);
-      }
-      unitForecastShare = forecastQuantityShare(leaf?.map, published?.map);
     }
 
     result.set(

@@ -72,6 +72,10 @@ const FobSettlementDetailPage = lazyPage(
   () => import('@/pages/FobSettlementDetailPage'),
   'FobSettlementDetailPage',
 );
+const ExceptionOrderPushPage = lazyPage(
+  () => import('@/pages/ExceptionOrderPushPage'),
+  'ExceptionOrderPushPage',
+);
 const AiChatPage = lazyPage(() => import('@/pages/AiChatPage'), 'AiChatPage');
 const HelpCenterPage = lazyPage(() => import('@/pages/HelpCenterPage'), 'HelpCenterPage');
 const UsersPage = lazyPage(() => import('@/pages/UsersPage'), 'UsersPage');
@@ -151,6 +155,7 @@ export function AppRouter() {
             element={<Navigate to="/logistics/fob-settlement?tab=rules" replace />}
           />
           <Route path="logistics/fob-settlement/:id" element={<FobSettlementDetailPage />} />
+          <Route path="logistics/exception-push" element={<ExceptionOrderPushPage />} />
           <Route path="ai/chat" element={<AiChatPage />} />
           <Route path="help" element={<HelpCenterPage />} />
           <Route path="system/users" element={<UsersPage />} />

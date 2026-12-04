@@ -12,7 +12,7 @@ function row(partial: Partial<ClassifiedAlertLike> & Pick<ClassifiedAlertLike, '
     skuName: 'n',
     warehouseCode: null,
     fulfillmentRegion: 'US',
-    platform: 'AMAZON',
+    platform: null,
     action: 'price',
     priceReason: 'already_out',
     level: 'l3',
@@ -22,7 +22,7 @@ function row(partial: Partial<ClassifiedAlertLike> & Pick<ClassifiedAlertLike, '
 }
 
 describe('alertDecisionUnitKey', () => {
-  it('keys region×channel units without warehouse', () => {
+  it('keys SKU×region units without warehouse and merges platforms', () => {
     assert.equal(
       alertDecisionUnitKey({
         skuId: 's1',
@@ -30,23 +30,32 @@ describe('alertDecisionUnitKey', () => {
         fulfillmentRegion: 'US',
         platform: 'WAYFAIR',
       }),
-      's1::::US::WAYFAIR',
+      's1::::US',
+    );
+    assert.equal(
+      alertDecisionUnitKey({
+        skuId: 's1',
+        warehouseCode: null,
+        fulfillmentRegion: 'US',
+        platform: null,
+      }),
+      's1::::US',
     );
   });
 });
 
 describe('dedupeClassifiedAlertsByDecisionUnit', () => {
-  it('keeps one row per SKU×region×channel and prefers higher urgency', () => {
+  it('keeps one row per SKU×region across platforms and prefers higher urgency', () => {
     const rows = [
-      row({ id: 'h7', skuId: 's1', platform: 'WAYFAIR', level: 'l2', bandDays: 7 }),
-      row({ id: 'imm', skuId: 's1', platform: 'WAYFAIR', level: 'l3', bandDays: 0 }),
-      row({ id: 'h30', skuId: 's1', platform: 'WAYFAIR', level: 'l3', bandDays: 30 }),
-      row({ id: 'amz', skuId: 's1', platform: 'AMAZON', level: 'l3', bandDays: 0 }),
+      row({ id: 'h7', skuId: 's1', fulfillmentRegion: 'US', platform: 'WAYFAIR', level: 'l2', bandDays: 7 }),
+      row({ id: 'imm', skuId: 's1', fulfillmentRegion: 'US', platform: 'WAYFAIR', level: 'l3', bandDays: 0 }),
+      row({ id: 'h30', skuId: 's1', fulfillmentRegion: 'US', platform: 'AMAZON', level: 'l3', bandDays: 30 }),
+      row({ id: 'eu', skuId: 's1', fulfillmentRegion: 'EU', platform: 'AMAZON', level: 'l3', bandDays: 5 }),
     ];
     const deduped = dedupeClassifiedAlertsByDecisionUnit(rows);
     assert.equal(deduped.length, 2);
-    assert.equal(deduped.find((r) => r.platform === 'WAYFAIR')?.id, 'imm');
-    assert.equal(deduped.find((r) => r.platform === 'AMAZON')?.id, 'amz');
+    assert.equal(deduped.find((r) => r.fulfillmentRegion === 'US')?.id, 'imm');
+    assert.equal(deduped.find((r) => r.fulfillmentRegion === 'EU')?.id, 'eu');
   });
 
   it('still separates legacy warehouse-scoped rows', () => {

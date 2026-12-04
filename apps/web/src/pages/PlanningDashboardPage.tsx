@@ -79,7 +79,7 @@ const WORKBENCH_LINKS = [
   { label: '库存明细', description: '权威三类合计与批次下钻（海外 / 在途 / 国内未发）', href: '/inventory/overview?tab=detail' },
   { label: '调拨明细', description: '在途权威源；已上架可查但不计入', href: '/inventory/overview?tab=transfer-detail' },
   { label: '规划参数', description: '安全库存与工厂交期', href: '/inventory/safety' },
-  { label: '补货建议', description: '只读建议清单，导出供迅捷下单参考', href: '/pmc/suggestions' },
+  { label: '备货建议', description: '备货建议清单，导出供迅捷下单参考', href: '/pmc/suggestions' },
   { label: '采购跟单', description: '国内未发权威源（待入库/部分入库/生产中）', href: '/procurement/follow-up' },
   { label: 'SKU 库存规划', description: '搜索 SKU 进入单仓规划详情', href: '/inventory/planning' },
 ] as const;

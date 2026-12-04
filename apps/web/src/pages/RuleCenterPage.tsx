@@ -997,7 +997,7 @@ export function RuleCenterPage() {
   const recalc = useMutation({
     mutationFn: () => api.runReplenishmentForecast(),
     onSuccess: () => {
-      setRecalcMessage('已启动补货重算，请到「定时任务」查看进度。');
+      setRecalcMessage('已启动库存健康重算（不写入备货建议），请到「定时任务」查看进度。');
       setActivatedHint(false);
     },
     onError: (err: Error) => setRecalcMessage(err.message),
@@ -1035,13 +1035,13 @@ export function RuleCenterPage() {
 
       {activatedHint ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900">
-          <p>规则已生效，默认下次 08:50 流水线应用；如需立即刷新补货建议，可点击「立即重算」。</p>
+          <p>规则已生效，默认下次 08:50 流水线应用。立即重算只刷新库存健康与安全库存，不会写入备货建议。</p>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
               disabled={recalc.isPending}
               onClick={() => {
-                if (window.confirm('确认立即重算补货建议？可能耗时较长。')) {
+                if (window.confirm('确认立即重算库存健康与安全库存？不会生成备货建议，可能耗时较长。')) {
                   recalc.mutate();
                 }
               }}

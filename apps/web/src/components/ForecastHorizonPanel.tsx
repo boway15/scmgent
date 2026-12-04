@@ -33,7 +33,7 @@ import { useForecastCalibrationClear } from '@/lib/useForecastCalibrationClear';
 export type ForecastHorizonViewMode = 'wide' | 'detail';
 
 const DETAIL_CURRENT_MONTH_ACTUAL_HELP =
-  '本月实际日均：仅当前自然月展示。取当月 1 日到销量截止日的销量 ÷ 天数；截止日为上海业务日减 2 天。未来月、截止日仍在上个月、或当月无销量为 -。分区域或分平台时，此列已是该切片的日均。';
+  '实际日均：已过完的绝对月展示该月销量 ÷ 结算天数。销量已覆盖整月时用当月天数；刚跨月、截止日仍在上个月时算到截止日。当前自然月取 1 日到销量截止日的销量 ÷ 天数，截止日为上海业务日减 2 天。未来月或无销量为 -。分区域或分平台时，此列已是该切片的日均。';
 
 const formatFactor = (value: number | null | undefined) =>
   value == null || !Number.isFinite(value) ? '-' : value.toFixed(2);
@@ -687,6 +687,7 @@ export function ForecastHorizonPanel({
                         detailActualDailyForMonth({
                           monthLabel: cell.monthLabel,
                           currentMonthActualDailyAvg: row.currentMonthActualDailyAvg,
+                          closedMonthActualDailyAvg: row.closedMonthActualDailyAvg?.[cell.monthLabel],
                         }),
                       )}
                     </td>

@@ -8,7 +8,9 @@ import { calcTotalLeadTime } from './replenishment-coverage.js';
 import {
   apportionSharedLots,
   buildSkuRegionChannelUnits,
+  buildSkuRegionUnits,
   projectRegionChannelUnit,
+  projectRegionUnit,
 } from './region-channel-units.js';
 import type { RegionMappingTables } from './region-mapping.js';
 
@@ -299,5 +301,89 @@ describe('projectRegionChannelUnit', () => {
     const uk = apportionSharedLots(lots, { US: 3, UK: 1 }, 'UK');
     assert.equal(us[0]!.qty + uk[0]!.qty, 100);
     assert.equal(apportionSharedLots(lots, { US: 1 }, 'UNMAPPED').length, 0);
+  });
+});
+
+describe('buildSkuRegionUnits & projectRegionUnit (merged across platforms)', () => {
+  it('merges multi-platform demand into one SKU×region unit without splitting shared inventory', () => {
+    const months = [
+      { forecastYear: 2026, month: 11 },
+      { forecastYear: 2026, month: 12 },
+      { forecastYear: 2027, month: 1 },
+      { forecastYear: 2027, month: 2 },
+    ];
+    const leaves = buildPublishedLeafEntries(
+      months.flatMap(({ forecastYear, month }) => [
+        {
+          skuId: 'sku-1',
+          salesRegion: 'US',
+          platform: 'AMAZON',
+          forecastYear,
+          month,
+          forecastDailyAvg: '6',
+          manualDailyAvg: null,
+          lifecycle: null,
+          profileSegment: 'T1A',
+          horizonFactors: null,
+          forecastDailyP90: null,
+        },
+        {
+          skuId: 'sku-1',
+          salesRegion: 'US',
+          platform: 'WAYFAIR',
+          forecastYear,
+          month,
+          forecastDailyAvg: '4',
+          manualDailyAvg: null,
+          lifecycle: null,
+          profileSegment: 'T1A',
+          horizonFactors: null,
+          forecastDailyP90: null,
+        },
+      ]),
+      'v1',
+    );
+
+    const result = buildSkuRegionUnits({
+      sku,
+      warehouseHealth: [whHealth('US-WEST', 60), whHealth('US-EAST', 40)],
+      tables,
+      leaves,
+      salesRows: [],
+      platformOf: (c) => (c ?? 'UNKNOWN').toUpperCase(),
+      policyMap: new Map(),
+      now: NOW,
+    });
+
+    assert.equal(result.units.length, 1);
+    const us = result.units[0]!;
+    assert.equal(us.fulfillmentRegion, 'US');
+    // 库存共用不按平台拆分，直接取 US 区域总有效库存 100
+    assert.equal(us.health.effectiveQty, 100);
+    // 预测日均合并为 6 + 4 = 10
+    assert.equal(Math.round(us.health.avgDaily), 10);
+    // 保留平台参考占比（60% / 40%）供备货备注使用
+    assert.equal(us.platformShares.length, 2);
+    assert.equal(us.platformShares[0]!.platform, 'AMAZON');
+    assert.equal(Math.round(us.platformShares[0]!.weight * 100), 60);
+    assert.equal(us.platformShares[1]!.platform, 'WAYFAIR');
+    assert.equal(Math.round(us.platformShares[1]!.weight * 100), 40);
+
+    const proj = projectRegionUnit({
+      skuId: 'sku-1',
+      unit: us,
+      plans: result.plans,
+      snapshots: new Map([
+        [
+          'sku-1::US-WEST',
+          { warehouseCode: 'US-WEST', qtyAvailable: 100, qtyInTransit: 0, qtyInProduction: 0, qtyReserved: 0 },
+        ],
+      ]),
+      lotsByKey: new Map(),
+      now: NOW,
+    });
+    const day0 = proj.timeline.points.find((p) => p.horizonDays === 0)!;
+    // day0 期末 = 100 - 10 = 90
+    assert.equal(Math.round(day0.confirmedEnding), 90);
   });
 });

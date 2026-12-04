@@ -12,11 +12,17 @@ function sameToken(left: string | null | undefined, right: string | null | undef
   return (left ?? '').trim().toUpperCase() === (right ?? '').trim().toUpperCase();
 }
 
+type FocusSummary = {
+  avg: number | null;
+  values: Array<number | null>;
+  platforms: string[];
+};
+
 function headerSummary(input: {
   focused: boolean;
   focusRegion: string;
   focusPlatform: string;
-  focusLeaf: { avg: number | null } | null;
+  focusSummary: FocusSummary | null;
   loaded: boolean;
   networkAvg: number | null | undefined;
   versionNo: string | null | undefined;
@@ -25,10 +31,16 @@ function headerSummary(input: {
   if (!input.focused) {
     return `全网预测日均 ${formatDaily(input.networkAvg)}，是各周期的算术平均，0 也计入。${version}`;
   }
-  const unit = `本单元 ${input.focusRegion} · ${input.focusPlatform}`;
+  const unit = input.focusPlatform
+    ? `本单元 ${input.focusRegion} · ${input.focusPlatform}`
+    : `本区域 ${input.focusRegion}（合并全平台）`;
   if (!input.loaded) return `${unit}。${version}`;
-  if (!input.focusLeaf) return `${unit} 没有已发布销售预测。下面是全渠道全平台。${version}`;
-  return `${unit}。预测日均 ${formatDaily(input.focusLeaf.avg)}，是该单元各周期的算术平均，0 也计入。${version}`;
+  if (!input.focusSummary) return `${unit} 没有已发布销售预测。下面是全渠道全平台。${version}`;
+  const platNote =
+    !input.focusPlatform && input.focusSummary.platforms.length
+      ? `（涉及平台：${input.focusSummary.platforms.join(' / ')}）`
+      : '';
+  return `${unit}${platNote}。预测日均 ${formatDaily(input.focusSummary.avg)}，是各周期的算术平均，0 也计入。${version}`;
 }
 
 function PeriodList({
@@ -76,15 +88,45 @@ export function PublishedForecastDrawer({
   const data = query.data;
   const focusRegion = salesRegion?.trim() ?? '';
   const focusPlatform = platform?.trim() ?? '';
-  const focused = Boolean(focusRegion && focusPlatform);
+  const focused = Boolean(focusRegion);
 
-  const focusLeaf = useMemo(() => {
+  const focusSummary = useMemo<FocusSummary | null>(() => {
     if (!data || !focused) return null;
-    return (
-      data.leaves.find(
-        (leaf) => sameToken(leaf.salesRegion, focusRegion) && sameToken(leaf.platform, focusPlatform),
-      ) ?? null
+    const matched = data.leaves.filter(
+      (leaf) =>
+        sameToken(leaf.salesRegion, focusRegion) &&
+        (!focusPlatform || sameToken(leaf.platform, focusPlatform)),
     );
+    if (!matched.length) return null;
+    if (matched.length === 1 && focusPlatform) {
+      const only = matched[0]!;
+      return {
+        avg: only.avg,
+        values: only.values,
+        platforms: [only.platform],
+      };
+    }
+    const values = data.periods.map((_, idx) => {
+      let sum = 0;
+      let has = false;
+      for (const leaf of matched) {
+        const v = leaf.values[idx];
+        if (v != null && Number.isFinite(v)) {
+          sum += v;
+          has = true;
+        }
+      }
+      return has ? Math.round(sum * 100) / 100 : null;
+    });
+    const nums = values.filter((v): v is number => v != null && Number.isFinite(v));
+    const avg = nums.length
+      ? Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100
+      : null;
+    return {
+      avg,
+      values,
+      platforms: [...new Set(matched.map((l) => l.platform).filter(Boolean))],
+    };
   }, [data, focused, focusRegion, focusPlatform]);
 
   useEffect(() => {
@@ -115,7 +157,7 @@ export function PublishedForecastDrawer({
                   focused,
                   focusRegion,
                   focusPlatform,
-                  focusLeaf,
+                  focusSummary,
                   loaded: Boolean(data),
                   networkAvg: data?.networkAvg,
                   versionNo: data?.versionNo,
@@ -141,22 +183,31 @@ export function PublishedForecastDrawer({
             <div className="space-y-6">
               {focused ? (
                 <section>
-                  <h3 className="text-sm font-medium text-text-main">本单元</h3>
+                  <h3 className="text-sm font-medium text-text-main">
+                    {focusPlatform ? '本单元' : '本区域（全平台合并）'}
+                  </h3>
                   <p className="mt-1 text-sm text-text-sub">
-                    {focusRegion} · {focusPlatform}
+                    {focusPlatform ? `${focusRegion} · ${focusPlatform}` : focusRegion}
+                    {!focusPlatform && focusSummary?.platforms.length
+                      ? ` · 涉及平台：${focusSummary.platforms.join(' / ')}`
+                      : ''}
                   </p>
                   <p className="mt-2 text-sm text-text-main">
                     预测日均{' '}
-                    <span className="font-numeric tabular-nums">{formatDaily(focusLeaf?.avg)}</span>
+                    <span className="font-numeric tabular-nums">{formatDaily(focusSummary?.avg)}</span>
                   </p>
-                  {focusLeaf ? (
+                  {focusSummary ? (
                     <PeriodList
                       periods={data.periods}
-                      values={focusLeaf.values}
+                      values={focusSummary.values}
                       currentPeriod={data.currentPeriod}
                     />
                   ) : (
-                    <p className="mt-2 text-sm text-text-sub">这个区域×平台没有已发布销售预测。</p>
+                    <p className="mt-2 text-sm text-text-sub">
+                      {focusPlatform
+                        ? '这个区域×平台没有已发布销售预测。'
+                        : '这个区域没有已发布销售预测。'}
+                    </p>
                   )}
                 </section>
               ) : null}

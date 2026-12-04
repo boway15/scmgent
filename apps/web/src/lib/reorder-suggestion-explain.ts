@@ -21,7 +21,7 @@ const HEALTH_TRIGGER: Record<string, string> = {
   red: '覆盖低于总提前期，需补货',
   yellow: '进入补货计划窗口',
   green: '覆盖处于安全区间（本条为历史或手动建议）',
-  blue: '库存偏多，通常不产生补货建议',
+  blue: '库存偏多，通常不产生备货建议',
   gray: '滞销或停售，暂停自动补货',
 };
 

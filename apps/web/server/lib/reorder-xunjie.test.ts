@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   aggregateSkuSuggestionsToXunjie,
   buildXunjieRemark,
+  fallbackStockingRemark,
   defaultExpectedDeliveryFromLeadDays,
   emptyXunjieDraft,
   isProtectedManualSuggestion,
@@ -23,6 +24,18 @@ describe('reorder-xunjie', () => {
     const outside = resolveXunjiePlatformKey('TikTok');
     assert.equal(outside.key, null);
     assert.equal(outside.outsideTemplate, true);
+  });
+
+  it('fills an empty remark with reason, region and platform', () => {
+    assert.equal(
+      fallbackStockingRemark({
+        reason: '库存概览加入备货 · US 区域',
+        fulfillmentRegion: 'US',
+        platform: 'AMAZON',
+      }),
+      '备货原因: 库存概览加入备货 · US 区域；区域: US；平台: AMAZON',
+    );
+    assert.equal(fallbackStockingRemark({}), '');
   });
 
   it('builds remark without an amazon column', () => {
@@ -49,48 +62,37 @@ describe('reorder-xunjie', () => {
     );
   });
 
-  it('aggregates multiple region/channel rows for a SKU into one xunjie row with clear remark', () => {
+  it('aggregates multiple region rows for a SKU into main qty column with region and platform remark', () => {
     const agg = aggregateSkuSuggestionsToXunjie(
       [
         {
           skuId: 's1',
           skuCode: 'SKU-A',
           fulfillmentRegion: 'US',
-          platform: 'AMAZON',
+          platform: null,
           warehouseCode: null,
-          suggestedQty: 100,
-          suggestedDate: '2026-12-10',
-          healthStatus: 'yellow',
-          coverageDays: 20,
-          totalLeadDays: 45,
-          latestOrderDays: 5,
-          reason: 'US/AMAZON 覆盖不足',
-          metrics: { triggerWarehouses: ['US-W1'], needsManualConfirm: false, demandGateFlags: [] },
-        },
-        {
-          skuId: 's1',
-          skuCode: 'SKU-A',
-          fulfillmentRegion: 'US',
-          platform: 'WAYFAIR',
-          warehouseCode: null,
-          suggestedQty: 30,
+          suggestedQty: 130,
           suggestedDate: '2026-12-08',
           healthStatus: 'red',
           coverageDays: 10,
           totalLeadDays: 50,
           latestOrderDays: 2,
-          reason: 'US/WAYFAIR 缺货风险',
+          reason: 'US 区域合并覆盖不足',
           metrics: {
             triggerWarehouses: ['US-W1'],
             needsManualConfirm: true,
             demandGateFlags: ['wmape_fail'],
+            platformShares: [
+              { platform: 'AMAZON', weight: 0.7 },
+              { platform: 'WAYFAIR', weight: 0.3 },
+            ],
           },
         },
         {
           skuId: 's1',
           skuCode: 'SKU-A',
           fulfillmentRegion: 'EU',
-          platform: 'TikTok',
+          platform: null,
           warehouseCode: null,
           suggestedQty: 20,
           suggestedDate: '2026-12-15',
@@ -98,23 +100,31 @@ describe('reorder-xunjie', () => {
           coverageDays: 25,
           totalLeadDays: 45,
           latestOrderDays: 8,
-          reason: 'EU/TikTok 需补货',
-          metrics: { triggerWarehouses: ['US-W1'], needsManualConfirm: false, demandGateFlags: [] },
+          reason: 'EU 区域合并需备货',
+          metrics: {
+            triggerWarehouses: ['US-W1'],
+            needsManualConfirm: false,
+            demandGateFlags: [],
+            platformShares: [{ platform: 'AMAZON', weight: 1 }],
+          },
         },
       ],
       30,
       '2026-12-01',
     );
-    assert.equal(agg.suggestedQty, 120); // Amazon 100 + TikTok 20
-    assert.equal(agg.draft.wayfairQty, 30);
+    // 所有区域建议量统一汇总至主备货数量列，其余平台列默认留空
+    assert.equal(agg.suggestedQty, 150);
+    assert.equal(agg.draft.wayfairQty, null);
+    assert.equal(agg.draft.ebayQty, null);
+    assert.equal(agg.platform, null);
     assert.equal(agg.draft.destWarehouse, 'US-W1');
     assert.equal(agg.draft.expectedDeliveryDate, '2026-12-31');
     assert.equal(agg.suggestedDate, '2026-12-08');
     assert.equal(agg.healthStatus, 'red');
     assert.equal(agg.needsManualConfirm, true);
-    assert.ok(agg.draft.remark.includes('US/AMAZON=100'));
-    assert.ok(agg.draft.remark.includes('US/WAYFAIR=30'));
-    assert.ok(agg.draft.remark.includes('TikTok(20)并入亚马逊列'));
+    assert.ok(agg.draft.remark.includes('US=130(AMAZON 70%/WAYFAIR 30%)'));
+    assert.ok(agg.draft.remark.includes('EU=20(AMAZON 100%)'));
+    assert.ok(agg.draft.remark.includes('库存共用'));
     assert.ok(agg.draft.remark.includes('需复核(预测误差超标)'));
   });
 

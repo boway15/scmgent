@@ -72,7 +72,7 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
     cron: '50 8 * * *',
     cronLabel: '每天 08:50',
     description:
-      '后台执行：三池批次同步 → 库存事实表 → 补货预测 → 缺货/时间轴预警 → 飞书 digest。与单独补货互斥',
+      '后台执行：三池批次同步 → 库存事实表 → 库存健康重算（不写备货建议）→ 缺货/时间轴预警 → 飞书 digest',
   },
   {
     id: 'inventory_sales_cube_rebuild',
@@ -118,12 +118,12 @@ export const SCHEDULED_TASKS: ScheduledTask[] = [
   },
   {
     id: 'replenishment_forecast',
-    name: '补货建议生成',
+    name: '库存健康重算',
     path: '/api/tasks/replenishment-forecast',
     cron: '0 9 * * 1',
-    cronLabel: '已并入每日流水线（原每周一）',
+    cronLabel: '已并入每日流水线，不写备货建议',
     description:
-      '基于预测与库存位置生成补货建议。定时已含在每天 08:50 流水线内；手动触发与流水线互斥，勿再单独挂 crontab',
+      '重算库存健康与安全库存，不再生成备货建议。备货清单只从库存概览加入；勿再单独挂 crontab',
   },
   {
     id: 'download_jobs_cleanup',
@@ -155,9 +155,10 @@ export const TASK_NAME_LABELS: Record<string, string> = {
   procurement_bulk_stock_pull: '大件备货飞书拉取',
   procurement_follow_up_pull: '采购跟单飞书拉取',
   qc_reinspection_sync: '二次验货同步',
-  replenishment_forecast: '补货建议生成',
+  replenishment_forecast: '库存健康重算',
   download_jobs_cleanup: '下载中心清理',
   purchase_follow_up: '采购跟单提醒',
+  exception_order_push: '异常订单飞书推送',
   inventory_exception_scan: '库存异常扫描',
   inventory_data_issue_scan: '库存数据问题扫描',
   daily_inventory_pipeline: '每日库存流水线',

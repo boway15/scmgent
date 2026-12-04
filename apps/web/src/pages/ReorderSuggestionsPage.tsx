@@ -34,7 +34,7 @@ type SortMode = 'added_desc' | 'urgency';
 
 export function ReorderSuggestionsPage() {
   const columnWidths = useResizableColumnWidths({
-    storageKey: 'scm.reorder-suggestions.column-widths-v7',
+    storageKey: 'scm.reorder-suggestions.column-widths-v8',
     loadWidths: loadReorderSuggestionsColumnWidths,
     saveWidths: saveReorderSuggestionsColumnWidths,
     defaultColumnWidth: defaultReorderSuggestionsColumnWidth,
@@ -45,11 +45,14 @@ export function ReorderSuggestionsPage() {
       'scm.reorder-suggestions.column-widths-v4',
       'scm.reorder-suggestions.column-widths-v5',
       'scm.reorder-suggestions.column-widths-v6',
+      'scm.reorder-suggestions.column-widths-v7',
     ],
     columnIds: [
       'select',
       'skuCode',
       'addedDate',
+      'recommendedQty',
+      'currentQty',
       'suggestedQty',
       'ebayQty',
       'wayfairQty',
@@ -80,7 +83,6 @@ export function ReorderSuggestionsPage() {
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [sortMode, setSortMode] = useState<SortMode>('added_desc');
   const [fulfillmentRegion, setFulfillmentRegion] = useState('');
-  const [platform, setPlatform] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -113,7 +115,6 @@ export function ReorderSuggestionsPage() {
       queueFilter,
       sortMode,
       fulfillmentRegion,
-      platform,
       dateFrom,
       dateTo,
       projectGroups.join(','),
@@ -128,7 +129,6 @@ export function ReorderSuggestionsPage() {
         queue: queueFilter,
         sort: sortMode,
         fulfillmentRegion: fulfillmentRegion || undefined,
-        platform: platform || undefined,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         projectGroups: projectGroups.length ? projectGroups : undefined,
@@ -181,18 +181,6 @@ export function ReorderSuggestionsPage() {
     return window.confirm(`当前有 ${dirtyItems.length} 行未保存修改，继续操作将丢失这些草稿，确定继续？`);
   }, [dirtyItems.length]);
 
-  const runForecast = useMutation({
-    mutationFn: api.runReplenishmentForecast,
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
-      qc.invalidateQueries({ queryKey: ['safety-stock'] });
-      setSaveHint('补货预测已完成（已手工加入或编辑过的行已保留）');
-    },
-    onError: (err) => {
-      setSaveHint(err instanceof Error ? err.message : '预测计算失败');
-    },
-  });
-
   const saveRows = useMutation({
     mutationFn: () =>
       api.batchUpdateReorderSuggestions(
@@ -224,7 +212,7 @@ export function ReorderSuggestionsPage() {
     onSettled: () => setDeletingId(null),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
-      setSaveHint('已删除该条补货建议');
+      setSaveHint('已删除该条备货建议');
     },
     onError: (err) => {
       setSaveHint(err instanceof Error ? err.message : '删除失败');
@@ -267,7 +255,6 @@ export function ReorderSuggestionsPage() {
         q: selectedOnlyIds?.length ? undefined : appliedKeyword || undefined,
         productScope,
         fulfillmentRegion: selectedOnlyIds?.length ? undefined : fulfillmentRegion || undefined,
-        platform: selectedOnlyIds?.length ? undefined : platform || undefined,
         dateFrom: selectedOnlyIds?.length ? undefined : dateFrom || undefined,
         dateTo: selectedOnlyIds?.length ? undefined : dateTo || undefined,
         projectGroups: projectGroups.length ? projectGroups : undefined,
@@ -334,7 +321,7 @@ export function ReorderSuggestionsPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="补货建议">
+      <PageHeader title="备货建议">
         <div className="flex flex-wrap gap-2">
           <Button
             variant="outline"
@@ -346,13 +333,6 @@ export function ReorderSuggestionsPage() {
               : selectedArray.length
                 ? `导出所选（${selectedArray.length}）`
                 : '导出全部待处理'}
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => runForecast.mutate()}
-            disabled={runForecast.isPending}
-          >
-            {runForecast.isPending ? '预测计算中...' : '运行补货预测'}
           </Button>
         </div>
       </PageHeader>
@@ -375,13 +355,11 @@ export function ReorderSuggestionsPage() {
       <Card className="border-primary/20 bg-primary/5">
         <CardContent className="pt-6 text-sm text-text-sub">
           <p>
-            <strong className="text-text-main">补货预测（按需手动触发）</strong>
-            ：夜间流水线仅刷新库存健康度与安全库存，不会自动覆盖本表。点击「运行补货预测」时，系统按 SKU
-            合并各区域×渠道数量并自动归位到对应平台列，已手工加入或编辑过的行不会被覆盖。
+            <strong className="text-text-main">备货清单只从库存概览加入</strong>
+            。每日流水线只刷新库存健康与安全库存，不再自动生成备货建议。加入时把库存概览的建议总量记入「总建议备货数」和亚马逊备货数量，并在备注写明备货原因、区域和平台构成。「当前备货数」是各平台数量的合计，改数量后点批量保存。已手工改过备注的行，再次加入时保留原备注。
           </p>
           <p className="mt-1 text-text-hint">
-            导出后对应记录自动流转为「已导出」避免重复下单（可切到「已导出」查看或勾选重导）。支持亚马逊列为 0
-            但其他平台有量的单平台补货；红框单元格表示导出前需补齐目的仓或备货数量。
+            导出后对应记录自动流转为「已导出」避免重复下单（可切到「已导出」查看或勾选重导）。其他平台数量列保留手工按需微调能力；红框单元格表示导出前需补齐目的仓或备货数量。
           </p>
         </CardContent>
       </Card>
@@ -389,7 +367,7 @@ export function ReorderSuggestionsPage() {
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
           <div className="flex flex-wrap items-center gap-3">
-            <CardTitle>补货清单</CardTitle>
+            <CardTitle>备货清单</CardTitle>
             <div className="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-xs">
               {(
                 [
@@ -519,7 +497,7 @@ export function ReorderSuggestionsPage() {
                 setPage(1);
               }}
             >
-              <option value="added_desc">按添加日期（最新优先）</option>
+              <option value="added_desc">按添加时间（最新优先）</option>
               <option value="urgency">按紧急度（建议下单日）</option>
             </select>
             <select
@@ -538,16 +516,6 @@ export function ReorderSuggestionsPage() {
                 </option>
               ))}
             </select>
-            <input
-              className="h-9 w-36 rounded-md border border-border bg-card px-2 text-sm"
-              placeholder="渠道，如 AMAZON"
-              value={platform}
-              onChange={(event) => {
-                if (!confirmDiscardIfDirty()) return;
-                setPlatform(event.target.value.trim().toUpperCase());
-                setPage(1);
-              }}
-            />
           </div>
 
           {selectedArray.length > 0 ? (
@@ -616,7 +584,7 @@ export function ReorderSuggestionsPage() {
                   className="h-8 text-destructive hover:text-destructive"
                   disabled={batchDelete.isPending}
                   onClick={() => {
-                    if (!window.confirm(`确定删除已选的 ${selectedArray.length} 条补货建议？`)) return;
+                    if (!window.confirm(`确定删除已选的 ${selectedArray.length} 条备货建议？`)) return;
                     batchDelete.mutate(selectedArray);
                   }}
                 >
@@ -664,7 +632,7 @@ export function ReorderSuggestionsPage() {
             }
             onInspect={(row) => setInspectedRow(row)}
             onDelete={(id) => {
-              if (!window.confirm('确定删除该条补货建议？删除后不可在列表中恢复。')) return;
+              if (!window.confirm('确定删除该条备货建议？删除后不可在列表中恢复。')) return;
               deleteRow.mutate(id);
             }}
             deletingId={deletingId}

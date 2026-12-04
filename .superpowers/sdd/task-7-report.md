@@ -1,16 +1,21 @@
-# Task 7 报告
+# Task 7 Report: 按筛选批量清校准
 
-## 完成
-- 抽取 `readProjectGroupsQuery` → `apps/web/server/lib/project-group-query.ts`；`inventory.ts` 改引用
-- 三池/调拨/未定仓路由：`resolveRequestProjectGroupScope` + `resolveLogicalProjectGroupCategoryFilter`；`empty` 返空列表
-- Service：`inventory-supply-lot-summary|sync`、`inventory-dest-allocation-store` SQL 增 `skuCategoryKeysInCondition`
-- 调拨快照内存过滤增 `categoryKeys`；`data-scope` 增 `isSkuIdInProjectGroupCategoryFilter`（批次/未定仓 `skuId`）
-- 导出：`download-exporters` pools 两类支持 `empty`
-- UI：`InventoryPoolsPage`、`TransferDetailPage`、`InventoryUnallocatedPage` + 抽屉传 `projectGroups`
+## Done
 
-## 验证
-- `tsx --test server/lib/data-scope.test.ts` 20/20
-- `pnpm docker:up` web/cron Healthy
+- **`CalibrationClearFilters`** + `normalizeCalibrationClearFilters` / `buildCalibrationClearConditions`
+- **`clearForecastVersionCalibrations`**：可选 `filters`；preview/commit 共用 where；SKU/项目组条件时 join `skus`；commit 按 id 批量 UPDATE
+- **Route**：`calibration-clear/preview|commit` 解析 JSON body 筛选；审计 `detail.filters` + `cleared`
 
-## 建议手测
-库存明细 / 调拨明细 / 待补目的仓：选项目组后列表与导出一致；抽屉批次随 URL 项目组过滤
+## Commit
+
+```
+feat: support filtered forecast calibration clear
+```
+
+## Verify
+
+- `pnpm --filter @scm/web exec tsx --test server/lib/forecast-calibration-import.test.ts` → 21/21 pass
+
+## API body（可选，缺省=整版）
+
+`skuCode`, `platforms`, `salesRegions`, `projectGroups`, `profileSegment`, `monthLabels`

@@ -218,7 +218,7 @@ export async function runDailyInventoryPipeline() {
 
   const digestLines = [
     '【供应链日 digest】',
-    `待处理补货建议：${pendingSuggestions?.count ?? 0}`,
+    `待处理备货建议：${pendingSuggestions?.count ?? 0}`,
     `未处理缺货预警：${openAlerts?.count ?? 0}`,
   ];
 

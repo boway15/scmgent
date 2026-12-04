@@ -561,8 +561,9 @@ export const FORECAST_METHODOLOGY_SECTIONS: ForecastMethodologySection[] = [
       '正式开始月（start_month ≥ 当月）：每个自然开始月仅维护一版全平台全量商品草稿或已发布正式版；正式入口不再按 SKU/项目组局部合入已发布版。',
     ],
     items: [
-      '生成：正式月再次「生成草稿」→ 若已有草稿则 open_existing 打开同一 versionId，不重复建版；若已 published 须先 unpublish 撤回为草稿。',
-      '重新全量预测（regen）：仅重写 forecast_daily_avg 等系统字段，保留 manual_daily_avg（运营校准）。',
+      '命名：新建版本统一为 yyyy-mm-三位序号（如 2026-12-001）。',
+      '生成：正式月再次「生成草稿」→ 若该月已有草稿/已发布则提示去查看，不重复建版；已 published 须先撤回为草稿。',
+      '重新全量预测（regen）：仅在版本详情发起，且需二次确认；只重写系统预测字段，保留校准。',
       '发布前清校准：仅 draft；矩阵「清校准」无筛选=整版叶子行，有筛选=按项目组/平台/区域/SKU/绝对月/分层批量清空校准。',
       '回测月（start_month < 当月）：可多份并存，供 walk-forward 准确率复盘；禁止 publish；不占正式月名额；不参与 replenishment 消费。',
     ],

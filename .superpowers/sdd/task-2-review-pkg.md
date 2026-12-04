@@ -1,143 +1,222 @@
-﻿BASE 8f77778
-HEAD a362a9b
+﻿e93fad3 feat: unpublish formal forecast and archive same-month published peers
 
-a362a9b feat(forecast): relax T4B conservative factor and recent caps
- apps/web/server/lib/forecast-allcat-v41.test.ts | 13 ++++++++++++-
- apps/web/server/lib/forecast-allcat-v41.ts      | 10 +++++-----
- 2 files changed, 17 insertions(+), 6 deletions(-)
-diff --git a/apps/web/server/lib/forecast-allcat-v41.test.ts b/apps/web/server/lib/forecast-allcat-v41.test.ts
-index f4a8953..72fd1fb 100644
---- a/apps/web/server/lib/forecast-allcat-v41.test.ts
-+++ b/apps/web/server/lib/forecast-allcat-v41.test.ts
-@@ -19,20 +19,22 @@ import {
-   shouldBypassT99Classification,
-   T99_RECENT_MONTH_DAILY_MIN,
-   trendDecayFactor,
-   tierConservativeFactor,
-   applyV41CoreUpperBiasCap,
-   applyV41MicroSalesUpperCap,
-   applyV41TailUpperBiasCap,
-   buildT99ReviewMessage,
-   V41_T4B_NEAR_CONSERVATIVE_FACTOR,
-   V41_T4B_CONSERVATIVE_FACTOR,
-+  V41_T4B_RECENT30_CAP,
-+  V41_T4B_RECENT90_CAP,
- } from './forecast-allcat-v41.js';
- 
- function buildSeasonalMonthlyRows(): Array<{ saleYear: number; month: number; qtySold: number }> {
-   const qtyByMonth: Record<number, number> = {
-     1: 600,
-     2: 700,
-     3: 800,
-     4: 900,
-     5: 1000,
-     6: 1100,
-@@ -737,21 +739,21 @@ describe('forecast-allcat-v41', () => {
-       baseDaily: 0.87,
-       productCategory: 'U',
-       forecastMonth: 7,
-       horizonIndex: 0,
-       metrics,
-       recent30DailyAvg: 1.93,
-       recent90DailyAvg: 1.36,
-     });
-     assert.equal(bounded.growthSignal, false);
-     assert.ok(bounded.forecastDaily > 0);
--    assert.ok(bounded.forecastDaily <= 1.36 * 0.9);
-+    assert.ok(bounded.forecastDaily <= 1.36 * 1.0); // V41_T4B_RECENT90_CAP
-   });
- 
-   it('isAllCatV41RecentSalesAbsent detects weak and declining tail momentum', () => {
-     assert.equal(
-       isAllCatV41RecentSalesAbsent({
-         recent30DailyAvg: 0,
-         recent90DailyAvg: 0,
-         metrics: { q1: 0, active2: 2 },
-         tier: 'T4B',
-       }),
-@@ -968,20 +970,29 @@ describe('forecast-allcat-v41', () => {
-         cv6: 0.9,
-         trendRatio: 0.5,
-       },
-       recent30DailyAvg: 0.1,
-       recent90DailyAvg: 0.2,
-     });
-     assert.equal(bounded.forecastDaily, 0);
-     assert.equal(bounded.ghostGated, true);
-   });
- 
-+  it('T4B plan-A constants: near 0.9 / far 0.75 / caps 0.95 & 1.0', () => {
-+    assert.equal(V41_T4B_NEAR_CONSERVATIVE_FACTOR, 0.9);
-+    assert.equal(V41_T4B_CONSERVATIVE_FACTOR, 0.75);
-+    assert.equal(V41_T4B_RECENT30_CAP, 0.95);
-+    assert.equal(V41_T4B_RECENT90_CAP, 1.0);
-+    assert.equal(tierConservativeFactor('T4B', 'C', 0), 0.9);
-+    assert.equal(tierConservativeFactor('T4B', 'C', 3), 0.75);
+## Diff stat
+
+ .../server/lib/forecast-version-unpublish.test.ts  | 36 +++++++++++++
+ apps/web/server/lib/forecast-version.ts            | 62 +++++++++++++++++++++-
+ apps/web/server/routes/sales-forecast.ts           | 27 ++++++++++
+ 3 files changed, 124 insertions(+), 1 deletion(-)
+
+## Diff
+
+diff --git a/apps/web/server/lib/forecast-version-unpublish.test.ts b/apps/web/server/lib/forecast-version-unpublish.test.ts
+new file mode 100644
+index 0000000..342be8a
+--- /dev/null
++++ b/apps/web/server/lib/forecast-version-unpublish.test.ts
+@@ -0,0 +1,36 @@
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import { buildUnpublishPatch, assertCanUnpublish } from './forecast-version.js';
++
++describe('unpublish helpers', () => {
++  it('clears publish metadata', () => {
++    const patch = buildUnpublishPatch(new Date('2026-12-03T00:00:00.000Z'));
++    assert.equal(patch.status, 'draft');
++    assert.equal(patch.publishedAt, null);
++    assert.equal(patch.publishedBy, null);
 +  });
 +
-   it('T4B near horizon uses relaxed conservative factor and blend floor', () => {
-     assert.equal(tierConservativeFactor('T4B', 'C', 0), V41_T4B_NEAR_CONSERVATIVE_FACTOR);
-     assert.equal(tierConservativeFactor('T4B', 'C', 3), V41_T4B_CONSERVATIVE_FACTOR);
++  it('rejects backtest versions', () => {
++    assert.throws(
++      () =>
++        assertCanUnpublish({
++          status: 'published',
++          startMonth: '2026-11',
++          now: new Date('2026-12-03T00:00:00.000Z'),
++        }),
++      /正式/,
++    );
++  });
++
++  it('rejects non-published', () => {
++    assert.throws(
++      () =>
++        assertCanUnpublish({
++          status: 'draft',
++          startMonth: '2026-12',
++          now: new Date('2026-12-03T00:00:00.000Z'),
++        }),
++      /已发布/,
++    );
++  });
++});
+\ No newline at end of file
+diff --git a/apps/web/server/lib/forecast-version.ts b/apps/web/server/lib/forecast-version.ts
+index 0860a73..2241557 100644
+--- a/apps/web/server/lib/forecast-version.ts
++++ b/apps/web/server/lib/forecast-version.ts
+@@ -1,9 +1,9 @@
+-import { eq, and, desc, isNull, inArray, sql, ilike, or } from 'drizzle-orm';
++import { eq, and, desc, isNull, inArray, sql, ilike, or, ne } from 'drizzle-orm';
+ import {
+   db,
+   salesForecastVersions,
+   salesForecastMonthly,
+   salesForecastReviewItems,
+   forecastAccuracyMonthly,
+   LEGACY_FORECAST_VERSION_ID,
+   users,
+@@ -161,27 +161,87 @@ export async function allocateUniqueDraftVersionName(
+   for (let suffix = 2; suffix <= 99; suffix += 1) {
+     const candidate = clampDraftVersionName(`${trimmed} · #${suffix}`);
+     if (!(await exists(candidate))) return candidate;
+   }
  
-     const metrics = {
-       q1: 300,
-       q3: 900,
-       q6: 1800,
-       q12: 3600,
-       d2: 12,
-diff --git a/apps/web/server/lib/forecast-allcat-v41.ts b/apps/web/server/lib/forecast-allcat-v41.ts
-index 8fe805e..723fd0b 100644
---- a/apps/web/server/lib/forecast-allcat-v41.ts
-+++ b/apps/web/server/lib/forecast-allcat-v41.ts
-@@ -159,23 +159,23 @@ export const V41_T4A_NEAR_CONSERVATIVE_FACTOR = 0.72;
- export const V41_T4A_FLOOR_MIN_DAILY = 0;
- export const V41_T4A_FLOOR_D6_RATIO = 0.08;
- export const V41_T4A_NEAR_BLEND_FLOOR = 0.65;
- export const V41_T4A_NEAR_D6_FLOOR = 0.7;
- export const V41_T4A_NEAR_RECENT90_FLOOR = 0.6;
- export const V41_T4A_FLEX_DECAY_FROM_K = 3;
- export const V41_T4A_FLEX_DECAY_FACTOR = 0.72;
- export const V41_T4A_MIN_TREND_RATIO = 0.8;
- export const V41_T4_TAIL_MONTH_DISCOUNT = 0.8;
- 
--/** T4B 绋冲畾淇濆簳灞傦細杩滄湀鍘?ghost锛涜繎绔?k鈮? 鏀惧淇濆畧绯绘暟骞舵姮搴曪紙缂撹В绯荤粺鎬т綆浼帮級 */
--export const V41_T4B_CONSERVATIVE_FACTOR = 0.6;
--export const V41_T4B_NEAR_CONSERVATIVE_FACTOR = 0.8;
-+/** T4B 绋冲畾淇濆簳灞傦細杩滄湀鍘?ghost锛涜繎绔?k鈮? 鏀惧淇濆畧绯绘暟骞舵姮搴曪紙缂撹В绯荤粺鎬т綆浼帮紝鏂规 A 娓╁拰涔愯锛?*/
-+export const V41_T4B_CONSERVATIVE_FACTOR = 0.75;
-+export const V41_T4B_NEAR_CONSERVATIVE_FACTOR = 0.9;
- export const V41_T4B_FLOOR_MIN_DAILY = 0;
- export const V41_T4B_FLOOR_D6_RATIO = 0.08;
- export const V41_T4B_NEAR_BLEND_FLOOR = 0.7;
- export const V41_T4B_NEAR_D6_FLOOR = 0.75;
- export const V41_T4B_NEAR_RECENT90_FLOOR = 0.65;
- export const V41_T4B_FLEX_DECAY_FROM_K = 3;
- export const V41_T4B_FLEX_DECAY_FACTOR = 0.72;
- 
- /** 璺ㄥ钩鍙拌繎绔姮搴曪細鏈钩鍙拌繃浣庢椂锛屼笉浣庝簬鍏朵粬骞冲彴杩戠鏃ュ潎鐨?伪 鍊?*/
- export const V41_PEER_PLATFORM_FLOOR_ALPHA = 0.2;
-@@ -200,22 +200,22 @@ export const V41_MID_NEAR_UPPER_BIAS = 0.05;
- export const V41_MID_FLEX_UPPER_BIAS = 0.04;
- export const V41_CORE_NEAR_UPPER_BIAS = 0.1;
- export const V41_CORE_FLEX_UPPER_BIAS = 0.08;
- 
- /** T4A 涓婄晫鐩稿 recent/anchor 鐨勮创鍚堢郴鏁?*/
- export const V41_T4A_ANCHOR_CAP = 0.95;
- export const V41_T4A_RECENT90_CAP = 0.85;
- export const V41_T4A_RECENT30_CAP = 0.8;
- export const V41_T4A_D6_CAP = 0.9;
- export const V41_T4B_ANCHOR_CAP = 1.0;
--export const V41_T4B_RECENT90_CAP = 0.9;
--export const V41_T4B_RECENT30_CAP = 0.85;
-+export const V41_T4B_RECENT90_CAP = 1.0;
-+export const V41_T4B_RECENT30_CAP = 0.95;
- export const V41_T4B_D6_CAP = 0.95;
- 
- function nonNegative(value: number | undefined | null): number {
-   if (value == null || !Number.isFinite(value)) return 0;
-   return Math.max(0, value);
+   return clampDraftVersionName(`${trimmed} · ${Date.now()}`);
  }
  
- /** 鏈€杩戜竴涓嚜鐒舵湀鎶樼畻鏃ュ潎锛堣蛋姝ユ湀琛ㄥ彛寰勶紝绾︾瓑浜庤繎 30 澶╋級 */
- export function resolveRecentMonthDailyAvg(metrics: Pick<AllCatV41Metrics, 'q1'>): number {
-   return metrics.q1 > 0 ? metrics.q1 / 30 : 0;
++export function buildUnpublishPatch(now = new Date()) {
++  return {
++    status: 'draft' as const,
++    publishedAt: null,
++    publishedBy: null,
++    updatedAt: now,
++  };
++}
++
++export function assertCanUnpublish(input: {
++  status: string;
++  startMonth: string | null | undefined;
++  now?: Date;
++}) {
++  if (input.status !== 'published') {
++    throw Object.assign(new Error('仅已发布正式版可撤回为草稿'), { status: 400 as const });
++  }
++  const month = input.startMonth?.trim();
++  if (!month || isForecastStartMonthBacktest(month, input.now)) {
++    throw Object.assign(new Error('仅正式月度版可撤回发布'), { status: 400 as const });
++  }
++}
++
++export async function archiveOtherPublishedForStartMonth(
++  startMonth: string,
++  exceptVersionId: string,
++) {
++  await db
++    .update(salesForecastVersions)
++    .set({ status: 'archived', updatedAt: new Date() })
++    .where(
++      and(
++        eq(salesForecastVersions.startMonth, startMonth),
++        eq(salesForecastVersions.status, 'published'),
++        ne(salesForecastVersions.id, exceptVersionId),
++      ),
++    );
++}
++
++export async function unpublishForecastVersion(versionId: string, _userId: string) {
++  const [version] = await db
++    .select()
++    .from(salesForecastVersions)
++    .where(eq(salesForecastVersions.id, versionId))
++    .limit(1);
++  if (!version) throw Object.assign(new Error('Forecast version not found'), { status: 404 as const });
++  assertCanUnpublish({ status: version.status, startMonth: version.startMonth });
++  const [row] = await db
++    .update(salesForecastVersions)
++    .set(buildUnpublishPatch())
++    .where(eq(salesForecastVersions.id, versionId))
++    .returning();
++  invalidateForecastDownstreamCaches();
++  return row;
++}
++
+ export async function publishForecastVersion(versionId: string, publishedBy: string) {
+   const [version] = await db
+     .select()
+     .from(salesForecastVersions)
+     .where(eq(salesForecastVersions.id, versionId))
+     .limit(1);
+ 
+   if (!version) throw new Error('Forecast version not found');
+   if (version.status !== 'draft') throw new Error('Only draft versions can be published');
+   assertForecastVersionEligibleForReplenishment(version.startMonth);
+ 
++  if (version.startMonth?.trim()) {
++    await archiveOtherPublishedForStartMonth(version.startMonth.trim(), versionId);
++  }
++
+   const [published] = await db
+     .update(salesForecastVersions)
+     .set({
+       status: 'published',
+       publishedBy,
+       publishedAt: new Date(),
+       updatedAt: new Date(),
+     })
+diff --git a/apps/web/server/routes/sales-forecast.ts b/apps/web/server/routes/sales-forecast.ts
+index 75bd254..c3122ce 100644
+--- a/apps/web/server/routes/sales-forecast.ts
++++ b/apps/web/server/routes/sales-forecast.ts
+@@ -24,16 +24,17 @@ import {
+   parseForecastMonth,
+ } from '../lib/forecast-demand.js';
+ import { roundDaily } from '../lib/forecast-baseline.js';
+ import { resolveSalesPlatformCode, listActiveSalesPlatforms } from '../lib/sales-platform.js';
+ import { countBaselineForecastPlatforms } from '../lib/forecast-platform-scope.js';
+ import {
+   getOrCreateDraftVersion,
+   publishForecastVersion,
++  unpublishForecastVersion,
+   archiveForecastVersion,
+   deleteDraftForecastVersion,
+   listForecastVersionsPage,
+   getForecastVersionWithStats,
+   type ForecastVersionStatus,
+   assertVersionIsDraft,
+   getPrimaryPublishedVersionId,
+   getForecastVersionById,
+@@ -1802,16 +1803,42 @@ salesForecastRoutes.post(
+         guardWaivers: guardWaivers.map((issue) => issue.message),
+       },
+       user,
+     });
+     return c.json({ version: published, issues: validation.issues });
+   },
+ );
+ 
++salesForecastRoutes.post(
++  '/sales-forecast-versions/:id/unpublish',
++  requireMenu('data.forecast'),
++  requireForecastWrite,
++  async (c) => {
++    const user = await getCurrentUser(c);
++    try {
++      const row = await unpublishForecastVersion(c.req.param('id'), user.id);
++      await writeAuditLog(c, {
++        action: 'sales_forecast.unpublish',
++        resourceType: 'sales_forecast_version',
++        resourceId: row.id,
++        user,
++      });
++      return c.json(row);
++    } catch (err) {
++      const message = err instanceof Error ? err.message : '撤回发布失败';
++      const status =
++        err && typeof err === 'object' && 'status' in err && typeof err.status === 'number'
++          ? err.status
++          : 500;
++      return c.json({ message }, status);
++    }
++  },
++);
++
+ salesForecastRoutes.post(
+   '/sales-forecast-versions/:id/merge-to-published',
+   requireMenu('data.forecast'),
+   requireForecastWrite,
+   async (c) => {
+     const user = await getCurrentUser(c);
+     const versionId = c.req.param('id');
+     const body = await c.req.json().catch(() => ({} as { guardOverrideReason?: string }));

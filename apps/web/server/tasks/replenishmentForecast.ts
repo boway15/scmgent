@@ -20,15 +20,13 @@ import {
   loadRegionMappingTables,
   resolveFulfillmentRegion,
 } from '../lib/region-mapping.js';
+import { shouldDeferUsRegionUnit } from '../lib/region-channel-planning.js';
 import {
-  regionDemandDaily,
-  shouldDeferUsRegionUnit,
-} from '../lib/region-channel-planning.js';
-import {
-  buildSkuRegionChannelUnits,
-  projectRegionChannelUnit,
-  type RegionChannelUnit,
+  buildSkuRegionUnits,
+  projectRegionUnit,
+  type RegionUnit,
 } from '../lib/region-channel-units.js';
+import { formatPlatformShares } from '../lib/reorder-xunjie.js';
 import { loadOpenLotsBySkuWarehouse } from '../lib/inventory-supply-lot-sync.js';
 import { normalizeSalesPlatformSync } from '../lib/sales-platform.js';
 import { normalizeReplenishLight } from '../lib/replenish-light.js';
@@ -365,7 +363,7 @@ export async function runReplenishmentForecast(
     whRows.map((wh) => [wh.code, resolveFulfillmentRegion(wh.code, regionTables)] as const),
   );
   const runAt = new Date();
-  const unitHealthRows: RegionChannelUnit['health'][] = [];
+  const unitHealthRows: RegionUnit['health'][] = [];
   /** 有需求但没有任何仓库映射到的区域 → 涉及 SKU 数；一期不出建议，仅告警 */
   const demandRegionsWithoutWarehouse = new Map<string, number>();
 
@@ -673,8 +671,8 @@ export async function runReplenishmentForecast(
       }).trace;
     }
 
-    // ── 履约区域 × 渠道：需求取发布叶子 (region, platform)，无叶子回退同区同渠道历史；不读 sales_region='ALL' ──
-    const unitResult = buildSkuRegionChannelUnits({
+    // ── 履约区域合并：库存各平台共用，按 SKU × 区域 合并全平台预测叶子/历史销量 ──
+    const unitResult = buildSkuRegionUnits({
       sku,
       warehouseHealth: skuHealthRows,
       tables: regionTables,
@@ -694,13 +692,13 @@ export async function runReplenishmentForecast(
       demandRegionsWithoutWarehouse.set(region, (demandRegionsWithoutWarehouse.get(region) ?? 0) + 1);
     }
     for (const unit of unitResult.units) {
-      const { health, plan } = unit;
+      const { health } = unit;
       const coverage = health.coverage;
       const coverageHealthStatus = health.healthStatus;
       health.metrics.coverageHealthStatus = coverageHealthStatus;
       health.metrics.coverageDaysShadow = health.coverageDays;
       unitHealthRows.push(health);
-      const unitLabel = `${unit.fulfillmentRegion}/${unit.platform}`;
+      const unitLabel = unit.fulfillmentRegion;
 
       if (coverageHealthStatus === 'gray') {
         health.metrics.ruleTrace = decideWarehouseCandidate({
@@ -740,7 +738,7 @@ export async function runReplenishmentForecast(
       let confirmedCoverageDays = health.coverageDays;
 
       try {
-        const timelineResult = projectRegionChannelUnit({
+        const timelineResult = projectRegionUnit({
           skuId: sku.id,
           unit,
           plans: unitResult.plans,
@@ -806,7 +804,8 @@ export async function runReplenishmentForecast(
         : health.coverageDays;
 
       // US 区内互调延后：仅在 fulfillmentRegion==='US' 的物理仓集合上生效
-      const regionDaily = regionDemandDaily(plan);
+      const { plan } = unit;
+      const regionDaily = health.avgDaily;
       const regionRop = unit.regionWarehouseHealth.reduce(
         (sum, h) => sum + ((h.metrics.reorderPoint as number) ?? 0),
         0,
@@ -880,7 +879,7 @@ export async function runReplenishmentForecast(
         demandAudit?.unconstrainedRecentDaily != null
           ? Number(demandAudit.unconstrainedRecentDaily)
           : null;
-      const leaf = unit.planUnit.leaf;
+      const leaf = unit.mergedUnit.leaf;
       const demandGate = evaluateDemandGate({
         recentWmape: accuracyBySku.get(sku.id) ?? null,
         segment: parseProfileSegment(leaf?.profileSegment ?? forecastEntry.profileSegment),
@@ -892,11 +891,14 @@ export async function runReplenishmentForecast(
         unconstrainedDaily: unconstrained,
         stockoutDays: stockoutDaysFromInStockRatio(demandAudit?.inStockDayRatio),
       });
-      const shareNote = `，渠道占比 ${(unit.planUnit.weight * 100).toFixed(1)}%（${plan.channelShareSource === 'forecast' ? '预测' : '历史'}）`;
+      const platformText = formatPlatformShares(unit.platformShares);
+      const platformNote = platformText
+        ? `，涉及平台：${platformText}（${plan.channelShareSource === 'forecast' ? '预测' : '历史'}，库存共用）`
+        : '（库存共用）';
       let reason =
-        unit.planUnit.demandSource === 'published_leaf'
-          ? `${reasonBase}，需求口径：${unit.fulfillmentRegion}×${unit.platform} 发布预测叶子${shareNote}${stockoutNote}`
-          : `${reasonBase}，需求口径：同区同渠道历史日均${shareNote}${stockoutNote}`;
+        unit.mergedUnit.demandSource === 'published_leaf'
+          ? `${reasonBase}，需求口径：${unit.fulfillmentRegion} 区域合并发布预测${platformNote}${stockoutNote}`
+          : `${reasonBase}，需求口径：${unit.fulfillmentRegion} 区域合并历史日均${platformNote}${stockoutNote}`;
       if (demandGate.needsManualConfirm) {
         reason = `${reason}，需人工确认（${demandGate.flags.join(',')}）`;
       }
@@ -928,10 +930,10 @@ export async function runReplenishmentForecast(
         skuCode: sku.code,
         spuId: sku.spuId,
         replenishLight,
-        // 区内拆仓由 PMC 采纳路径负责；此处仅记录区域，除非区内只有一个物理仓可直接落仓
+        // 区内拆仓由 PMC 采纳路径负责；此处仅记录区域，平台合并至区域口径
         warehouseCode: null,
         fulfillmentRegion: unit.fulfillmentRegion,
-        platform: unit.platform,
+        platform: null,
         suggestedQty,
         suggestedDate,
         reason,
@@ -951,6 +953,8 @@ export async function runReplenishmentForecast(
           usNetworkRop: unit.fulfillmentRegion === 'US' ? regionRop : undefined,
           usNetworkEffective: unit.fulfillmentRegion === 'US' ? plan.regionQty : undefined,
           triggerWarehouses: unit.regionWarehouseHealth.map((h) => h.warehouseCode),
+          platformShares: unit.platformShares,
+          platformShareSource: plan.channelShareSource,
           unmappedFulfillmentRegion: unit.fulfillmentRegion === 'UNMAPPED',
           ruleTrace: candidate.trace,
         },

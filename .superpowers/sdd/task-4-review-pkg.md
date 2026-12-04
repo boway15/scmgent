@@ -1,585 +1,481 @@
-﻿BASE 2874345
-HEAD 46c5f1f
-
-46c5f1f chore(forecast): validate July T4B/T99 plan-A relax offline
- apps/web/scripts/validate-july-t4b-relax.ts        | 233 ++++++++++++++
- .../plans/2026-08-12-t4b-t99-optimistic-relax.md   | 353 +++++++++++++++++++++
- .../2026-08-12-t4b-t99-optimistic-relax-design.md  |   2 +-
- 3 files changed, 587 insertions(+), 1 deletion(-)
-diff --git a/apps/web/scripts/validate-july-t4b-relax.ts b/apps/web/scripts/validate-july-t4b-relax.ts
-new file mode 100644
-index 0000000..6bb77c0
---- /dev/null
-+++ b/apps/web/scripts/validate-july-t4b-relax.ts
-@@ -0,0 +1,233 @@
-+/**
-+ * T4B+T99 鏂规 A 甯搁噺澶嶇洏锛氱敤宸插彂甯冪増鏈?7 鏈堣鐨?horizon_factors + 鏂扮増 T4B/T99 鍏紡锛?+ * 绂荤嚎澶嶇畻绯荤粺鏃ュ潎锛屽姣斿疄闄呴攢閲忥紝杈撳嚭鍒嗗眰 WMAPE / 鍋忓樊鎶ュ憡锛堜笉鍐欏簱锛夈€?+ *
-+ * Usage: pnpm --filter @scm/web exec tsx scripts/validate-july-t4b-relax.ts
-+ */
-+import { config } from 'dotenv';
-+import { resolve } from 'node:path';
-+import { execFileSync } from 'node:child_process';
-+import {
-+  applyPeerPlatformNearFloor,
-+  computeAllCatV41BoundedDaily,
-+  V41_T4B_CONSERVATIVE_FACTOR,
-+  V41_T4B_NEAR_CONSERVATIVE_FACTOR,
-+  V41_T4B_RECENT30_CAP,
-+  V41_T4B_RECENT90_CAP,
-+  type AllCatV41Metrics,
-+  type AllCatV41Tier,
-+} from '../server/lib/forecast-allcat-v41.js';
-+import { T99_SYSTEM_FLOOR_DISCOUNT } from '../server/lib/forecast-demand.js';
-+
-+const ROOT = resolve(import.meta.dirname, '../../..');
-+config({ path: resolve(ROOT, '.env') });
-+
-+type Row = {
-+  sku_code: string;
-+  platform: string;
-+  segment: string;
-+  abcd: string;
-+  blend_d: number;
-+  old_system_d: number;
-+  actual_m: number;
-+  factors: string | null;
-+};
-+
-+function q(sql: string): string {
-+  return execFileSync(
-+    'docker',
-+    ['exec', 'scm-agent-postgres-1', 'psql', '-U', 'scm', '-d', 'scm_dev', '-t', '-A', '-c', sql],
-+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-+  ).trim();
-+}
-+
-+function parseFactors(raw: string | null): Record<string, unknown> | null {
-+  if (!raw) return null;
-+  try {
-+    const once = JSON.parse(raw);
-+    if (typeof once === 'string') return JSON.parse(once);
-+    return once as Record<string, unknown>;
-+  } catch {
-+    return null;
-+  }
-+}
-+
-+function num(v: unknown, fallback = 0): number {
-+  const n = Number(v);
-+  return Number.isFinite(n) ? n : fallback;
-+}
-+
-+function recompute(row: Row): number {
-+  const factors = parseFactors(row.factors);
-+  const tier = (row.segment || 'T4B') as AllCatV41Tier;
-+
-+  const metrics: AllCatV41Metrics = {
-+    q1: num(factors?.q1),
-+    q3: num(factors?.q3),
-+    q6: num(factors?.q6),
-+    q12: num(factors?.q12),
-+    d2: num(factors?.d2, num(factors?.d3)),
-+    d3: num(factors?.d3),
-+    d6: num(factors?.d6),
-+    d12: num(factors?.d12),
-+    active2: Math.round(num(factors?.active2)),
-+    active6: Math.round(num(factors?.active6)),
-+    active12: Math.round(num(factors?.active12)),
-+    cv6: num(factors?.cv6),
-+    trendRatio: num(factors?.trendRatio, 1),
-+  };
-+
-+  const productCategory = String(factors?.productCategory ?? row.abcd ?? 'C');
-+  const recent30 = num(factors?.recent30DailyAvg, null as unknown as number);
-+  const recent90 = num(factors?.recent90DailyAvg, null as unknown as number);
-+  const baseDaily = row.blend_d > 0 ? row.blend_d : num(factors?.levelDaily, row.old_system_d);
-+
-+  const bounded = computeAllCatV41BoundedDaily({
-+    tier,
-+    baseDaily,
-+    productCategory,
-+    forecastMonth: 7,
-+    horizonIndex: 0,
-+    metrics,
-+    recent30DailyAvg: Number.isFinite(recent30) ? recent30 : null,
-+    recent90DailyAvg: Number.isFinite(recent90) ? recent90 : null,
-+  });
-+
-+  // 鍚?SKU 鍏朵粬骞冲彴杩戠锛氱敤鍚?sku 鍦?AMAZON 鐨勫疄闄呮棩鍧囦綔 peer 杩戜技锛堝鐩樼敤锛?+  return bounded.forecastDaily;
-+}
-+
-+function wmape(rows: Array<{ system: number; actualD: number }>): number | null {
-+  let abs = 0;
-+  let act = 0;
-+  for (const r of rows) {
-+    if (r.actualD <= 0) continue;
-+    abs += Math.abs(r.system - r.actualD);
-+    act += r.actualD;
-+  }
-+  return act > 0 ? abs / act : null;
-+}
-+
-+function bias(rows: Array<{ system: number; actualM: number }>): number | null {
-+  let s = 0;
-+  let a = 0;
-+  for (const r of rows) {
-+    s += r.system * 31;
-+    a += r.actualM;
-+  }
-+  return a > 0 ? s / a - 1 : null;
-+}
-+
-+function main() {
-+  console.log('constants', {
-+    T4B_near: V41_T4B_NEAR_CONSERVATIVE_FACTOR,
-+    T4B_far: V41_T4B_CONSERVATIVE_FACTOR,
-+    T4B_r30_cap: V41_T4B_RECENT30_CAP,
-+    T4B_r90_cap: V41_T4B_RECENT90_CAP,
-+    T99_discount: T99_SYSTEM_FLOOR_DISCOUNT,
-+  });
-+
-+  const json = q(`
-+    SELECT json_agg(t)
-+    FROM (
-+      SELECT
-+        s.code AS sku_code,
-+        sfm.platform,
-+        COALESCE(sfm.profile_segment, '?') AS segment,
-+        COALESCE(sfm.forecast_profile_class, '?') AS abcd,
-+        sfm.baseline_daily_avg::float8 AS blend_d,
-+        sfm.forecast_daily_avg::float8 AS old_system_d,
-+        COALESCE(act.qty_sold, 0)::float8 AS actual_m,
-+        sfm.horizon_factors::text AS factors
-+      FROM sales_forecast_monthly sfm
-+      JOIN skus s ON s.id = sfm.sku_id
-+      JOIN sales_forecast_versions v ON v.id = sfm.version_id
-+      LEFT JOIN sales_history_monthly act
-+        ON act.sku_id = sfm.sku_id AND act.channel = sfm.platform
-+       AND act.sale_year = 2026 AND act.month = 7
-+      WHERE sfm.forecast_year = 2026 AND sfm.month = 7
-+        AND v.status = 'published'
-+        AND sfm.forecast_daily_avg::numeric > 0
-+    ) t
-+  `);
-+
-+  const rows = JSON.parse(json) as Row[];
-+  const rescored = rows.map((row) => {
-+    const newSystem = recompute(row);
-+    const actualD = row.actual_m / 31;
-+    return {
-+      ...row,
-+      new_system_d: newSystem,
-+      actualD,
-+    };
-+  });
-+
-+  const bySeg = new Map<string, typeof rescored>();
-+  for (const r of rescored) {
-+    const list = bySeg.get(r.segment) ?? [];
-+    list.push(r);
-+    bySeg.set(r.segment, list);
-+  }
-+
-+  const pct = (x: number | null) => (x == null ? '鈥? : `${(x * 100).toFixed(1)}%`);
-+
-+  console.log('=== 7 鏈堝鐩橈細鏃х郴缁?vs T4B+T99 鏂规 A锛堢绾块噸绠楋級===\n');
-+  console.log(
-+    [
-+      '鍒嗗眰'.padEnd(6),
-+      '琛屾暟'.padStart(6),
-+      '鏃MAPE'.padStart(10),
-+      '鏂癢MAPE'.padStart(10),
-+      '鏃у亸宸?.padStart(10),
-+      '鏂板亸宸?.padStart(10),
-+    ].join(' '),
-+  );
-+
-+  for (const [seg, list] of [...bySeg.entries()].sort((a, b) => b[1].length - a[1].length)) {
-+    const oldW = wmape(list.map((r) => ({ system: r.old_system_d, actualD: r.actualD })));
-+    const newW = wmape(list.map((r) => ({ system: r.new_system_d, actualD: r.actualD })));
-+    const oldB = bias(list.map((r) => ({ system: r.old_system_d, actualM: r.actual_m })));
-+    const newB = bias(list.map((r) => ({ system: r.new_system_d, actualM: r.actual_m })));
-+    console.log(
-+      [
-+        seg.padEnd(6),
-+        String(list.length).padStart(6),
-+        pct(oldW).padStart(10),
-+        pct(newW).padStart(10),
-+        pct(oldB).padStart(10),
-+        pct(newB).padStart(10),
-+      ].join(' '),
-+    );
-+  }
-+
-+  const oldW = wmape(rescored.map((r) => ({ system: r.old_system_d, actualD: r.actualD })));
-+  const newW = wmape(rescored.map((r) => ({ system: r.new_system_d, actualD: r.actualD })));
-+  const oldB = bias(rescored.map((r) => ({ system: r.old_system_d, actualM: r.actual_m })));
-+  const newB = bias(rescored.map((r) => ({ system: r.new_system_d, actualM: r.actual_m })));
-+  console.log('\n鍏ㄤ綋', `鏃MAPE=${pct(oldW)} 鏂癢MAPE=${pct(newW)} 鏃у亸宸?${pct(oldB)} 鏂板亸宸?${pct(newB)}`);
-+
-+  // T99 婕忔姤瑕嗙洊锛氱郴缁?0 浣嗕粛鏈夊疄闄?+  const t99Miss = q(`
-+    SELECT COUNT(*)::int, COALESCE(SUM(act.qty_sold),0)::bigint
-+    FROM sales_forecast_monthly sfm
-+    JOIN sales_forecast_versions v ON v.id = sfm.version_id
-+    JOIN sales_history_monthly act
-+      ON act.sku_id = sfm.sku_id AND act.channel = sfm.platform
-+     AND act.sale_year = 2026 AND act.month = 7
-+    WHERE sfm.forecast_year = 2026 AND sfm.month = 7 AND v.status = 'published'
-+      AND sfm.forecast_daily_avg::numeric = 0 AND act.qty_sold > 0
-+      AND COALESCE(sfm.profile_segment,'') = 'T99'
-+  `);
-+  const [t99Rows, t99Qty] = t99Miss.split('|');
-+  console.log(`\nT99 婕忔姤锛堢郴缁?0 鏈夊疄闄咃級: ${t99Rows} 琛? 瀹為檯鏈堥攢閲?${t99Qty}锛堣ˉ璐т晶 t99_fallback 瑕嗙洊锛塦);
-+
-+  // peer floor smoke on known July underforecast
-+  const peerDemo = applyPeerPlatformNearFloor({
-+    forecastDaily: 0.23,
-+    horizonIndex: 0,
-+    peerPlatformRecentDaily: 20,
-+  });
-+  console.log(`\n璺ㄥ钩鍙版姮搴曟牱渚? 0.23 + peer20 鈫?${peerDemo.forecastDaily} (floor=${peerDemo.peerPlatformFloor})`);
-+}
-+
-+main();
-diff --git a/docs/superpowers/plans/2026-08-12-t4b-t99-optimistic-relax.md b/docs/superpowers/plans/2026-08-12-t4b-t99-optimistic-relax.md
-new file mode 100644
-index 0000000..26b2a6f
---- /dev/null
-+++ b/docs/superpowers/plans/2026-08-12-t4b-t99-optimistic-relax.md
-@@ -0,0 +1,353 @@
-+# T4B / T99 娓╁拰涔愯鏀惧锛堟柟妗?A锛?Implementation Plan
-+
-+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-+
-+**Goal:** 灏?T4B / T99 姘翠綅甯搁噺娓╁拰鎶珮锛岀紦瑙ｅ垎灞傚鐩樹腑鐨勭郴缁熸€ф€婚噺浣庝及锛涙湰杞笉鏀?Ghost / 鏂攢闂搞€?+
-+**Architecture:** 浠呮敼 `forecast-allcat-v41.ts` 涓?`forecast-demand.ts` 涓殑甯搁噺鍙婁緷璧栧畠浠殑鍏紡鏂囨/鍗曟祴锛沀I 涓‖缂栫爜銆屆?.6銆嶅悓姝ヤ负銆屆?.8銆嶃€傜敤鐜版湁 7 鏈堢绾胯剼鏈獙璇佸亸宸柟鍚戙€備笉寮哄埗閲嶇畻宸?published 鐗堟湰銆?+
-+**Tech Stack:** TypeScript銆丯ode `tsx --test`銆佹棦鏈?V4.1 / T99 淇濆簳閾捐矾銆?+
-+**Spec:** [`docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md`](../specs/2026-08-12-t4b-t99-optimistic-relax-design.md)
-+
-+## Global Constraints
-+
-+- T4B锛歚NEAR_CONSERVATIVE` 0.8鈫?*0.9**锛沗CONSERVATIVE` 0.6鈫?*0.75**锛沗RECENT30_CAP` 0.85鈫?*0.95**锛沗RECENT90_CAP` 0.9鈫?*1.0**
-+- T99锛歚T99_SYSTEM_FLOOR_DISCOUNT` 涓庤ˉ璐?fallback 榛樿鎶樻墸 0.6鈫?*0.8**
-+- **涓嶅彉**锛歍99 `recent30鈮?鈫?`锛汿99/T4B flex `k鈮? 脳0.72`锛汫host 寮卞姩閿€闃堝€硷紱T1鈥揟4A 甯搁噺锛沗t99FloorMode` 鏋氫妇鍚?`recent_max06` 淇濈暀
-+- 浠呮柊鐢熸垚鐗堟湰鐢熸晥锛涗富 KPI 浠嶆帓闄?T4B/T99
-+- 娴嬭瘯鍛戒护锛歚pnpm --filter @scm/web exec tsx --test <path>`
-+
-+---
-+
-+## File map
-+
-+| 鏂囦欢 | 鑱岃矗 |
-+|------|------|
-+| `apps/web/server/lib/forecast-demand.ts` | T99 鎶樻墸甯搁噺 + fallback 榛樿 |
-+| `apps/web/server/lib/forecast-demand.test.ts` | T99 姘翠綅 / fallback 鏈熸湜鍊?|
-+| `apps/web/server/lib/forecast-allcat-v41.ts` | T4B 鍥涘甯搁噺锛汿99 鍏紡/澶嶆牳鏂囨涓殑 脳0.6 |
-+| `apps/web/server/lib/forecast-allcat-v41.test.ts` | T4B cap / T99 floor 鏈熸湜鍊?|
-+| `apps/web/src/components/ForecastStrategySection.tsx` | 绛栫暐琛?T99 鍏紡鏂囨 |
-+| `apps/web/src/pages/SalesForecastListPage.tsx` | 鍒楄〃 T99 璇存槑 |
-+| `apps/web/scripts/validate-july-t4b-relax.ts` | 绂荤嚎澶嶇洏锛堝彲閫夊皬鏀癸細鎵撳嵃甯搁噺鐗堟湰锛涚‘璁ゅ惈 T99 閲嶇畻锛?|
-+| `docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md` | 鐘舵€佹敼涓哄凡瀹炵幇锛堝叏閮ㄤ换鍔″畬鎴愬悗锛?|
-+
-+---
-+
-+### Task 1: T99 鎶樻墸 0.6鈫?.8锛圱DD锛?+
-+**Files:**
-+- Modify: `apps/web/server/lib/forecast-demand.test.ts`
-+- Modify: `apps/web/server/lib/forecast-demand.ts`
-+- Modify: `apps/web/server/lib/forecast-allcat-v41.test.ts`锛堟湰浠诲姟鍙敼 T99 鐩稿叧鏂█锛汿4B 鐣欑粰 Task 2锛?+- Modify: `apps/web/server/lib/forecast-allcat-v41.ts`锛堝叕寮忓瓧绗︿覆涓?`buildT99ReviewMessage` 涓殑 脳0.6锛?+
-+**Interfaces:**
-+- Consumes: 鐜版湁 `resolveT99SystemFloorDaily` / `resolveT99ReplenishmentFallbackDaily`
-+- Produces: `T99_SYSTEM_FLOOR_DISCOUNT = 0.8`锛沠allback 榛樿 `discount = 0.8`锛涙暟鍊兼湡鏈?`max(r30,r90)*0.8`
-+
-+- [ ] **Step 1: 鏀瑰け璐ュ崟娴嬶紙demand锛?*
-+
-+灏?`forecast-demand.test.ts` 涓笅鍒楁柇瑷€鏀逛负 0.8 鍙ｅ緞锛?+
-+```ts
-+it('resolveT99SystemFloorDaily uses max(r30,r90)*0.8 near and *0.72 far', () => {
-+  // max(2, 4) * 0.8 = 3.2; far = 3.2 * 0.72 = 2.304
-+  const near = resolveT99SystemFloorDaily({
-+    recent30DailyAvg: 2,
-+    recent90DailyAvg: 4,
-+    horizonIndex: 1,
-+  });
-+  const far = resolveT99SystemFloorDaily({
-+    recent30DailyAvg: 2,
-+    recent90DailyAvg: 4,
-+    horizonIndex: 3,
-+  });
-+  assert.equal(near.daily, 3.2);
-+  assert.equal(near.mode, 'recent_max06');
-+  assert.equal(far.daily, 2.304);
-+  assert.equal(far.mode, 'recent_max06');
-+});
-+```
-+
-+灏嗐€孴99 zero forecast falls back鈥︺€嶄腑鏈熸湜 `1.2` 鏀逛负 `1.6`锛坄max(2,1)*0.8`锛夛紝涓ゅ `assert.equal(..., 1.2)` 鈫?`1.6`銆?+
-+鏂攢闂告祴渚嬶紙daily=0锛?*涓嶈鏀?*銆?+
-+- [ ] **Step 2: 璺戞祴纭澶辫触**
-+
-+Run: `pnpm --filter @scm/web exec tsx --test server/lib/forecast-demand.test.ts`
-+
-+Expected: FAIL锛堜粛涓?2.4 / 1.2锛?+
-+- [ ] **Step 3: 鏀瑰疄鐜板父閲?*
-+
-+鍦?`forecast-demand.ts`锛?+
-+```ts
-+export const T99_SYSTEM_FLOOR_DISCOUNT = 0.8;
-+```
-+
-+`resolveT99ReplenishmentFallbackDaily` 娉ㄩ噴涓庨粯璁わ細
-+
-+```ts
-+  /** 鐩稿杩戞湡鍔ㄩ攢鐨勬姌鎵ｏ紝榛樿 0.8锛堜笌 T99_SYSTEM_FLOOR_DISCOUNT 瀵归綈锛?*/
-+  discount?: number;
-+}): number {
-+  const discount =
-+    input.discount != null && Number.isFinite(input.discount) && input.discount > 0
-+      ? input.discount
-+      : 0.8;
-+```
-+
-+浼樺厛锛氶粯璁ゆ姌鎵ｇ洿鎺ュ紩鐢ㄥ父閲忥紝閬垮厤婕傜Щ锛?+
-+```ts
-+      : T99_SYSTEM_FLOOR_DISCOUNT;
-+```
-+
-+- [ ] **Step 4: 鍚屾 allcat T99 鏂█涓庢枃妗?*
-+
-+`forecast-allcat-v41.test.ts` 涓?`computeAllCatV41ForecastForMonth writes T99 floor...`锛?+
-+```ts
-+assert.equal(result.forecastDaily, 2.4); // max(3,2)*0.8
-+assert.equal(result.formula, 'max(recent30,recent90)*0.8 with far decay');
-+assert.equal(result.horizonFactors.t99FloorDaily, 2.4);
-+```
-+
-+`forecast-allcat-v41.ts`锛?+
-+- `tierFormula` T99 鍒嗘敮锛歚'max(recent30,recent90)*0.8 with far decay'`
-+- `buildT99ReviewMessage`锛歚锛坢ax(杩?0,杩?0)脳0.8锛岃繙鏈堣“鍑忥級`
-+
-+- [ ] **Step 5: 璺戞祴閫氳繃**
-+
-+Run:
-+
-+```bash
-+pnpm --filter @scm/web exec tsx --test server/lib/forecast-demand.test.ts
-+pnpm --filter @scm/web exec tsx --test server/lib/forecast-allcat-v41.test.ts
-+```
-+
-+Expected: PASS锛堣嫢 allcat 鍥?T4B 鏃?cap 鏂█灏氭湭鏀硅€屽け璐ワ紝鍙厛鍙‘璁?demand + T99 鐩稿叧鐢ㄤ緥锛涘畬鏁?allcat 鍦?Task 2 鍚庡繀缁匡級
-+
-+- [ ] **Step 6: Commit**
-+
-+```bash
-+git add apps/web/server/lib/forecast-demand.ts apps/web/server/lib/forecast-demand.test.ts apps/web/server/lib/forecast-allcat-v41.ts apps/web/server/lib/forecast-allcat-v41.test.ts
-+git commit -m "feat(forecast): raise T99 floor discount 0.6鈫?.8"
-+```
-+
-+---
-+
-+### Task 2: T4B 鍥涘甯搁噺鏀惧锛圱DD锛?+
-+**Files:**
-+- Modify: `apps/web/server/lib/forecast-allcat-v41.ts`
-+- Modify: `apps/web/server/lib/forecast-allcat-v41.test.ts`
-+
-+**Interfaces:**
-+- Consumes: `tierConservativeFactor` / `applyV41TailUpperBiasCap` / `computeAllCatV41BoundedDaily`
-+- Produces: 鏂板父閲忓€煎涓?+
-+```ts
-+export const V41_T4B_CONSERVATIVE_FACTOR = 0.75;
-+export const V41_T4B_NEAR_CONSERVATIVE_FACTOR = 0.9;
-+export const V41_T4B_RECENT90_CAP = 1.0;
-+export const V41_T4B_RECENT30_CAP = 0.95;
-+```
-+
-+- [ ] **Step 1: 鏀?琛ュけ璐ユ柇瑷€**
-+
-+鐜版湁鐢ㄤ緥宸茬敤甯搁噺绗﹀彿鏂█ `tierConservativeFactor`锛屽父閲忎竴鏀瑰嵆鑷姩璺熸柊銆傞渶鏀圭‖缂栫爜 cap锛?+
-+`computeAllCatV41BoundedDaily caps T4B with tail upper bias`锛?+
-+```ts
-+assert.ok(bounded.forecastDaily <= 1.36 * 1.0); // V41_T4B_RECENT90_CAP
-+```
-+
-+鍦ㄥ悓鏂囦欢杩藉姞锛堟垨鎵╁睍鐜版湁 near horizon 鐢ㄤ緥锛夋樉寮忛攣瀹氭暟鍊硷細
-+
-+```ts
-+it('T4B plan-A constants: near 0.9 / far 0.75 / caps 0.95 & 1.0', () => {
-+  assert.equal(V41_T4B_NEAR_CONSERVATIVE_FACTOR, 0.9);
-+  assert.equal(V41_T4B_CONSERVATIVE_FACTOR, 0.75);
-+  assert.equal(V41_T4B_RECENT30_CAP, 0.95);
-+  assert.equal(V41_T4B_RECENT90_CAP, 1.0);
-+  assert.equal(tierConservativeFactor('T4B', 'C', 0), 0.9);
-+  assert.equal(tierConservativeFactor('T4B', 'C', 3), 0.75);
-+});
-+```
-+
-+纭繚 import 鍚?`V41_T4B_RECENT30_CAP`銆乣V41_T4B_RECENT90_CAP`锛堣嫢灏氭湭 import锛夈€?+
-+- [ ] **Step 2: 璺戞祴纭澶辫触锛堝父閲忎粛涓烘棫鍊兼椂锛?*
-+
-+Run: `pnpm --filter @scm/web exec tsx --test server/lib/forecast-allcat-v41.test.ts`
-+
-+Expected: 鏂板父閲忔柇瑷€ FAIL
-+
-+- [ ] **Step 3: 鏀瑰父閲?*
-+
-+鍦?`forecast-allcat-v41.ts` 灏嗘敞閲娿€岀紦瑙ｇ郴缁熸€т綆浼般€嶄繚鐣欙紝鏇存柊鍥涘€硷細
-+
-+```ts
-+/** T4B 绋冲畾淇濆簳灞傦細杩滄湀鍘?ghost锛涜繎绔?k鈮? 鏀惧淇濆畧绯绘暟骞舵姮搴曪紙鏂规 A 娓╁拰涔愯锛?*/
-+export const V41_T4B_CONSERVATIVE_FACTOR = 0.75;
-+export const V41_T4B_NEAR_CONSERVATIVE_FACTOR = 0.9;
-+// ...
-+export const V41_T4B_RECENT90_CAP = 1.0;
-+export const V41_T4B_RECENT30_CAP = 0.95;
-+```
-+
-+鍕挎敼 `V41_T4B_FLEX_*`銆佽繎绔姮搴曘€丟host 闃堝€笺€?+
-+- [ ] **Step 4: 璺戝叏閲忕浉鍏冲崟娴?*
-+
-+Run:
-+
-+```bash
-+pnpm --filter @scm/web exec tsx --test server/lib/forecast-allcat-v41.test.ts
-+pnpm --filter @scm/web exec tsx --test server/lib/forecast-demand.test.ts
-+```
-+
-+Expected: PASS
-+
-+- [ ] **Step 5: Commit**
-+
-+```bash
-+git add apps/web/server/lib/forecast-allcat-v41.ts apps/web/server/lib/forecast-allcat-v41.test.ts
-+git commit -m "feat(forecast): relax T4B conservative factor and recent caps"
-+```
-+
-+---
-+
-+### Task 3: UI 鏂囨鍚屾 脳0.6鈫捗?.8
-+
-+**Files:**
-+- Modify: `apps/web/src/components/ForecastStrategySection.tsx`
-+- Modify: `apps/web/src/pages/SalesForecastListPage.tsx`
-+
-+**Interfaces:**
-+- 鏃犳柊 API锛涗粎灞曠ず鏂囨涓庡悗绔姌鎵ｄ竴鑷?+
-+- [ ] **Step 1: 鏀圭瓥鐣ヨ〃涓庡垪琛ㄨ鏄?*
-+
-+`ForecastStrategySection.tsx` T99 琛岋細
-+
-+```ts
-+'max(杩?0,杩?0)脳0.8锛岃繙鏈埫?.72锛涗笉杩涗富 KPI'
-+```
-+
-+`SalesForecastListPage.tsx`锛?+
-+```tsx
-+max(杩?0,杩?0)脳0.8
-+```
-+
-+锛堟暣鍙ュ叾浣欓儴鍒嗕笉鍙樸€傦級
-+
-+- [ ] **Step 2: 鍏ㄥ簱鎵畫鐣欑‖缂栫爜**
-+
-+Run锛堝湪 `apps/web`锛夛細
-+
-+```bash
-+rg "杩?0\)脳0\.6|recent90\)\*0\.6|max\(杩?0,杩?0\)脳0\.6" -g "*.ts" -g "*.tsx"
-+```
-+
-+Expected: 鏃犱笟鍔℃枃妗堝懡涓紙娴嬭瘯鍘嗗彶娉ㄩ噴闄ゅ锛沗recent_max06` 鏋氫妇鍚嶅彲淇濈暀锛?+
-+- [ ] **Step 3: Commit**
-+
-+```bash
-+git add apps/web/src/components/ForecastStrategySection.tsx apps/web/src/pages/SalesForecastListPage.tsx
-+git commit -m "docs(forecast): sync T99 UI copy to 0.8 floor discount"
-+```
-+
-+---
-+
-+### Task 4: 绂荤嚎 7 鏈堝鐩?+ 鏀跺熬
-+
-+**Files:**
-+- Modify (鍙€?: `apps/web/scripts/validate-july-t4b-relax.ts` 鈥?鍦ㄦ爣棰樻墦鍗板綋鍓?`V41_T4B_*` / `T99_SYSTEM_FLOOR_DISCOUNT`
-+- Modify: `docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md` 鈥?鐘舵€佹敼涓恒€屽凡瀹炵幇銆?+
-+**Interfaces:**
-+- 鑴氭湰浠嶄笉鍐欏簱锛汿99 琛岃嫢 `old_system_d>0` 鍙蛋 `computeAllCatV41BoundedDaily`锛涜剼鏈幇鏈?`tier === 'T99' return 0` 闇€鏀逛负璋冪敤鐪熷疄 T99 鍒嗘敮锛堝惁鍒欏鐩樼湅涓嶅埌鎶樻墸鎶崌锛?+
-+- [ ] **Step 1: 淇剼鏈?T99 閲嶇畻**
-+
-+灏?`recompute` 涓細
-+
-+```ts
-+if (tier === 'T99') return 0;
-+```
-+
-+鏀逛负鐓у父璋冪敤 `computeAllCatV41BoundedDaily`锛堜笌鍏跺畠灞傜浉鍚岋級锛岃 T99 璧扮郴缁熶繚搴曘€?+
-+鏂囦欢澶存敞閲婃敼涓鸿鏄庛€孴4B+T99 鏂规 A 甯搁噺澶嶇洏銆嶃€?+
-+鍦?`main` 寮€澶?`console.log` 鎵撳嵃锛?+
-+```ts
-+import {
-+  V41_T4B_CONSERVATIVE_FACTOR,
-+  V41_T4B_NEAR_CONSERVATIVE_FACTOR,
-+  V41_T4B_RECENT30_CAP,
-+  V41_T4B_RECENT90_CAP,
-+} from '../server/lib/forecast-allcat-v41.js';
-+import { T99_SYSTEM_FLOOR_DISCOUNT } from '../server/lib/forecast-demand.js';
-+
-+console.log('constants', {
-+  T4B_near: V41_T4B_NEAR_CONSERVATIVE_FACTOR,
-+  T4B_far: V41_T4B_CONSERVATIVE_FACTOR,
-+  T4B_r30_cap: V41_T4B_RECENT30_CAP,
-+  T4B_r90_cap: V41_T4B_RECENT90_CAP,
-+  T99_discount: T99_SYSTEM_FLOOR_DISCOUNT,
-+});
-+```
-+
-+- [ ] **Step 2: 璺戠绾垮鐩橈紙鐜鍏佽鏃讹級**
-+
-+Run: `pnpm --filter @scm/web exec tsx scripts/validate-july-t4b-relax.ts`
-+
-+Expected: 杈撳嚭鍚?T4B / T99 琛岋紱鐩稿銆屾棫绯荤粺銆嶅亸宸簲鍚?0 闈犳嫝锛堜笉瑕佹眰涓€娆¤揪鏍?0锛夈€傝嫢鏈満鏃?Docker/DB锛岃褰曡烦杩囧師鍥狅紝涓嶉樆濉炲悎骞讹紱鍗曟祴宸茶鐩栧父閲忋€?+
-+- [ ] **Step 3: 鏍囪 spec 宸插疄鐜?*
-+
-+灏嗚璁℃枃妗ｅご閮ㄦ敼涓猴細
-+
-+```markdown
-+> **鐘舵€?*锛氬凡瀹炵幇  
-+```
-+
-+- [ ] **Step 4: Commit**
-+
-+```bash
-+git add apps/web/scripts/validate-july-t4b-relax.ts docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md
-+git commit -m "chore(forecast): validate July T4B/T99 plan-A relax offline"
-+```
-+
-+---
-+
-+## Spec coverage checklist
-+
-+| Spec 瑕佹眰 | Task |
-+|-----------|------|
-+| T4B 鍥涘父閲?| Task 2 |
-+| T99 鎶樻墸 0.8 + fallback 瀵归綈 | Task 1 |
-+| 涓嶆柇閿€闂?/ 涓?Ghost | 鍏ㄤ换鍔′笉鏀圭浉鍏抽槇鍊?|
-+| 鍗曟祴 | Task 1鈥? |
-+| UI 脳0.6 鍚屾 | Task 3 |
-+| 7 鏈堢绾垮鐩?| Task 4 |
-+| 浠呮柊鐗堟湰鐢熸晥 | 鏃犱唬鐮佸己鍒堕噸绠?|
-+| 鏂规 B 涓嶅仛 | 鏈垪鍏ヤ换鍔?|
-+
-+## Self-review
-+
-+- 鏃?TBD / 銆岀被浼?Task N銆嶅崰浣?+- T99 鏁板€硷細`max(2,4)*0.8=3.2`锛宍*0.72=2.304`锛沗max(3,2)*0.8=2.4`锛沠allback `max(2,1)*0.8=1.6` 鈥?涓庡疄鐜颁竴鑷?+- `recent_max06` 鏋氫妇鍚嶆寜 spec 淇濈暀
-diff --git a/docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md b/docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md
-index c5c3246..86c458d 100644
---- a/docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md
-+++ b/docs/superpowers/specs/2026-08-12-t4b-t99-optimistic-relax-design.md
-@@ -1,11 +1,11 @@
- # T4B / T99 娓╁拰涔愯鏀惧锛堟柟妗?A锛? 
--> **鐘舵€?*锛氬凡鎵瑰噯璁捐  
-+> **鐘舵€?*锛氬凡瀹炵幇  
- > **鏃ユ湡**锛?026-08-12  
- > **鐩爣**锛氱紦瑙ｅ垎灞傚鐩樹腑 T4B / T99 绯荤粺鎬ф€婚噺浣庝及锛涘厛鍋氭俯鍜屾姮绯绘暟锛岀绾?7 鏈堝鐩樺悗鍐嶅喅瀹氭槸鍚﹀姞鏂规 B锛堟紡鎶ラ椄锛夈€? 
- ---
+﻿ab7abf0 feat: add forecast unpublish and remove merge-into-published entry
+ apps/web/src/lib/api.ts                            |   5 +
+ apps/web/src/pages/HelpCenterPage.tsx              |  26 ++--
+ .../src/pages/SalesForecastVersionDetailPage.tsx   | 153 +++++++--------------
+ 3 files changed, 68 insertions(+), 116 deletions(-)
+diff --git a/apps/web/src/lib/api.ts b/apps/web/src/lib/api.ts
+index 5d96343..9a6d134 100644
+--- a/apps/web/src/lib/api.ts
++++ b/apps/web/src/lib/api.ts
+@@ -5290,12 +5290,17 @@ export const api = {
+       }
+       const message = payload.message ?? res.statusText;
+       throw new Error(message ? `HTTP ${res.status}: ${message}` : `HTTP ${res.status}`);
+     }
+     return res.json() as Promise<{ version: unknown; issues: unknown[] }>;
+   },
++  unpublishSalesForecastVersion: (id: string) =>
++    request<{ version: unknown }>(`/api/sales-forecast-versions/${id}/unpublish`, {
++      method: 'POST',
++      body: '{}',
++    }),
+   mergeSalesForecastVersionToPublished: (id: string, body?: { guardOverrideReason?: string }) =>
+     request<{
+       mode: 'merged' | 'published';
+       draftVersionId: string;
+       targetVersionId: string;
+       targetVersion: {
+diff --git a/apps/web/src/pages/HelpCenterPage.tsx b/apps/web/src/pages/HelpCenterPage.tsx
+index 433d6d7..4a44bcb 100644
+--- a/apps/web/src/pages/HelpCenterPage.tsx
++++ b/apps/web/src/pages/HelpCenterPage.tsx
+@@ -12,13 +12,13 @@ const SECTIONS: HelpSection[] = [
+   {
+     id: 'intro',
+     title: '1. 平台简介',
+     body: (
+       <>
+         <p>
+-          本平台面向<strong>跨境家具供应链</strong>，覆盖商品主数据、多仓库存、安全库存与补货预测、PMC 下单计划、FOB 分账及本地 AI 助手。
++          本平台面向<strong>跨境家具供应链</strong>，覆盖商品主数据、多仓库存、安全库存与备货预测、PMC 下单计划、FOB 分账及本地 AI 助手。
+           本地开发完成后可通过 ZIP 导入飞书妙搭运行。
+         </p>
+         <p className="mt-2 text-text-sub">
+           默认登录：<code className="rounded bg-muted px-1">admin@scm.local</code>（开发模式免密）。生产环境请配置飞书 OAuth 与
+           <code className="rounded bg-muted px-1">ENFORCE_RBAC=true</code>。
+         </p>
+@@ -47,14 +47,16 @@ const SECTIONS: HelpSection[] = [
+         </li>
+         <li>
+           <Link to="/inventory/safety" className="text-primary hover:underline">安全库存</Link>
+           ：手工维护或点击「本地计算」生成 ROP/EOQ。
+         </li>
+         <li>
+-          手动触发补货预测（需 CRON 权限）：<code className="rounded bg-muted px-1">POST /api/tasks/replenishment-forecast</code>，随后在{' '}
+-          <Link to="/pmc/suggestions" className="text-primary hover:underline">补货建议</Link> 导出清单，在迅捷 ERP 下单。
++          在{' '}
++          <Link to="/inventory/alerts" className="text-primary hover:underline">库存概览</Link>
++          勾选 SKU 后批量加入备货，再到{' '}
++          <Link to="/pmc/suggestions" className="text-primary hover:underline">备货建议</Link> 导出清单，在迅捷 ERP 下单。
+         </li>
+         <li>
+           <Link to="/procurement/follow-up" className="text-primary hover:underline">采购跟单</Link>
+           ：飞书采购镜像，每日同步为三池在途 / 未发。
+         </li>
+         <li>
+@@ -81,13 +83,13 @@ const SECTIONS: HelpSection[] = [
+             <tr className="border-b border-border/60">
+               <td className="p-2">超级管理员</td>
+               <td className="p-2 text-text-sub">用户、角色、全部业务菜单</td>
+             </tr>
+             <tr className="border-b border-border/60">
+               <td className="p-2">PMC 计划员</td>
+-              <td className="p-2 text-text-sub">补货建议、PMC 计划、各页导入</td>
++              <td className="p-2 text-text-sub">备货建议、PMC 计划、各页导入</td>
+             </tr>
+             <tr className="border-b border-border/60">
+               <td className="p-2">仓库员</td>
+               <td className="p-2 text-text-sub">库存录入、预警处理、跟单查看</td>
+             </tr>
+             <tr className="border-b border-border/60">
+@@ -122,36 +124,36 @@ const SECTIONS: HelpSection[] = [
+   },
+   {
+     id: 'replenish-light',
+     title: '5. 补货亮灯机制',
+     body: (
+       <>
+-        <p>每个 SKU 可设置补货亮灯，控制自动补货建议是否生成：</p>
++        <p>每个 SKU 可设置备货亮灯，影响库存概览里的建议备货。备货清单不再每日自动生成，需在库存概览勾选后加入。</p>
+         <table className="mt-3 w-full text-sm">
+           <thead>
+             <tr className="border-b border-border text-left text-text-sub">
+               <th className="p-2 font-normal">亮灯</th>
+               <th className="p-2 font-normal">含义</th>
+               <th className="p-2 font-normal">补货行为</th>
+             </tr>
+           </thead>
+           <tbody>
+             <tr className="border-b border-border/60">
+               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-red-500" /> 红灯</td>
+               <td className="p-2">必补 SKU</td>
+-              <td className="p-2 text-text-sub">有效库存低于 ROP 时必须生成补货建议</td>
++              <td className="p-2 text-text-sub">有效库存低于 ROP 时，库存概览计入建议备货</td>
+             </tr>
+             <tr className="border-b border-border/60">
+               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-400" /> 黄灯</td>
+               <td className="p-2">联动 SKU</td>
+-              <td className="p-2 text-text-sub">仅当同 SPU 下有红灯 SKU 也需补货时才建议补货（如沙发不同颜色）</td>
++              <td className="p-2 text-text-sub">仅当同 SPU 下有红灯 SKU 也需备货时才建议备货（如沙发不同颜色）</td>
+             </tr>
+             <tr>
+               <td className="p-2"><span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> 绿灯</td>
+               <td className="p-2">不补 SKU</td>
+-              <td className="p-2 text-text-sub">不参与自动补货建议（仍可记录缺货预警）</td>
++              <td className="p-2 text-text-sub">不计入建议备货（仍可记录缺货预警）</td>
+             </tr>
+           </tbody>
+         </table>
+         <p className="mt-3 text-text-sub">
+           在 <Link to="/inventory/overview" className="text-primary hover:underline">库存周转</Link> 可查看「可补 / 不补」；在商品主数据 SKU 列表可修改亮灯。
+         </p>
+@@ -173,13 +175,13 @@ const SECTIONS: HelpSection[] = [
+           <strong>安全库存</strong>：交期之外多留的天数，默认 14 天，件数按日均销量自动算。工厂交期按商品上的供应商简称维护，默认 50 天；海运和入仓按目的仓默认。
+         </li>
+         <li>
+           <strong>缺货预警</strong>：每日任务检测（或手动触发 <code className="rounded bg-muted px-1">POST /api/tasks/stock-alert</code>），支持飞书群推送（需配置环境变量）。
+         </li>
+         <li>
+-          <strong>补货建议</strong>：采纳后按商家合并到 PMC 草稿计划（网络需求，出货时在发运单定目的仓）。
++          <strong>备货建议</strong>：只从库存概览加入，不随每日任务自动生成。导出后可在迅捷下单。
+         </li>
+       </ul>
+     ),
+   },
+   {
+     id: 'pmc',
+@@ -238,12 +240,14 @@ const SECTIONS: HelpSection[] = [
+     body: (
+       <>
+         <p>
+           PMC 在{' '}
+           <Link to="/data/forecast" className="text-primary hover:underline">销售预测</Link>
+           生成<strong>草稿版本</strong>后，运营可在「复核与发布 → 复核数据矩阵」中确认或调整预测；发布后补货与需求计划读取<strong>已发布版本</strong>。
++          每个正式开始月（当月及未来）原则上<strong>仅保留一版已发布正式预测</strong>；若需调整须先「撤回为草稿」再重算或校准后重新发布。
++          开始月早于当月的<strong>回测草稿</strong>仅供准确率复盘，不可发布，<strong>不占用正式月名额</strong>。
+         </p>
+         <h3 className="mt-4 font-medium text-text-main">推荐协作流程</h3>
+         <ol className="mt-2 list-decimal space-y-2 pl-5 text-text-sub">
+           <li>PMC：版本列表 →「生成预测」，得到草稿（如 DRAFT-…）。</li>
+           <li>
+             矩阵上方将<strong>平台展示切为「分平台」</strong>（勿用「合计」），按需筛选 SKU/分层/T99 待校准。
+@@ -327,14 +331,14 @@ const SECTIONS: HelpSection[] = [
+       <dl className="space-y-4">
+         <div>
+           <dt className="font-medium text-text-main">页面空白怎么办？</dt>
+           <dd className="mt-1 text-text-sub">按 F12 查看控制台报错；Docker 模式改代码后需 <code className="rounded bg-muted px-1">pnpm docker:up</code> 重新构建，并 Ctrl+F5 强刷。</dd>
+         </div>
+         <div>
+-          <dt className="font-medium text-text-main">补货建议为空？</dt>
+-          <dd className="mt-1 text-text-sub">确认已有销售历史与安全库存；检查 SKU 是否为绿灯；黄灯需同 SPU 红灯 SKU 低于 ROP。</dd>
++          <dt className="font-medium text-text-main">备货建议为空？</dt>
++          <dd className="mt-1 text-text-sub">每日任务不再写入备货清单。请到库存概览勾选 SKU，批量加入备货。</dd>
+         </div>
+         <div>
+           <dt className="font-medium text-text-main">菜单看不到某功能？</dt>
+           <dd className="mt-1 text-text-sub">联系管理员在「角色与菜单」中为您的角色勾选对应菜单项。</dd>
+         </div>
+         <div>
+diff --git a/apps/web/src/pages/SalesForecastVersionDetailPage.tsx b/apps/web/src/pages/SalesForecastVersionDetailPage.tsx
+index 8688c19..0212b07 100644
+--- a/apps/web/src/pages/SalesForecastVersionDetailPage.tsx
++++ b/apps/web/src/pages/SalesForecastVersionDetailPage.tsx
+@@ -11,36 +11,25 @@ import { ForecastSkuDetailDrawer, type ForecastHorizonRow } from '@/components/F
+ import { ForecastAccuracyDiagnosticsPanel } from '@/components/ForecastAccuracyDiagnosticsPanel';
+ import {
+   ForecastVersionStatusBadge,
+   isForecastPipelineBusy,
+ } from '@/components/ForecastVersionStatusBadge';
+ import { formatForecastStartMonth, resolveHorizonPlatformScope } from '@/lib/forecast-horizon-meta';
+-import { formatForecastVersionTitle, mutationErrorMessage, buildForecastVersionDetailSearch, resolveForecastExplorerPlatform } from '@/lib/forecast-version-utils';
++import { formatForecastVersionTitle, mutationErrorMessage, resolveForecastExplorerPlatform } from '@/lib/forecast-version-utils';
+ import { formatTierDisplayLabel } from '@/lib/forecast-labels';
  
- ## 1. 鑳屾櫙涓庡喅绛? 
- 鍒嗗眰鍑嗙‘鐜囷紙鍏ㄦ湡鏈夌鍙?MAPE锛夋樉绀哄熬閮ㄤ袱灞傛槑鏄句綆浼帮細
+ type DetailView = 'data' | 'review' | 'accuracy';
+ type AccuracyListTab = 'detail' | 'miss';
+ 
+ const VIEW_LABEL: Record<DetailView, string> = {
+   data: '数据明细',
+   review: '复核与发布',
+   accuracy: '准确率复盘',
+ };
+ 
+ const LIST_PAGE_SIZE = 20;
+-const SKU_SCOPE_DRAFT_MAX = 50;
+-
+-function isSkuScopeDraft(version: {
+-  versionName?: string | null;
+-  stats?: { skuCount?: number };
+-}): boolean {
+-  const name = version.versionName ?? '';
+-  if (/(^|·\s*)(单\s*)?SKU\s/.test(name) || name.includes('单 SKU ')) return true;
+-  const skuCount = version.stats?.skuCount ?? 0;
+-  return skuCount > 0 && skuCount <= SKU_SCOPE_DRAFT_MAX;
+-}
+ 
+ function isViewAllowed(view: DetailView, status: string): boolean {
+   if (view === 'data') return true;
+   if (view === 'review') return status === 'draft';
+   if (view === 'accuracy') return status === 'draft' || status === 'published' || status === 'archived';
+   return false;
+@@ -59,13 +48,13 @@ export function SalesForecastVersionDetailPage() {
+   const [accuracyMissPage, setAccuracyMissPage] = useState(1);
+   const [accuracyListTab, setAccuracyListTab] = useState<AccuracyListTab>('detail');
+   const [accuracyExporting, setAccuracyExporting] = useState(false);
+   const [listPageSize, setListPageSize] = useState(LIST_PAGE_SIZE);
+   const [guardIssues, setGuardIssues] = useState<Array<{ level: string; code: string; message: string }>>([]);
+   const [guardReason, setGuardReason] = useState('');
+-  const [publishAction, setPublishAction] = useState<'publish' | 'merge' | null>(null);
++  const [publishAction, setPublishAction] = useState(false);
+ 
+   const { data: version, isLoading, isError } = useQuery({
+     queryKey: ['sales-forecast-version', versionId],
+     queryFn: () => api.getSalesForecastVersion(versionId),
+     enabled: Boolean(versionId),
+     refetchInterval: (query) =>
+@@ -179,31 +168,22 @@ export function SalesForecastVersionDetailPage() {
+   const { data: qtyTotals } = useQuery({
+     queryKey: ['sales-forecast-version-qty-totals', versionId],
+     queryFn: () => api.getSalesForecastVersionQtyTotals(versionId),
+     enabled: activeView === 'accuracy' && Boolean(versionId),
+   });
+ 
+-  const { data: publishedPage } = useQuery({
+-    queryKey: ['sales-forecast-versions', 'published-for-merge'],
+-    queryFn: () =>
+-      api.getSalesForecastVersions({ status: 'published', page: 1, pageSize: 100 }),
+-    enabled: Boolean(versionId) && version?.status === 'draft',
+-    staleTime: 30_000,
+-  });
+-  const publishedVersions = publishedPage?.items ?? [];
+-
+   const isBacktestDraft = Boolean(
+     version?.status === 'draft' &&
+       version.startMonth &&
+       version.startMonth < formatForecastStartMonth(),
+   );
+-  const preferMergeToPublished =
+-    Boolean(version?.status === 'draft') &&
+-    !isBacktestDraft &&
+-    isSkuScopeDraft(version ?? {}) &&
+-    publishedVersions.some((item) => item.id !== versionId);
++  const isBacktestVersion = Boolean(
++    version?.startMonth && version.startMonth < formatForecastStartMonth(),
++  );
++  const showUnpublish =
++    version?.status === 'published' && !isBacktestVersion;
+ 
+   const publishVersion = useMutation({
+     mutationFn: (guardOverrideReason?: string) =>
+       api.publishSalesForecastVersion(versionId, guardOverrideReason ? { guardOverrideReason } : {}),
+     onSuccess: () => {
+       void qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] });
+@@ -211,57 +191,38 @@ export function SalesForecastVersionDetailPage() {
+       void qc.invalidateQueries({ queryKey: ['sales-forecasts'] });
+       void qc.invalidateQueries({ queryKey: ['planning-demand-source'] });
+       setSearchParams({ view: 'data' });
+     },
+   });
+ 
+-  const mergeToPublished = useMutation({
+-    mutationFn: (guardOverrideReason?: string) =>
+-      api.mergeSalesForecastVersionToPublished(
+-        versionId,
+-        guardOverrideReason ? { guardOverrideReason } : {},
+-      ),
+-    onSuccess: async (result) => {
+-      await Promise.all([
+-        qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
+-        qc.invalidateQueries({ queryKey: ['sales-forecast-version'] }),
+-        qc.invalidateQueries({ queryKey: ['sales-forecasts'] }),
+-        qc.invalidateQueries({ queryKey: ['sales-forecast-review-items'] }),
+-        qc.invalidateQueries({ queryKey: ['planning-demand-source'] }),
+-      ]);
+-      navigate(
+-        `/data/forecast/${result.targetVersionId}${buildForecastVersionDetailSearch({
+-          view: 'data',
+-        })}`,
+-      );
++  const unpublishVersion = useMutation({
++    mutationFn: () => api.unpublishSalesForecastVersion(versionId),
++    onSuccess: () => {
++      void qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] });
++      void qc.invalidateQueries({ queryKey: ['sales-forecast-version', versionId] });
++      void qc.invalidateQueries({ queryKey: ['sales-forecasts'] });
++      void qc.invalidateQueries({ queryKey: ['planning-demand-source'] });
++      setSearchParams({ view: 'review' });
+     },
+   });
+ 
+-  async function beginForecastPublish(action: 'publish' | 'merge') {
++  async function beginForecastPublish() {
+     const validation = await api.validateSalesForecastVersion(versionId);
+     const blocking = validation.issues.filter((issue) => issue.level === 'error');
+     const guardOnly =
+       blocking.length > 0 &&
+       blocking.every((issue) => issue.code === 'aggregate_vs_seasonal_baseline');
+     if (guardOnly) {
+       setGuardIssues(blocking);
+-      setPublishAction(action);
++      setPublishAction(true);
+       return;
+     }
+     if (blocking.length > 0) {
+       window.alert(blocking.map((issue) => issue.message).join('\n'));
+       return;
+     }
+-    if (action === 'merge') {
+-      if (
+-        window.confirm('将本草稿中的 SKU 预测合入当前已发布生效基线，并归档本试算草稿。确定继续？')
+-      ) {
+-        mergeToPublished.mutate(undefined);
+-      }
+-      return;
+-    }
+     publishVersion.mutate(undefined);
+   }
+ 
+   const deleteDraftVersion = useMutation({
+     mutationFn: () => api.deleteSalesForecastVersion(versionId),
+     onSuccess: () => {
+@@ -364,14 +325,31 @@ export function SalesForecastVersionDetailPage() {
+               迁移前全站口径
+             </span>
+           ) : null}
+           <Link to="/data/forecast" className="text-sm text-primary hover:underline">
+             返回列表
+           </Link>
++          {showUnpublish ? (
++            <Button
++              size="sm"
++              variant="outline"
++              disabled={unpublishVersion.isPending}
++              onClick={() => {
++                if (window.confirm('撤回后补货将不再使用本版，确认？')) {
++                  unpublishVersion.mutate();
++                }
++              }}
++            >
++              {unpublishVersion.isPending ? '撤回中…' : '撤回为草稿'}
++            </Button>
++          ) : null}
+         </div>
+       </PageHeader>
++      {unpublishVersion.isError ? (
++        <p className="text-sm text-destructive">{mutationErrorMessage(unpublishVersion.error)}</p>
++      ) : null}
+ 
+       {pipelineBusy ? (
+         <div className="rounded-md border border-violet-500/30 bg-violet-500/10 px-4 py-3 text-sm text-violet-950 dark:text-violet-100">
+           <p className="font-medium">
+             {version.pipelineStatus === 'landing'
+               ? '影子落地进行中（满幅影子 → 站点重塑 → 地平线衰减 → 近端再帽）'
+@@ -422,13 +400,13 @@ export function SalesForecastVersionDetailPage() {
+ 
+       {activeView === 'review' && showReviewActions && (
+         <Card>
+           <CardContent className="space-y-4 py-4">
+             {isBacktestDraft ? (
+               <p className="text-sm text-text-sub">
+-                开始月早于当月，本草稿仅供准确率复盘，不可发布或合入补货基线。
++                开始月早于当月，本草稿仅供准确率复盘，不可发布，不占用正式月名额。
+               </p>
+             ) : null}
+             {publishAction ? (
+               <div className="space-y-2 rounded-md border border-border p-3">
+                 <p className="text-sm font-medium">总量护栏未通过，填写原因后可放行</p>
+                 <ul className="max-h-40 list-disc space-y-1 overflow-auto pl-5 text-xs text-text-sub">
+@@ -443,62 +421,37 @@ export function SalesForecastVersionDetailPage() {
+                   value={guardReason}
+                   onChange={(event) => setGuardReason(event.target.value)}
+                 />
+                 <div className="flex gap-2">
+                   <Button
+                     size="sm"
+-                    disabled={!guardReason.trim() || publishVersion.isPending || mergeToPublished.isPending}
++                    disabled={!guardReason.trim() || publishVersion.isPending}
+                     onClick={() => {
+                       const reason = guardReason.trim();
+-                      if (publishAction === 'merge') mergeToPublished.mutate(reason);
+-                      else publishVersion.mutate(reason);
+-                      setPublishAction(null);
++                      publishVersion.mutate(reason);
++                      setPublishAction(false);
+                     }}
+                   >
+                     确认放行并继续
+                   </Button>
+-                  <Button size="sm" variant="outline" onClick={() => setPublishAction(null)}>
++                  <Button size="sm" variant="outline" onClick={() => setPublishAction(false)}>
+                     取消
+                   </Button>
+                 </div>
+               </div>
+             ) : null}
+             <div className="flex flex-wrap items-center gap-2">
+-              {preferMergeToPublished ? (
+-                <>
+-                  <Button
+-                    size="sm"
+-                    disabled={mergeToPublished.isPending || publishVersion.isPending}
+-                    onClick={() => {
+-                      void beginForecastPublish('merge');
+-                    }}
+-                  >
+-                    {mergeToPublished.isPending ? '合入中…' : '合入当前生效预测'}
+-                  </Button>
+-                  <Button
+-                    size="sm"
+-                    variant="outline"
+-                    disabled={publishVersion.isPending || mergeToPublished.isPending}
+-                    onClick={() => {
+-                      void beginForecastPublish('publish');
+-                    }}
+-                  >
+-                    {publishVersion.isPending ? '发布中…' : '作为独立版本发布'}
+-                  </Button>
+-                </>
+-              ) : (
+-                <Button
+-                  size="sm"
+-                  disabled={isBacktestDraft || publishVersion.isPending}
+-                  onClick={() => {
+-                    void beginForecastPublish('publish');
+-                  }}
+-                >
+-                  {publishVersion.isPending ? '发布中…' : '发布草稿'}
+-                </Button>
+-              )}
++              <Button
++                size="sm"
++                disabled={isBacktestDraft || publishVersion.isPending}
++                onClick={() => {
++                  void beginForecastPublish();
++                }}
++              >
++                {publishVersion.isPending ? '发布中…' : '发布草稿'}
++              </Button>
+               <Button
+                 size="sm"
+                 variant="outline"
+                 className="text-destructive"
+                 disabled={deleteDraftVersion.isPending}
+                 onClick={() => {
+@@ -515,27 +468,17 @@ export function SalesForecastVersionDetailPage() {
+                 {deleteDraftVersion.isPending ? '删除中…' : '删除草稿'}
+               </Button>
+               <Button size="sm" variant="outline" onClick={() => setActiveView('data')}>
+                 查看全部数据明细
+               </Button>
+             </div>
+-            {mergeToPublished.isSuccess && (
+-              <p className="text-sm text-primary">
+-                {mergeToPublished.data.mode === 'merged'
+-                  ? `已合入生效基线：${mergeToPublished.data.mergedSkuCount} 个 SKU / ${mergeToPublished.data.mergedForecastRows} 行`
+-                  : '当前无已发布基线，已将本草稿直接发布为生效版本'}
+-              </p>
+-            )}
+             {publishVersion.isError && (
+               <pre className="whitespace-pre-wrap rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                 {mutationErrorMessage(publishVersion.error)}
+               </pre>
+             )}
+-            {mergeToPublished.isError && (
+-              <p className="text-sm text-destructive">{mutationErrorMessage(mergeToPublished.error)}</p>
+-            )}
+             {deleteDraftVersion.isError && (
+               <p className="text-sm text-destructive">{mutationErrorMessage(deleteDraftVersion.error)}</p>
+             )}
+           </CardContent>
+         </Card>
+       )}

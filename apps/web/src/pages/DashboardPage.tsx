@@ -64,7 +64,7 @@ export function DashboardPage() {
           <Card className="border-primary/30 bg-primary/5 transition-shadow hover:shadow-md">
             <CardContent className="flex flex-wrap items-center justify-between gap-2 py-4 text-sm">
               <span className="font-medium text-text-main">
-                库存风险、补货建议、预测覆盖与补货口径
+                库存风险、备货建议、预测覆盖与备货口径
               </span>
               <span className="text-primary">进入库存看板 →</span>
             </CardContent>
@@ -77,7 +77,7 @@ export function DashboardPage() {
           <CardContent className="grid gap-2 pt-6 text-sm text-text-sub md:grid-cols-2">
             <p>库存最新日期：{dataFreshness?.latestInventoryDate ?? '暂无'}</p>
             <p>销量最新日期：{dataFreshness?.latestSalesDate ?? '暂无'}</p>
-            <p>{formatTaskRun('补货预测', taskRuns?.replenishmentForecast)}</p>
+            <p>{formatTaskRun('备货预测', taskRuns?.replenishmentForecast)}</p>
             <p>{formatTaskRun('库存概览更新', taskRuns?.stockAlert)}</p>
           </CardContent>
         </Card>
@@ -91,7 +91,7 @@ export function DashboardPage() {
           </CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
-              { label: '待处理补货建议', value: loopFunnel.pendingReorderSuggestions, href: '/pmc/suggestions' },
+              { label: '待处理备货建议', value: loopFunnel.pendingReorderSuggestions, href: '/pmc/suggestions' },
               { label: 'PMC 草稿', value: loopFunnel.draftPmcPlans, href: '/pmc/list' },
               { label: '进行中计划', value: loopFunnel.activePmcPlans, href: '/pmc/list' },
               { label: '待供应商确认', value: loopFunnel.trackingPendingConfirm, href: '/pmc/tracking' },
@@ -180,7 +180,7 @@ export function DashboardPage() {
             <CardTitle className="text-base">补货与计划</CardTitle>
           </CardHeader>
           <CardContent className="space-y-1 text-sm">
-            <Link to="/pmc/suggestions" className="block text-primary hover:underline">补货建议</Link>
+            <Link to="/pmc/suggestions" className="block text-primary hover:underline">备货建议</Link>
             <Link to="/pmc/list" className="block text-primary hover:underline">PMC 计划列表</Link>
             <Link to="/data/sales?import=1" className="block text-primary hover:underline">导入销量数据</Link>
           </CardContent>

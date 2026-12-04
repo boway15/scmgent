@@ -1,54 +1,563 @@
-﻿BASE a362a9b
-HEAD 2874345
+﻿af8921d feat: open existing formal draft instead of creating duplicates
 
-2874345 docs(forecast): sync T99 UI copy to 0.8 floor discount
- apps/web/src/components/ForecastStrategySection.tsx | 2 +-
- apps/web/src/pages/SalesForecastListPage.tsx        | 2 +-
- 2 files changed, 2 insertions(+), 2 deletions(-)
-diff --git a/apps/web/src/components/ForecastStrategySection.tsx b/apps/web/src/components/ForecastStrategySection.tsx
-index 1708ed4..8d7cb98 100644
---- a/apps/web/src/components/ForecastStrategySection.tsx
-+++ b/apps/web/src/components/ForecastStrategySection.tsx
-@@ -34,21 +34,21 @@ type Props = {
-   active: boolean;
- };
+## Diff stat
+
+ apps/web/server/lib/forecast-formal-month.test.ts |  16 ++
+ apps/web/server/lib/forecast-formal-month.ts      |  12 ++
+ apps/web/server/routes/sales-forecast.ts          |  43 ++++-
+ apps/web/src/lib/api.ts                           | 225 +++++++++++++++++++++-
+ apps/web/src/pages/SalesForecastListPage.tsx      |  65 +++++--
+ 5 files changed, 345 insertions(+), 16 deletions(-)
+
+## Diff (exclude huge api if needed - full api hunk)
+
+diff --git a/apps/web/server/lib/forecast-formal-month.test.ts b/apps/web/server/lib/forecast-formal-month.test.ts
+index aeee2f1..0dc316d 100644
+--- a/apps/web/server/lib/forecast-formal-month.test.ts
++++ b/apps/web/server/lib/forecast-formal-month.test.ts
+@@ -1,10 +1,11 @@
+ import { describe, it } from 'node:test';
+ import assert from 'node:assert/strict';
+ import {
+   isFormalForecastStartMonth,
+   decideFormalGenerateAction,
++  assertFormalFullScopeAllowed,
+ } from './forecast-formal-month.js';
  
- const ALL_CATEGORY_V41_TIERS = [
-   ['T1', '鏍稿績绋冲畾楂橀攢閲?, 'A/C: AMAZON d6鈮?0锛汢: AMAZON d6鈮?8锛涜繎6鏈堝叏鍔ㄩ攢銆佽繎2鏈堣繛缁姩閿€銆乧v6鈮?.65~0.70', '0.15*d2 + 0.55*d6 + 0.30*d12锛屽啀鍋氳秼鍔?鏈堜唤/淇濆畧绯绘暟涓庝笂涓嬮檺鎴柇', '鏍稿績 KPI锛歐MAPE鈮?0%锛孊ias卤10%'],
-   ['T2', '鏍稿績楂橀攢閲?, 'A/U: d6闂ㄦ鏇撮珮锛汢/C: AMAZON d6鈮?~10锛沘ctive6鈮?銆乤ctive2=2銆乧v6鈮?.80~0.90', '0.25*d3 + 0.55*d6 + 0.20*d12锛屽啀鍋氳秼鍔?鏈堜唤/淇濆畧绯绘暟涓庝笂涓嬮檺鎴柇', '鏍稿績 KPI锛歐MAPE鈮?5%锛孊ias卤10%'],
-   ['T3', '涓珮閿€閲忕ǔ瀹氬眰', 'A/B/C: AMAZON 涓瓑閿€閲忎笖杩炵画鍔ㄩ攢锛沜v6鈮?.95~1.05锛涚敤浜庢墿澶ц鐩栦絾涓嶇壓鐗叉牳蹇冨噯纭巼', '0.35*d3 + 0.50*d6 + 0.15*d12锛屽啀鍋氳秼鍔?鏈堜唤/淇濆畧绯绘暟涓庝笂涓嬮檺鎴柇', '涓婚娴?KPI锛歐MAPE鈮?5%锛孊ias卤15%'],
-   ['T3P', '闈?AMAZON 浼樿川绋冲畾灞?, '浠?B/C 鐨?UNKNOWN/WALMART/TEMU/TIKTOK锛岃姹?d6鈮?~8銆乤ctive6=6銆乤ctive2=2銆乧v6鈮?.50~0.55', '0.45*d3 + 0.45*d6 + 0.10*d12锛岄潪鏍稿績娓犻亾鏇村亸杩?/6鏈?, '涓婚娴?KPI锛歐MAPE鈮?5%锛孊ias卤15%'],
-   ['T4A', 'AMAZON 杈圭晫鍙娴嬪眰', 'A/B/C: 浠?AMAZON锛岄攢閲忚緝浣庝絾浠嶆湁杩炵画鎬э紱V4.1 瀵?B/C 瑕佹眰 active2=2锛汥 浠呮瀬灏戠ǔ瀹氬搧鍙繘 T4A', '0.50*d3 + 0.45*d6 + 0.05*d12锛屼綆缃俊骞惰缃洿瀹?P10/P90', '杈圭晫 KPI锛歐MAPE鈮?0%锛孊ias卤20%'],
-   ['T4B', '绋冲畾杩炵画淇濆簳灞?, '鏈繘 T1鈥揟4A锛氶暱鍘嗗彶 active12鈮?锛涙柊鍝?鐭巻鍙茶繎2鏈堣繛缁湁閿€涓?active6鈮?', '闀垮巻鍙?0.35*d3+0.45*d6+0.20*d12锛涚煭鍘嗗彶 0.55*d3+0.45*d6', '淇濆簳 KPI锛歐MAPE鈮?0%锛屼笉璁″叆涓诲噯纭巼'],
--  ['T99', '寮傚父/浣庤寰嬩繚瀹堜繚搴曞眰', '杩炵画鎬т笉瓒炽€乧v 杩囬珮鎴栬繎绔急淇″彿锛涜繎30鈮? 鏃跺綊闆?, 'max(杩?0,杩?0)脳0.6锛岃繙鏈埫?.72锛涗笉杩涗富 KPI', '涓嶈鍏ヤ富鍑嗙‘鐜囩粺璁?],
-+  ['T99', '寮傚父/浣庤寰嬩繚瀹堜繚搴曞眰', '杩炵画鎬т笉瓒炽€乧v 杩囬珮鎴栬繎绔急淇″彿锛涜繎30鈮? 鏃跺綊闆?, 'max(杩?0,杩?0)脳0.8锛岃繙鏈埫?.72锛涗笉杩涗富 KPI', '涓嶈鍏ヤ富鍑嗙‘鐜囩粺璁?],
- ] as const;
- 
- function AllCategoryV41StrategySummary() {
-   const { data: versions } = useQuery({
-     queryKey: ['sales-forecast-versions', 'draft'],
-     queryFn: () => api.getSalesForecastVersions({ status: 'draft' }),
+ describe('isFormalForecastStartMonth', () => {
+   it('treats current and future start months as formal', () => {
+     const now = new Date('2026-12-03T04:00:00.000Z');
+@@ -53,6 +54,21 @@ describe('decideFormalGenerateAction', () => {
+         assert.match(err.message, /landing/);
+         return true;
+       },
+     );
    });
-   const latestDraft = versions?.[0];
++});
++
++it('formal month rejects partial sku scope at policy layer', () => {
++  assert.equal(
++    assertFormalFullScopeAllowed({ startMonth: '2026-12', skuCode: 'DJ1', now: new Date('2026-12-03T00:00:00Z') }),
++    false,
++  );
++  assert.equal(
++    assertFormalFullScopeAllowed({ startMonth: '2026-12', projectGroups: ['G1'], now: new Date('2026-12-03T00:00:00Z') }),
++    false,
++  );
++  assert.equal(
++    assertFormalFullScopeAllowed({ startMonth: '2026-12', now: new Date('2026-12-03T00:00:00Z') }),
++    true,
++  );
+ });
+\ No newline at end of file
+diff --git a/apps/web/server/lib/forecast-formal-month.ts b/apps/web/server/lib/forecast-formal-month.ts
+index 69fcf69..da074e5 100644
+--- a/apps/web/server/lib/forecast-formal-month.ts
++++ b/apps/web/server/lib/forecast-formal-month.ts
+@@ -52,6 +52,18 @@ export async function resolveFormalGenerateAction(startMonth: string, now = new
+   if (!isFormalForecastStartMonth(startMonth, now)) {
+     return { action: 'create' as const };
+   }
+   const existing = await findActiveFormalVersionByStartMonth(startMonth);
+   return decideFormalGenerateAction({ startMonth, existing });
++}
++
++export function assertFormalFullScopeAllowed(input: {
++  startMonth: string;
++  skuCode?: string | null;
++  projectGroups?: string[] | null;
++  now?: Date;
++}): boolean {
++  if (!isFormalForecastStartMonth(input.startMonth, input.now)) return true;
++  if (input.skuCode?.trim()) return false;
++  if (input.projectGroups?.some((g) => g.trim())) return false;
++  return true;
+ }
+\ No newline at end of file
+diff --git a/apps/web/server/routes/sales-forecast.ts b/apps/web/server/routes/sales-forecast.ts
+index c3122ce..67fad36 100644
+--- a/apps/web/server/routes/sales-forecast.ts
++++ b/apps/web/server/routes/sales-forecast.ts
+@@ -84,10 +84,15 @@ import {
+ } from '../lib/forecast-region-rollup.js';
+ import {
+   parseAndValidateForecastStartMonth,
+   resolveForecastStartMonthAsOf,
+ } from '../lib/forecast-start-month.js';
++import {
++  assertFormalFullScopeAllowed,
++  isFormalForecastStartMonth,
++  resolveFormalGenerateAction,
++} from '../lib/forecast-formal-month.js';
+ import { runDifySingleSkuForecast } from '../lib/forecast-dify-single.js';
+ import { normalizeForecastExogenousInput } from '../lib/forecast-exogenous-input.js';
+ import { isSalesForecastWorkflowEnabled } from '../integrations/dify.js';
+ import {
+   aggregateSalesHistoryMonthlyFromDaily,
+@@ -533,14 +538,48 @@ salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data
+       // 历史草稿开始月可能超出「当月往前 6 个月」校验窗；仍用 resolve 的 asOf 供生成链路
+       effectiveAsOf = resolveForecastStartMonthAsOf(effectiveStartMonth);
+     }
+   }
  
-   return (
++  let taskSkuCode = skuCode;
++  let taskProjectGroups = projectGroups.length ? projectGroups : undefined;
++
++  if (
++    !assertFormalFullScopeAllowed({
++      startMonth: effectiveStartMonth,
++      skuCode,
++      projectGroups: taskProjectGroups,
++    })
++  ) {
++    return c.json(
++      { message: '正式月度预测仅支持全平台全量商品；部分 SKU/项目组请用回测月或后续实验入口' },
++      400,
++    );
++  }
++
++  if (!targetVersionId && isFormalForecastStartMonth(effectiveStartMonth)) {
++    const decision = await resolveFormalGenerateAction(effectiveStartMonth);
++    if (decision.action === 'open_draft') {
++      const version = await getForecastVersionById(decision.versionId!);
++      if (!version) {
++        return c.json({ message: '开始月正式草稿不存在或已删除' }, 404);
++      }
++      return c.json({ async: false, action: 'open_existing', version });
++    }
++    if (decision.action === 'require_unpublish') {
++      return c.json({ message: decision.message, versionId: decision.versionId }, 409);
++    }
++    forceNewVersion = true;
++    existingVersionId = undefined;
++    taskSkuCode = undefined;
++    taskProjectGroups = undefined;
++  }
++
+   const taskInput = {
+     platform,
+-    projectGroups: projectGroups.length ? projectGroups : undefined,
+-    skuCode,
++    projectGroups: taskProjectGroups,
++    skuCode: taskSkuCode,
+     versionName: versionName ?? autoVersionName,
+     monthCount,
+     startMonth: effectiveStartMonth,
+     today: effectiveAsOf,
+     createdBy: user.id,
 diff --git a/apps/web/src/pages/SalesForecastListPage.tsx b/apps/web/src/pages/SalesForecastListPage.tsx
-index 71f3cc4..9359d23 100644
+index e7de4da..86e58d7 100644
 --- a/apps/web/src/pages/SalesForecastListPage.tsx
 +++ b/apps/web/src/pages/SalesForecastListPage.tsx
-@@ -322,21 +322,21 @@ export function SalesForecastListPage() {
-                   <span className="text-text-main">鏈夐娴嬭</span>锛氳娓犻亾閫氳繃鍑嗗叆骞跺啓鍏ラ娴嬫槑缁嗭紙鍒楄〃銆孲KU / 琛屾暟銆嶄腑鐨?                   SKU 鏁颁负鏈夐娴嬭鐨勫幓閲嶅晢鍝佹暟锛夈€?                 </li>
-                 <li>
-                   <span className="text-text-main">浠呮湁澶嶆牳銆佹棤棰勬祴琛?/span>锛氫緥濡傝娓犻亾杩?90 澶╂棤閿€閲忎笖鍘嗗彶涓嶈冻锛岀郴缁熻烦杩囬娴嬨€佷粎鍦ㄥ悗鍙扮暀鐥曪紝鐣岄潰涓嶅啀鍗曠嫭灞曠ず澶嶆牳娓呭崟銆?                 </li>
-                 <li>
-                   <span className="text-text-main">鏈Е鍙?/span>锛氬悇娓犻亾鍧囨棤閿€閲忚褰曪紝鐢熸垚鏃剁洿鎺ヨ烦杩囷紝涓嶅啓棰勬祴涔熶笉鐣欏鏍搞€?                 </li>
-                 <li>
--                  <span className="text-text-main">T99</span>锛氭湁杩戞湡鍔ㄩ攢鏃剁郴缁熷啓淇濆畧淇濆簳鏁帮紙max(杩?0,杩?0)脳0.6锛夛紱杩?0=0 褰掗浂锛涜繎30&gt;0.2 鏃朵紭鍏?T4B 淇濆簳锛屼笉杞绘槗褰掑叆 T99銆?+                  <span className="text-text-main">T99</span>锛氭湁杩戞湡鍔ㄩ攢鏃剁郴缁熷啓淇濆畧淇濆簳鏁帮紙max(杩?0,杩?0)脳0.8锛夛紱杩?0=0 褰掗浂锛涜繎30&gt;0.2 鏃朵紭鍏?T4B 淇濆簳锛屼笉杞绘槗褰掑叆 T99銆?                 </li>
-               </ul>
-               <p className="mt-2 text-xs text-text-sub">
-                 鍗曟笭閬?/ 鍝佺被 / 鍗?SKU 鐢熸垚浼氬悇鑷骇鐢熺嫭绔嬪揩鐓э紙鎴栧崟 SKU 鍚堝苟杩涚洰鏍囪崏绋匡級锛屼究浜庡疄楠屽姣旓紱姝ｅ紡琛ヨ揣寤鸿鐢ㄣ€屽叏骞冲彴銆嶅叏閲忕敓鎴愩€?               </p>
-             </CardHeader>
-             <CardContent className="space-y-4">
+@@ -92,10 +92,17 @@ export function SalesForecastListPage() {
+   const startMonthOptions = useMemo(() => buildForecastStartMonthOptions(), []);
+   const [baselineProgress, setBaselineProgress] = useState<string | null>(null);
+   const [generationSummary, setGenerationSummary] = useState<string | null>(null);
+   const [excludeAccessories, setExcludeAccessories] = useState(true);
+   const isBacktestStartMonth = generationStartMonth < formatForecastStartMonth();
++  const isFormalStartMonth = !isBacktestStartMonth;
++
++  useEffect(() => {
++    if (!isFormalStartMonth) return;
++    setGenerationProjectGroups([]);
++    setGenerationSkuCode('');
++  }, [isFormalStartMonth, generationStartMonth]);
+   const generationSkuCodes = useMemo(
+     () => splitGenerationSkuCodes(generationSkuCode),
+     [generationSkuCode],
+   );
+ 
+@@ -206,12 +213,15 @@ export function SalesForecastListPage() {
+ 
+   const generateBaseline = useMutation({
+     mutationFn: async () => {
+       setBaselineProgress(null);
+       const initial = await api.generateSalesForecastBaseline({
+-        projectGroups: generationProjectGroups.length ? generationProjectGroups : undefined,
+-        skuCode: generationSkuCode.trim() || undefined,
++        projectGroups:
++          isBacktestStartMonth && generationProjectGroups.length
++            ? generationProjectGroups
++            : undefined,
++        skuCode: isBacktestStartMonth && generationSkuCode.trim() ? generationSkuCode.trim() : undefined,
+         monthCount: FORECAST_HORIZON_MONTHS,
+         startMonth: generationStartMonth,
+         excludeAccessories,
+       });
+ 
+@@ -256,10 +266,23 @@ export function SalesForecastListPage() {
+ 
+       throw new Error('等待后台生成超时。任务可能仍在写入，请稍后刷新版本列表，不要再次全量生成');
+     },
+     onSuccess: async (data) => {
+       setBaselineProgress(null);
++      if ('action' in data && data.action === 'open_existing') {
++        setGenerationSummary(`已打开 ${generationStartMonth} 正式月现有草稿（未重复生成）`);
++        await Promise.all([
++          qc.invalidateQueries({ queryKey: ['sales-forecast-versions'] }),
++          qc.invalidateQueries({ queryKey: ['sales-forecast-version'] }),
++        ]);
++        navigate(
++          `/data/forecast/${data.version.id}${buildForecastVersionDetailSearch({
++            view: 'review',
++          })}`,
++        );
++        return;
++      }
+       const rowInfo = `${data.forecastRows.toLocaleString()} 行预测`;
+       const platformInfo = data.platformsGenerated?.length
+         ? `（${data.platformsGenerated.length} 个平台）`
+         : '';
+       setGenerationSummary(`草稿已生成：${rowInfo}${platformInfo}`);
+@@ -416,26 +439,37 @@ export function SalesForecastListPage() {
+                   </ul>
+                 </div>
+               </details>
                <div className="flex flex-wrap items-end gap-2">
-                 <label className="space-y-1 text-sm">
-                   <span className="text-text-sub">娓犻亾</span>
+                 <label className="w-56 shrink-0 space-y-1 text-sm">
+-                  <span className="text-text-sub">项目组（可多选，不选为全部）</span>
+-                  <ProjectGroupSearchSelect
+-                    value={generationProjectGroups}
+-                    onChange={(next) => {
+-                      setGenerationProjectGroups(next);
+-                      generateBaseline.reset();
+-                    }}
+-                    placeholder="搜索项目组…"
+-                  />
++                  <span className="text-text-sub">
++                    项目组（可多选，不选为全部）
++                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
++                  </span>
++                  <div className={isFormalStartMonth ? 'pointer-events-none opacity-50' : undefined}>
++                    <ProjectGroupSearchSelect
++                      value={generationProjectGroups}
++                      onChange={(next) => {
++                        setGenerationProjectGroups(next);
++                        generateBaseline.reset();
++                      }}
++                      placeholder={isFormalStartMonth ? '正式月仅全量' : '搜索项目组…'}
++                    />
++                  </div>
+                 </label>
+                 <label className="w-72 shrink-0 space-y-1 text-sm">
+-                  <span className="text-text-sub">SKU（可选，可多个）</span>
++                  <span className="text-text-sub">
++                    SKU（可选，可多个）
++                    {isFormalStartMonth ? ' · 正式月不可用' : ''}
++                  </span>
+                   <Input
+-                    placeholder="多个用逗号或空格分隔"
++                    placeholder={
++                      isFormalStartMonth ? '正式月请全量生成' : '多个用逗号或空格分隔'
++                    }
+                     className="h-9 w-full"
+                     value={generationSkuCode}
++                    disabled={isFormalStartMonth}
+                     onChange={(e) => {
+                       setGenerationSkuCode(e.target.value);
+                       generateBaseline.reset();
+                     }}
+                   />
+@@ -487,10 +521,15 @@ export function SalesForecastListPage() {
+                 </Button>
+               </div>
+               {isBacktestStartMonth && (
+                 <p className="text-xs text-text-sub">训练数据截止至开始月之前（严格回测）</p>
+               )}
++              {isFormalStartMonth && (
++                <p className="text-xs text-text-sub">
++                  正式月（当月及未来）仅支持全平台全量生成；若该月已有草稿将直接打开，已发布则需先撤回。
++                </p>
++              )}
+               {baselineProgress && <p className="text-sm text-text-sub">{baselineProgress}</p>}
+               {generationSummary && !generateBaseline.isPending && (
+                 <p className="text-sm text-primary">{generationSummary}</p>
+               )}
+               {generateBaseline.isError && (
+
+## api.ts diff
+
+diff --git a/apps/web/src/lib/api.ts b/apps/web/src/lib/api.ts
+index ca2dbcd..18223e4 100644
+--- a/apps/web/src/lib/api.ts
++++ b/apps/web/src/lib/api.ts
+@@ -83,8 +83,56 @@ export type InventorySalesAnalyticsRowsResponse = {
+   };
+ };
+ 
++export type InventorySalesRegionCollabStatus =
++  | 'unmapped_sales'
++  | 'stockout'
++  | 'tight'
++  | 'imbalance'
++  | 'onhand_tight'
++  | 'overstock'
++  | 'healthy'
++  | 'no_velocity';
++
++export type InventorySalesRegionSummaryItem = {
++  region: string;
++  regionLabel: string;
++  warehouseCount: number;
++  qtyAvailable: number;
++  qtyInTransit: number;
++  effectiveQty: number;
++  sales7d: number;
++  sales14d: number;
++  sales30d: number;
++  avgDaily30d: number | null;
++  onHandCoverDays: number | null;
++  coverDays: number | null;
++  sellThrough30d: number | null;
++  minWarehouseCoverDays: number | null;
++  maxWarehouseCoverDays: number | null;
++  minWarehouseCode: string | null;
++  maxWarehouseCode: string | null;
++  regionLeadDays: number | null;
++  stockSource: 'cube_rows' | 'native_supplemented' | 'sales_only';
++  collabStatus: InventorySalesRegionCollabStatus;
++};
++
++export type InventorySalesSkuDomesticSummary = {
++  qtyDomesticUnshipped: number;
++  networkSales30d: number | null;
++  avgDaily30d: number | null;
++  coverDays: number | null;
++};
++
+ export type InventorySalesAnalyticsSkuDetail = {
++  skuCode?: string | null;
+   rows: InventorySalesAnalyticsRowItem[];
++  regions?: InventorySalesRegionSummaryItem[];
++  regionSummarySource?: 'snapshot' | 'fallback_from_rows';
++  domesticSummary?: InventorySalesSkuDomesticSummary | null;
++  meta?: {
++    snapshotDate: string | null;
++    sourceSalesAsOf: string | null;
++  };
+   queryReconcile: {
+     available: boolean;
+     note?: string;
+@@ -1471,6 +1519,89 @@ export type WarehouseRegionMapItem = {
+   updatedAt?: string;
+ };
+ 
++export type ExceptionPushSettings = {
++  id: string;
++  baseAppToken: string;
++  testChatId: string;
++  testChatName: string;
++  globalTestMode: boolean;
++  selfClearAccounts: string[];
++  countryWarehouseRules: Record<string, unknown>;
++};
++
++export type ExceptionPushRule = {
++  id: string;
++  code: string;
++  name: string;
++  sourceTableKey: string;
++  sourceTableId: string;
++  sourceViewId: string | null;
++  matchMode: string;
++  priority: number;
++  filterAst: Record<string, unknown>;
++  routingMode: string;
++  routingConfig: Record<string, unknown>;
++  scheduleType: string;
++  scheduleConfig: Record<string, unknown>;
++  cooldownHours: string | number;
++  cardFields: string[] | null;
++  runMode: string;
++  lastRunAt: string | null;
++};
++
++export type ExceptionPushTarget = {
++  id: string;
++  targetType: string;
++  feishuId: string;
++  name: string;
++  aliases: string[] | null;
++  email: string | null;
++  isActive: boolean;
++};
++
++export type ExceptionPushLog = {
++  id: string;
++  ruleCode: string | null;
++  triggerMode: string;
++  formalTargetName: string | null;
++  actualTargetName: string | null;
++  isTestPush: boolean;
++  orderCount: number;
++  orderKeys: string[] | null;
++  unmatchedKeys: string[] | null;
++  status: string;
++  errorMessage: string | null;
++  createdAt: string;
++};
++
++export type ExceptionPushLedgerItem = {
++  id: string;
++  ruleId: string;
++  orderKey: string;
++  formalTargetKey: string;
++  formalTargetName: string | null;
++  status: string;
++  lastPushedAt: string;
++  pushCount: number;
++};
++
++export type ExceptionPushRunResult = {
++  dryRun: boolean;
++  ruleCount: number;
++  pushedGroups: number;
++  orderCount: number;
++  unmatchedCount: number;
++  errors: string[];
++  preview: Array<{
++    ruleCode: string;
++    formalTargetName: string;
++    actualTargetId: string;
++    isTestPush: boolean;
++    orderKeys: string[];
++  }>;
++  unmatched?: Array<{ ruleCode: string; orderKey: string; reason: string }>;
++};
++
+ export type QcReinspectionListItem = {
+   id: string;
+   sourceRecordId: string;
+@@ -3504,11 +3635,23 @@ export const api = {
+     }
+     return handleExportResponse(res, 'xunjie-transfer.xlsx');
+   },
+-  createReorderSuggestionFromAlert: (body: { skuId: string }) =>
++  createReorderSuggestionFromAlert: (body: { skuId: string; fulfillmentRegion?: string | null }) =>
+     request<{ id: string; created: boolean; suggestedQty: number }>(
+       '/api/reorder/suggestions/from-alert',
+       { method: 'POST', body: JSON.stringify(body) },
+     ),
++  batchCreateReorderSuggestionsFromAlert: (
++    items: Array<{ skuId: string; fulfillmentRegion?: string | null }>,
++  ) =>
++    request<{
++      created: number;
++      updated: number;
++      failed: Array<{ skuId: string; message: string }>;
++      skipped: number;
++    }>('/api/reorder/suggestions/from-alert/batch', {
++      method: 'POST',
++      body: JSON.stringify({ items }),
++    }),
+   batchUpdateReorderSuggestions: (
+     items: Array<{
+       id: string;
+@@ -4602,6 +4745,18 @@ export const api = {
+           maxForecastRows: number;
+           platformCount?: number;
+         }
++      | {
++          async: false;
++          action: 'open_existing';
++          version: {
++            id: string;
++            versionNo: string;
++            versionName: string;
++            station?: string | null;
++            status: string;
++            startMonth?: string | null;
++          };
++        }
+       | {
+           async: false;
+           version: {
+@@ -4610,6 +4765,7 @@ export const api = {
+             versionName: string;
+             station?: string | null;
+             status: string;
++            startMonth?: string | null;
+           };
+           forecastRows: number;
+           reviewRows: number;
+@@ -4965,6 +5121,7 @@ export const api = {
+           actualDailyAvg: number;
+         }>;
+         currentMonthActualDailyAvg: number | null;
++        closedMonthActualDailyAvg?: Record<string, number | null>;
+         months: Array<{
+           id: string;
+           forecastYear: number;
+@@ -6438,6 +6595,72 @@ export const api = {
+       });
+       return res;
+     }),
++
++  getExceptionPushSettings: () =>
++    request<{
++      settings: ExceptionPushSettings | null;
++      sources: Record<string, { key: string; tableId: string; label: string }>;
++    }>('/api/logistics/exception-push/settings'),
++  patchExceptionPushSettings: (body: Partial<ExceptionPushSettings>) =>
++    request<{ settings: ExceptionPushSettings }>('/api/logistics/exception-push/settings', {
++      method: 'PATCH',
++      body: JSON.stringify(body),
++    }),
++  listExceptionPushRules: () =>
++    request<{ items: ExceptionPushRule[] }>('/api/logistics/exception-push/rules'),
++  patchExceptionPushRule: (id: string, body: Partial<ExceptionPushRule>) =>
++    request<{ item: ExceptionPushRule }>(`/api/logistics/exception-push/rules/${id}`, {
++      method: 'PATCH',
++      body: JSON.stringify(body),
++    }),
++  listExceptionPushTargets: () =>
++    request<{ items: ExceptionPushTarget[] }>('/api/logistics/exception-push/targets'),
++  syncExceptionPushChats: () =>
++    request<{ synced: number; items: ExceptionPushTarget[] }>(
++      '/api/logistics/exception-push/targets/sync-chats',
++      { method: 'POST' },
++    ),
++  syncExceptionPushUsersFromLogin: () =>
++    request<{ upserted: number }>('/api/logistics/exception-push/targets/users-from-login', {
++      method: 'POST',
++    }),
++  createExceptionPushTarget: (body: {
++    targetType: 'chat' | 'user';
++    feishuId: string;
++    name: string;
++    aliases?: string[];
++    email?: string;
++  }) =>
++    request<{ item: ExceptionPushTarget }>('/api/logistics/exception-push/targets', {
++      method: 'POST',
++      body: JSON.stringify(body),
++    }),
++  patchExceptionPushTarget: (id: string, body: Partial<ExceptionPushTarget>) =>
++    request<{ item: ExceptionPushTarget }>(`/api/logistics/exception-push/targets/${id}`, {
++      method: 'PATCH',
++      body: JSON.stringify(body),
++    }),
++  listExceptionPushLogs: (limit = 50) =>
++    request<{ items: ExceptionPushLog[] }>(`/api/logistics/exception-push/logs?limit=${limit}`),
++  listExceptionPushLedger: (limit = 50) =>
++    request<{ items: ExceptionPushLedgerItem[] }>(
++      `/api/logistics/exception-push/ledger?limit=${limit}`,
++    ),
++  resetExceptionPushLedgerCooldown: (id: string) =>
++    request<{ item: ExceptionPushLedgerItem }>(
++      `/api/logistics/exception-push/ledger/${id}/reset-cooldown`,
++      { method: 'POST' },
++    ),
++  dryRunExceptionPush: (body?: { ruleCodes?: string[] }) =>
++    request<ExceptionPushRunResult>('/api/logistics/exception-push/dry-run', {
++      method: 'POST',
++      body: JSON.stringify(body ?? {}),
++    }),
++  runExceptionPush: (body?: { ruleCodes?: string[]; force?: boolean }) =>
++    request<ExceptionPushRunResult>('/api/logistics/exception-push/run', {
++      method: 'POST',
++      body: JSON.stringify(body ?? {}),
++    }),
+ };
+ 
+ export function notifyExportOutcome(result: ExportOutcome) {

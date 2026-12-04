@@ -79,10 +79,11 @@ describe('planning metric export', () => {
   it('includes planning group in SKU and warehouse headers', () => {
     const skuCover = SKU_LIST_HEADER.find((h) => h.label === '预计可售天数');
     const skuPlan = SKU_LIST_HEADER.find((h) => h.label === '规划（网络口径）');
-    const whPlan = WAREHOUSE_LIST_HEADER.find((h) => h.label === '规划（本单元口径）');
+    const whPlan = WAREHOUSE_LIST_HEADER.find((h) => h.label === '规划（区域口径）');
     assert.deepEqual(skuCover?.children, ['依据', '当期日均', '含工厂', '海外+在途', '预计断货']);
-    assert.deepEqual(skuPlan?.children, ['预测日均', '建议补货', '建议调拨']);
-    assert.deepEqual(whPlan?.children, ['预测日均', '建议补货', '建议调拨']);
+    assert.deepEqual(skuPlan?.children, ['预测日均', '建议备货', '建议调拨']);
+    assert.deepEqual(whPlan?.children, ['预测日均', '建议备货', '建议调拨']);
+    assert.equal(WAREHOUSE_LIST_HEADER.some((h) => h.label === '平台'), false);
   });
 
   it('appends planning metrics to SKU and warehouse rows', () => {
@@ -91,7 +92,7 @@ describe('planning metric export', () => {
     assert.equal(skuRow[8], '销售预测');
     assert.equal(skuRow[9], '4');
     assert.deepEqual(skuRow.slice(-3), ['1.25', '120', '-']);
-    assert.equal(whRow[8], '12');
+    assert.equal(whRow[7], '12');
     assert.deepEqual(whRow.slice(-3), ['3.5', '30', '10']);
   });
 });

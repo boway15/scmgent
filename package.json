@@ -1,6 +1,6 @@
 {
   "name": "scm-agent",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "private": true,
   "scripts": {
     "dev": "pnpm --filter @scm/web dev",

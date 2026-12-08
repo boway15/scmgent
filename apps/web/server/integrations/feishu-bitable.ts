@@ -25,6 +25,39 @@ export function normalizeBitableKey(key: string): string {
   return key.trim().toLowerCase().replace(/\s+/g, '_');
 }
 
+/**
+ * Lookup / 公式单选在 display_formula_ref 下返回选项 ID，名称在 value_extra.options。
+ * 只取 value 里选中的 ID，避免把字段全部选项写进单元格。
+ */
+function singleOptionNames(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  const extra = obj.value_extra;
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return null;
+  const options = (extra as Record<string, unknown>).options;
+  if (!Array.isArray(options) || options.length === 0) return null;
+
+  const nameById = new Map<string, string>();
+  const fallbackNames: string[] = [];
+  for (const opt of options) {
+    if (!opt || typeof opt !== 'object') continue;
+    const rec = opt as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!name) continue;
+    fallbackNames.push(name);
+    if (typeof rec.id === 'string' && rec.id) nameById.set(rec.id, name);
+  }
+  if (!fallbackNames.length) return null;
+
+  if (Array.isArray(obj.value) && obj.value.every((item) => typeof item === 'string')) {
+    const mapped = (obj.value as string[])
+      .map((id) => nameById.get(id))
+      .filter((name): name is string => Boolean(name));
+    if (mapped.length) return mapped.join(', ');
+  }
+  return fallbackNames.join(', ');
+}
+
 /** Extract a scalar string from a Bitable field value. */
 export function extractFieldValue(value: unknown): string {
   if (value == null) return '';
@@ -47,6 +80,8 @@ export function extractFieldValue(value: unknown): string {
   }
 
   if (typeof value === 'object') {
+    const optionText = singleOptionNames(value);
+    if (optionText) return optionText;
     const obj = value as Record<string, unknown>;
     // 公式 / 查找引用：{ type, ui_type, value }
     if ('value' in obj && (obj.type != null || obj.ui_type != null)) {

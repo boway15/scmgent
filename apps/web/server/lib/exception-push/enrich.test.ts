@@ -28,6 +28,23 @@ describe('exception-push enrich', () => {
     assert.match(String(row._row_url), /record=rec1/);
   });
 
+  it('maps lookup 处理状态 option ids to option names', () => {
+    const row = enrichExceptionRow(
+      'rec-status',
+      {
+        订单号: 'O-status',
+        处理状态: {
+          type: 'single_option',
+          value: ['optLeqwTnC'],
+          value_extra: { options: [{ id: 'optLeqwTnC', name: '处理中' }] },
+        },
+      },
+      { appToken: 'app', tableId: 'tbl', selfClearAccounts: [] },
+    );
+    assert.equal(row['处理状态'], '处理中');
+    assert.equal(row._processing_status, '处理中');
+  });
+
   it('flags other warehouse stock when regional avail is short', () => {
     const row = enrichExceptionRow(
       'rec2',

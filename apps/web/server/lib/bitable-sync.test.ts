@@ -44,6 +44,23 @@ describe('extractFieldValue', () => {
   it('keeps numeric zero in arrays', () => {
     assert.equal(extractFieldValue([0, 1]), '0, 1');
   });
+
+  it('reads lookup single-select names instead of option ids', () => {
+    assert.equal(
+      extractFieldValue({
+        type: 'single_option',
+        value: ['optLeqwTnC', 'optOther'],
+        value_extra: {
+          options: [
+            { id: 'optLeqwTnC', name: '处理中' },
+            { id: 'optOther', name: '已完成' },
+            { id: 'optUnused', name: '待处理' },
+          ],
+        },
+      }),
+      '处理中, 已完成',
+    );
+  });
 });
 
 describe('mapBitableRecordToRow', () => {

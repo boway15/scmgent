@@ -42,6 +42,7 @@ import { FORECAST_HORIZON_MONTHS } from './forecast-limits.js';
 import { getKpiTarget, isKpiMet } from './forecast-kpi-targets.js';
 import { segmentLabel, type ProfileSegment } from './forecast-profile-class.js';
 import { isAllCatV41KpiComparableTier } from './forecast-allcat-v41.js';
+import type { ForecastAlgoMode } from './forecast-algo-mode.js';
 import { parseHorizonDiscountProduct } from './forecast-flex-bias-attribution.js';
 
 const WALK_FORWARD_KPI_TIERS = ['T1', 'T2', 'T3', 'T3P', 'T4A'] as const;
@@ -383,7 +384,7 @@ export type WalkForwardBacktestInput = {
   /** 仅过滤分层汇总输出，不改变写库范围 */
   tierFilter?: 'core' | 'mid' | 'tail' | 'all';
   /** legacy | monthly_abcd */
-  algoMode?: 'legacy' | 'monthly_abcd';
+  algoMode?: ForecastAlgoMode;
   /** 启用柔性窗 T4A/T4B/T99 影子偏差校正 */
   flexBiasShadow?: boolean;
   /** 类目季节指数：off | shadow | on。默认读配置（shadow）。 */
@@ -472,6 +473,7 @@ async function loadWalkForwardExportRows(
       skuId: salesForecastMonthly.skuId,
       skuCode: skus.code,
       station: salesForecastMonthly.station,
+      salesRegion: salesForecastMonthly.salesRegion,
       platform: salesForecastMonthly.platform,
       forecastYear: salesForecastMonthly.forecastYear,
       month: salesForecastMonthly.month,
@@ -501,6 +503,7 @@ async function loadWalkForwardExportRows(
     .select({
       skuCode: skus.code,
       station: forecastAccuracyMonthly.station,
+      salesRegion: forecastAccuracyMonthly.salesRegion,
       platform: forecastAccuracyMonthly.platform,
       forecastYear: forecastAccuracyMonthly.forecastYear,
       month: forecastAccuracyMonthly.month,
@@ -515,10 +518,12 @@ async function loadWalkForwardExportRows(
   const accuracyKey = (row: {
     skuCode: string;
     station: string;
+    salesRegion: string;
     platform: string;
     forecastYear: number;
     month: number;
-  }) => `${row.skuCode}|${row.station}|${row.platform}|${row.forecastYear}|${row.month}`;
+  }) =>
+    `${row.skuCode}|${row.station}|${row.salesRegion}|${row.platform}|${row.forecastYear}|${row.month}`;
 
   const accuracyByKey = new Map(
     accuracyRows.map((row) => [

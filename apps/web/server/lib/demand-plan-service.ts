@@ -38,7 +38,7 @@ import { loadSeasonalityLookup, resolveSeasonalityFactors } from './forecast-col
 import { forecastMonthKey } from './forecast-demand.js';
 import { FORECAST_HORIZON_MONTHS } from './forecast-limits.js';
 import { loadMergedPublishedForecastBySkuIds } from './forecast-published-resolve.js';
-import { isAllCatV41AlgoMode, resolveForecastAlgoMode } from './forecast-algo-mode.js';
+import { isAllCatAlgoMode, resolveForecastAlgoMode } from './forecast-algo-mode.js';
 import { FORECAST_V41_PLATFORM_CODES } from './forecast-platform-scope.js';
 import { resolveFlexBiasShadowEnabled } from './forecast-flex-bias-shadow.js';
 import { resolveDemandPlanWeeklyAlgo } from './demand-plan-algo-mode.js';
@@ -420,7 +420,7 @@ export async function generateDemandPlanDraft(params: {
   const assumedEndKey = assumedEnd.toISOString().slice(0, 10);
   const monthlyFrom = new Date(Date.UTC(assumedEnd.getUTCFullYear(), assumedEnd.getUTCMonth() - 17, 1));
 
-  const useInlineV41 = isAllCatV41AlgoMode(resolveForecastAlgoMode(params.env?.FORECAST_ALGO_MODE));
+  const useInlineV41 = isAllCatAlgoMode(resolveForecastAlgoMode(params.env?.FORECAST_ALGO_MODE));
   const useV41W = useInlineV41 && resolveDemandPlanWeeklyAlgo(undefined, params.env) === 'v41_w';
   const v41Platforms = [...FORECAST_V41_PLATFORM_CODES];
 

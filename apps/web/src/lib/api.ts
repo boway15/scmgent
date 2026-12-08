@@ -1995,6 +1995,7 @@ export const api = {
         resourceId?: string | null;
         detail?: string | null;
         ipAddress?: string | null;
+        userAgent?: string | null;
         createdAt: string;
       }>;
       total: number;

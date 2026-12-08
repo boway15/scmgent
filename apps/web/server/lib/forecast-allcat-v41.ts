@@ -1894,15 +1894,17 @@ export function resolveWalkForwardMetricsTarget(
 
 /** 走步特征：仅使用 targetMonth 之前的历史（与 SQL target_month 对齐） */
 export function computeWalkForwardMetrics(
-  monthlyRows: Array<{ saleYear: number; month: number; qtySold: number }>,
+  monthlyRows: Array<{ saleYear: number; month: number; qtySold: number; countAsActive?: boolean }>,
   targetYear: number,
   targetMonth: number,
   historyCapEnd?: Date,
 ): AllCatV41Metrics {
   const qtyByMonth = new Map<string, number>();
+  const activeMonth = new Set<string>();
   for (const row of monthlyRows) {
     const key = monthKey(row.saleYear, row.month);
     qtyByMonth.set(key, (qtyByMonth.get(key) ?? 0) + row.qtySold);
+    if ((Number(row.qtySold) || 0) > 0 && row.countAsActive !== false) activeMonth.add(key);
   }
 
   const effective = resolveWalkForwardMetricsTarget(targetYear, targetMonth, historyCapEnd);
@@ -1921,8 +1923,8 @@ export function computeWalkForwardMetrics(
     let count = 0;
     for (let i = 1; i <= monthCount; i++) {
       const d = monthStartUtc(target.getUTCFullYear(), target.getUTCMonth() + 1 - i);
-      const qty = qtyByMonth.get(monthKey(d.getUTCFullYear(), d.getUTCMonth() + 1)) ?? 0;
-      if (qty > 0) count += 1;
+      const key = monthKey(d.getUTCFullYear(), d.getUTCMonth() + 1);
+      if (activeMonth.has(key)) count += 1;
     }
     return count;
   };

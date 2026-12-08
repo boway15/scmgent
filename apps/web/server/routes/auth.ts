@@ -80,14 +80,30 @@ authRoutes.post('/auth/register', async (c) => {
   try {
     const user = await registerEmailUser({ email, password, name: body.name });
     await issueSession(c, user);
-    await writeAuditLog(c, { action: 'auth.register', resourceType: 'user', resourceId: user.id, user });
+    await writeAuditLog(c, {
+      action: 'auth.register',
+      resourceType: 'user',
+      resourceId: user.id,
+      user,
+      detail: { result: 'success' },
+    });
     return c.json({ ok: true, user });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Registration failed';
     if (msg === 'Email already registered') {
+      await writeAuditLog(c, {
+        action: 'auth.register_failed',
+        resourceType: 'user',
+        detail: { result: 'failed', reason: 'email_exists', email: email.slice(0, 200) },
+      });
       return c.json({ message: '该邮箱已注册' }, 409);
     }
     console.error('[auth] register error:', err);
+    await writeAuditLog(c, {
+      action: 'auth.register_failed',
+      resourceType: 'user',
+      detail: { result: 'failed', reason: 'error', email: email.slice(0, 200) },
+    });
     return c.json({ message: '注册失败，请稍后重试' }, 500);
   }
 });
@@ -108,9 +124,24 @@ authRoutes.post('/auth/login', async (c) => {
   try {
     const user = await loginEmailUser(email, password);
     await issueSession(c, user);
-    await writeAuditLog(c, { action: 'auth.login', resourceType: 'user', resourceId: user.id, user });
+    await writeAuditLog(c, {
+      action: 'auth.login',
+      resourceType: 'user',
+      resourceId: user.id,
+      user,
+      detail: { result: 'success' },
+    });
     return c.json({ ok: true, user });
   } catch {
+    await writeAuditLog(c, {
+      action: 'auth.login_failed',
+      resourceType: 'user',
+      detail: {
+        result: 'failed',
+        reason: 'invalid_credentials',
+        email: email.slice(0, 200),
+      },
+    });
     return c.json({ message: '邮箱或密码错误' }, 401);
   }
 });
@@ -140,6 +171,11 @@ authRoutes.get('/auth/feishu/callback', async (c) => {
   const savedState = getCookie(c, 'oauth_state');
 
   if (!code || !state || state !== savedState) {
+    await writeAuditLog(c, {
+      action: 'auth.feishu_login_failed',
+      resourceType: 'user',
+      detail: { result: 'failed', reason: 'invalid_oauth_state' },
+    });
     return c.redirect('/login?error=invalid_oauth_state');
   }
 
@@ -147,11 +183,22 @@ authRoutes.get('/auth/feishu/callback', async (c) => {
     const feishuUser = await exchangeCodeForUser(code);
     const user = await findOrCreateFeishuUser(feishuUser);
     await issueSession(c, user);
-    await writeAuditLog(c, { action: 'auth.feishu_login', resourceType: 'user', resourceId: user.id, user });
+    await writeAuditLog(c, {
+      action: 'auth.feishu_login',
+      resourceType: 'user',
+      resourceId: user.id,
+      user,
+      detail: { result: 'success' },
+    });
     deleteCookie(c, 'oauth_state', { path: '/' });
     return c.redirect('/');
   } catch (err) {
     console.error('[auth] Feishu callback error:', err);
+    await writeAuditLog(c, {
+      action: 'auth.feishu_login_failed',
+      resourceType: 'user',
+      detail: { result: 'failed', reason: 'oauth_failed' },
+    });
     return c.redirect('/login?error=oauth_failed');
   }
 });
@@ -160,7 +207,13 @@ authRoutes.post('/auth/logout', async (c) => {
   const user = await getCurrentUserOptional(c);
   deleteCookie(c, COOKIE_NAME, { path: '/' });
   if (user) {
-    await writeAuditLog(c, { action: 'auth.logout', resourceType: 'user', resourceId: user.id, user });
+    await writeAuditLog(c, {
+      action: 'auth.logout',
+      resourceType: 'user',
+      resourceId: user.id,
+      user,
+      detail: { result: 'success' },
+    });
   }
   return c.json({ ok: true });
 });

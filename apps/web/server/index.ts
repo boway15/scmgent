@@ -36,6 +36,7 @@ import { roleRoutes } from './routes/roles.js';
 import { importRoutes } from './routes/import.js';
 import { aiRoutes } from './routes/ai.js';
 import { authMiddleware } from './middleware/auth.js';
+import { auditMutationMiddleware } from './lib/audit-mutation.js';
 import { requireWrite, requireBusinessRead } from './lib/rbac.js';
 import { procurementRoutes } from './routes/procurement.js';
 import { procurementListRoutes } from './routes/procurement-lists.js';
@@ -132,6 +133,8 @@ app.get('/api/health', async (c) => {
 // Each task handler still enforces X-Cron-Secret (or super_admin) via requireCronSecret.
 app.route('/api', taskRoutes);
 
+// After task routes so cron stays in task_runs. Wraps later /api routes, including 401/403.
+app.use('/api/*', auditMutationMiddleware);
 app.use('/api/*', authMiddleware);
 app.use('/api/*', requireBusinessRead());
 

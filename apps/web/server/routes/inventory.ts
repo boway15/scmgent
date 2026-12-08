@@ -27,7 +27,6 @@ import {
   needsReplenishmentByInventory,
   type ReplenishLight,
 } from '../lib/replenish-light.js';
-import { writeAuditLog } from '../lib/audit-log.js';
 import {
   buildEmptyInventoryOverviewListResponse,
   buildInventoryOverviewRows,

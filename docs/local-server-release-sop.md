@@ -388,7 +388,7 @@ docker stats
 
 | 变量 | 默认 | 说明 |
 |------|------|------|
-| `FORECAST_ALGO_MODE` | `allcat_v41` | 月销量预测；周计划内联仍依赖此模式为 V4.1 |
+| `FORECAST_ALGO_MODE` | `allcat_v42` | 月销量预测。周计划在 allcat 模式下仍走 `v41_inline`，与月预测算法分开 |
 | `DEMAND_PLAN_WEEKLY_ALGO` | `v41_inline` | `v41_inline` = 月 V4.1 拆周，前 4 周再向近 14/30/90 日均衰减混合；`v41_w` = 周走步 w4/w8/w12/w16 |
 
 **启用 V4.1-W（生产/本地 Docker）**

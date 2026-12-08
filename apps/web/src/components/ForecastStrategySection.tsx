@@ -171,7 +171,7 @@ function AllCategoryV41StrategySummary({ context }: { context: ForecastStrategyC
     <>
       <div>
         <h3 className="text-base font-semibold text-text-main">
-          当前生效策略：全品类 V4.1 分层 KPI + 季节影子落地 + 近端乐观抑制
+          当前生效策略：全品类 V4.2 四因子单品可反算模型（基准 × 季节 × 趋势 × 风控）
         </h3>
         <p className="mt-1 leading-relaxed text-text-sub">
           {isWeekly ? (
@@ -180,13 +180,10 @@ function AllCategoryV41StrategySummary({ context }: { context: ForecastStrategyC
             </>
           ) : (
             <>
-              运行时默认 <span className="font-medium text-text-main">FORECAST_ALGO_MODE=allcat_v41</span>。
-              T1–T4A 按 d2/d3/d6/d12 加权生成系统预测；T4B 对连续有销但未达主层门槛的 SKU 给出保守保底预测；T99
-              有近期动销时写保守保底数，近30=0 归零，Dify 可选覆盖。 选择「全平台」生成时，按 V4.1 支持平台分别写入预测行，列表查询
-              ALL 为分平台汇总，不写入 platform=ALL 物理行。日销站点按导入原文保存。预测仍按全站合并，station=ALL。 模型标识{' '}
-              <span className="font-medium text-text-main">allcat_kpi_corefirst_v41</span>
-              ；季节指数默认 <span className="font-medium text-text-main">mode=shadow</span>
-              ，基线生成结束后自动跑影子落地全流程。
+              运行时默认 <span className="font-medium text-text-main">FORECAST_ALGO_MODE=allcat_v42</span>（仍可通过环境变量回切{' '}
+              <span className="font-medium text-text-main">allcat_v41</span>）。
+              T1–T4A 按 d2/d3/d6/d12 基准日均连乘季节系数（0.60–1.80）、趋势系数（单品 + 同口径类目趋势 0.80–1.20）与风控系数（分层保守系数 × 远月折减，T1=0.92 / T4A=0.85）生成系统预测，取消后台影子落地与跨行整盘重塑，单品未触护栏行 100% 可反算；T4B 给连续低量品保守保底；T99 有近期动销时写保守保底数，近30=0 归零，Dify 可选覆盖。选择「全平台」生成时，按支持平台分别写入预测行，列表查询 ALL 为分平台汇总，不写入 platform=ALL 物理行。模型标识{' '}
+              <span className="font-medium text-text-main">allcat_v42_four_factor</span>。
             </>
           )}
           {isWeekly ? (

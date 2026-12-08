@@ -132,9 +132,15 @@ import {
 import {
   type ForecastAlgoMode,
   isAllCatV41AlgoMode,
+  isAllCatV42AlgoMode,
   isMonthlyAbcdAlgoMode,
   resolveForecastAlgoMode,
 } from './forecast-algo-mode.js';
+import {
+  ALLCAT_V42_MODEL,
+  computeAllCatV42ForecastForMonth,
+} from './forecast-allcat-v42.js';
+import { buildCategoryTrendContext } from './forecast-category-trend.js';
 import {
   ALLCAT_V41_MODEL,
   buildT99ReviewMessage,
@@ -921,6 +927,8 @@ async function generateBaselineForecastVersionForStation(input: {
   excludeAccessories?: boolean;
 }) {
   const seasonalIndexMode = input.seasonalIndexMode ?? resolveSeasonalIndexMode();
+  const effectiveAlgoMode = input.algoMode ?? resolveForecastAlgoMode();
+  const isV42 = isAllCatV42AlgoMode(effectiveAlgoMode);
   const platforms = resolveBaselineForecastPlatforms(input.platform);
   const finish = async (
     result: Awaited<ReturnType<typeof generateBaselineForStationPlatform>>,
@@ -942,8 +950,11 @@ async function generateBaselineForecastVersionForStation(input: {
       const asOf = input.today instanceof Date ? input.today : input.today ? new Date(input.today) : new Date();
       const historyCapEnd = effectiveRecentWindowEnd(asOf);
       const startMonth = result.version.startMonth ?? input.startMonth;
-      // mode=shadow：生成后自动跑影子落地全流程（promote→reshape→decay→再帽）
-      if (shouldRunShadowLandingAfterGenerate(seasonalIndexMode)) {
+      // V4.2 四因子模型单品 100% 可反算：不做后台影子落地或整盘比例重塑
+      if (isV42) {
+        const ready = await setForecastVersionPipelineStatus(result.version.id, 'ready');
+        if (ready) result.version = ready;
+      } else if (shouldRunShadowLandingAfterGenerate(seasonalIndexMode)) {
         try {
           await setForecastVersionPipelineStatus(result.version.id, 'landing');
           await applyShadowLandingPipeline({
@@ -1249,6 +1260,8 @@ async function generateBaselineForStationPlatform(input: {
   const algoMode = input.algoMode ?? resolveForecastAlgoMode();
   const useMonthlyAbcd = isMonthlyAbcdAlgoMode(algoMode);
   const useAllCatV41 = isAllCatV41AlgoMode(algoMode);
+  const useAllCatV42 = isAllCatV42AlgoMode(algoMode);
+  const useAllCat = useAllCatV41 || useAllCatV42;
   const flexBiasShadow = input.flexBiasShadow ?? resolveFlexBiasShadowEnabled();
   const calibration = loadForecastCalibrationConfig();
   const profileConfig = calibration.profile;
@@ -1279,13 +1292,13 @@ async function generateBaselineForStationPlatform(input: {
       await purgeForecastMonthsOutsideHorizon(version.id, horizon);
     }
   }
-  if (!useMonthlyAbcd && !useAllCatV41) {
+  if (!useMonthlyAbcd && !useAllCat) {
     await rebuildSeasonalityFromSalesHistoryMonthly({ createdBy: input.createdBy, asOf: today }).catch((err) => {
       console.warn('[forecast] seasonality rebuild skipped:', err instanceof Error ? err.message : err);
     });
   }
   const seasonalityLookup =
-    useMonthlyAbcd || useAllCatV41 ? new Map() : await loadSeasonalityLookup();
+    useMonthlyAbcd || useAllCat ? new Map() : await loadSeasonalityLookup();
   let skuRows = await db
     .select({
       id: skus.id,
@@ -1366,8 +1379,11 @@ async function generateBaselineForStationPlatform(input: {
    */
   const historyCapEnd = recentWindowEnd;
   const seasonalIndexMode = input.seasonalIndexMode ?? resolveSeasonalIndexMode();
-  const seasonalContext = useAllCatV41 && seasonalIndexMode !== 'off'
+  const seasonalContext = useAllCat && seasonalIndexMode !== 'off'
     ? await buildSeasonalIndexContext({ historyCapEnd })
+    : null;
+  const categoryTrendContext = useAllCatV42
+    ? await buildCategoryTrendContext({ historyCapEnd })
     : null;
   const lookbackFrom = toDateOnly(addDays(today, -DEFAULT_SALES_HISTORY_LOOKBACK_DAYS));
   const lookbackTo = toDateOnly(today);
@@ -1391,7 +1407,7 @@ async function generateBaselineForStationPlatform(input: {
         toDate: lookbackTo,
         platform,
       });
-      const dailyAll = useAllCatV41
+      const dailyAll = useAllCat
         ? await loadDailySalesBySkuIdsInRange({
             skuIds,
             fromDate: allChannelFrom,
@@ -1410,13 +1426,13 @@ async function generateBaselineForStationPlatform(input: {
         tables,
       );
       dailyAllBySku =
-        useAllCatV41 && input.platformDailyAllUnfiltered
+        useAllCat && input.platformDailyAllUnfiltered
           ? filterDailySalesMapByRegion(input.platformDailyAllUnfiltered, regionCode, tables)
           : new Map<string, DailySalesPoint[]>();
     } else {
       const { daily, dailyAll } = await loadFullDailyMaps();
       loadedDailyBySku = filterDailySalesMapByRegion(daily, regionCode, tables);
-      dailyAllBySku = useAllCatV41
+      dailyAllBySku = useAllCat
         ? filterDailySalesMapByRegion(dailyAll, regionCode, tables)
         : new Map<string, DailySalesPoint[]>();
     }
@@ -1428,7 +1444,7 @@ async function generateBaselineForStationPlatform(input: {
       platform,
       ...stationFilter,
     });
-    dailyAllBySku = useAllCatV41
+    dailyAllBySku = useAllCat
       ? await loadDailySalesBySkuIdsInRange({
           skuIds,
           fromDate: allChannelFrom,
@@ -1656,7 +1672,7 @@ async function generateBaselineForStationPlatform(input: {
     eligibilityStats.eligible += 1;
     eligibilityStats.byTier[eligibility.tier] += 1;
 
-    if (useAllCatV41) {
+    if (useAllCat) {
       const productCategory = resolveAllCatProductCategory(sku.productCategory ?? sku.category);
       const resolvedSeason = seasonalContext?.resolve({
         category: sku.category,
@@ -1673,6 +1689,59 @@ async function generateBaselineForStationPlatform(input: {
             shadowHorizonDecay: calibration.seasonalIndex?.shadowHorizonDecay,
           }
         : undefined;
+      const categoryTrend = useAllCatV42
+        ? categoryTrendContext?.resolve({
+            category: sku.category,
+            projectGroup: sku.projectGroup,
+            salesCountry: sku.salesCountry,
+          })
+        : undefined;
+      const activeForecastModel = useAllCatV42 ? ALLCAT_V42_MODEL : ALLCAT_V41_MODEL;
+      const computeAllCatForMonth = (params: {
+        forecastYear: number;
+        forecastMonth: number;
+        horizonIndex: number;
+        recent30DailyAvg: number;
+      }) =>
+        useAllCatV42
+          ? computeAllCatV42ForecastForMonth({
+              productCategory: sku.productCategory ?? sku.category,
+              platform,
+              forecastYear: params.forecastYear,
+              forecastMonth: params.forecastMonth,
+              horizonIndex: params.horizonIndex,
+              monthlyRows: monthlySalesRows,
+              recent30DailyAvg: params.recent30DailyAvg,
+              recent90DailyAvg,
+              peerPlatformRecentDaily,
+              historyCapEnd,
+              firstSaleDate,
+              demandReconstruct,
+              seasonalIndex: seasonalIndex
+                ? {
+                    byMonth: seasonalIndex.byMonth,
+                    sampleQty: seasonalIndex.sampleQty,
+                    level: seasonalIndex.level,
+                    k: seasonalIndex.k,
+                  }
+                : null,
+              categoryTrend,
+            })
+          : computeAllCatV41ForecastForMonth({
+              productCategory: sku.productCategory ?? sku.category,
+              platform,
+              forecastYear: params.forecastYear,
+              forecastMonth: params.forecastMonth,
+              horizonIndex: params.horizonIndex,
+              monthlyRows: monthlySalesRows,
+              recent30DailyAvg: params.recent30DailyAvg,
+              recent90DailyAvg,
+              peerPlatformRecentDaily,
+              historyCapEnd,
+              demandReconstruct,
+              flexBiasShadow,
+              seasonalIndex,
+            });
       const resolveRecent30ForHorizon = (horizonIndex: number) => {
         if (horizonIndex !== 0 || !mtdBlendEligible) {
           return {
@@ -1708,20 +1777,11 @@ async function generateBaselineForStationPlatform(input: {
         };
       };
       const anchorRecent = resolveRecent30ForHorizon(0);
-      const anchorV41 = computeAllCatV41ForecastForMonth({
-        productCategory: sku.productCategory ?? sku.category,
-        platform,
+      const anchorV41 = computeAllCatForMonth({
         forecastYear: horizon[0]?.forecastYear ?? today.getUTCFullYear(),
         forecastMonth: horizon[0]?.month ?? today.getUTCMonth() + 1,
         horizonIndex: 0,
-        monthlyRows: monthlySalesRows,
         recent30DailyAvg: anchorRecent.recent30,
-        recent90DailyAvg,
-        peerPlatformRecentDaily,
-        historyCapEnd,
-        demandReconstruct,
-        flexBiasShadow,
-        seasonalIndex,
       });
       const anchorTier = anchorV41.tier;
       const anchorForecastable = isAllCatV41Forecastable(anchorTier);
@@ -1754,20 +1814,11 @@ async function generateBaselineForStationPlatform(input: {
 
       for (const [horizonIndex, horizonMonth] of horizon.entries()) {
         const recentForHorizon = resolveRecent30ForHorizon(horizonIndex);
-        const v41 = computeAllCatV41ForecastForMonth({
-          productCategory: sku.productCategory ?? sku.category,
-          platform,
+        const v41 = computeAllCatForMonth({
           forecastYear: horizonMonth.forecastYear,
           forecastMonth: horizonMonth.month,
           horizonIndex,
-          monthlyRows: monthlySalesRows,
           recent30DailyAvg: recentForHorizon.recent30,
-          recent90DailyAvg,
-          peerPlatformRecentDaily,
-          historyCapEnd,
-          demandReconstruct,
-          flexBiasShadow,
-          seasonalIndex,
         });
         if (recentForHorizon.mtdBlend) {
           v41.horizonFactors.mtdBlend = recentForHorizon.mtdBlend;
@@ -1795,7 +1846,7 @@ async function generateBaselineForStationPlatform(input: {
             cv12m: v41.metrics.cv6,
             forecastDailyP10: v41.forecastDailyP10,
             forecastDailyP90: v41.forecastDailyP90,
-            forecastModel: ALLCAT_V41_MODEL,
+            forecastModel: activeForecastModel,
           });
           continue;
         }
@@ -1842,7 +1893,7 @@ async function generateBaselineForStationPlatform(input: {
           cv12m: v41.metrics.cv6,
           forecastDailyP10: v41.forecastDailyP10,
           forecastDailyP90: v41.forecastDailyP90,
-          forecastModel: ALLCAT_V41_MODEL,
+          forecastModel: activeForecastModel,
         });
       }
 

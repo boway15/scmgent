@@ -22,7 +22,18 @@ function requestIp(c: Context): string | null {
   return c.req.header('x-real-ip') ?? null;
 }
 
+const AUDIT_LOGGED_KEY = 'auditLogged';
+
+export function markAuditLogged(c: Context | null): void {
+  c?.set(AUDIT_LOGGED_KEY, true);
+}
+
+export function isAuditLogged(c: Context): boolean {
+  return c.get(AUDIT_LOGGED_KEY) === true;
+}
+
 export async function writeAuditLog(c: Context | null, input: AuditLogInput): Promise<void> {
+  markAuditLogged(c);
   try {
     let user = input.user ?? null;
     if (!user && c) {

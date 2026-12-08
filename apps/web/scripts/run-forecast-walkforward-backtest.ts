@@ -39,11 +39,19 @@ async function main() {
   const tierFilter =
     tierArg === 'core' || tierArg === 'mid' || tierArg === 'tail' ? tierArg : tierArg === 'all' ? 'all' : undefined;
   const csvArg = readArg('--csv');
+  const algoSuffix =
+    algoMode === 'monthly_abcd'
+      ? '-abcd'
+      : algoMode === 'allcat_v42'
+        ? '-v42'
+        : algoMode === 'legacy'
+          ? '-legacy'
+          : '';
   const csvPath = csvArg
     ? resolve(ROOT, csvArg)
     : resolve(
         ROOT,
-        `docs/samples/forecast-backtest/walkforward-${asOf}-${months}m${algoMode === 'monthly_abcd' ? '-abcd' : ''}${flexBiasShadow ? '-flex-shadow' : ''}.csv`,
+        `docs/samples/forecast-backtest/walkforward-${asOf}-${months}m${algoSuffix}${flexBiasShadow ? '-flex-shadow' : ''}.csv`,
       );
 
   if (!Number.isInteger(months) || months < 1 || months > 24) {

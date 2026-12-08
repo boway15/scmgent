@@ -1,14 +1,14 @@
-/** 预测主算法：legacy=horizon v2；monthly_abcd=月级 ABCD；allcat_v41=全品类 V4.1 KPI + T99 */
-export type ForecastAlgoMode = 'legacy' | 'monthly_abcd' | 'allcat_v41';
+/** 预测主算法：legacy=horizon v2；monthly_abcd=月级 ABCD；allcat_v41=全品类 V4.1；allcat_v42=四因子可反算 V4.2 */
+export type ForecastAlgoMode = 'legacy' | 'monthly_abcd' | 'allcat_v41' | 'allcat_v42';
 
-const VALID: ForecastAlgoMode[] = ['legacy', 'monthly_abcd', 'allcat_v41'];
+const VALID: ForecastAlgoMode[] = ['legacy', 'monthly_abcd', 'allcat_v41', 'allcat_v42'];
 
 export function resolveForecastAlgoMode(override?: string | null): ForecastAlgoMode {
-  const raw = (override ?? process.env.FORECAST_ALGO_MODE ?? 'allcat_v41').trim().toLowerCase();
+  const raw = (override ?? process.env.FORECAST_ALGO_MODE ?? 'allcat_v42').trim().toLowerCase();
   if (VALID.includes(raw as ForecastAlgoMode)) {
     return raw as ForecastAlgoMode;
   }
-  return 'allcat_v41';
+  return 'allcat_v42';
 }
 
 export function isMonthlyAbcdAlgoMode(mode?: ForecastAlgoMode): boolean {
@@ -17,4 +17,13 @@ export function isMonthlyAbcdAlgoMode(mode?: ForecastAlgoMode): boolean {
 
 export function isAllCatV41AlgoMode(mode?: ForecastAlgoMode): boolean {
   return (mode ?? resolveForecastAlgoMode()) === 'allcat_v41';
+}
+
+export function isAllCatV42AlgoMode(mode?: ForecastAlgoMode): boolean {
+  return (mode ?? resolveForecastAlgoMode()) === 'allcat_v42';
+}
+
+export function isAllCatAlgoMode(mode?: ForecastAlgoMode): boolean {
+  const resolved = mode ?? resolveForecastAlgoMode();
+  return resolved === 'allcat_v41' || resolved === 'allcat_v42';
 }

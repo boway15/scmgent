@@ -1,6 +1,7 @@
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { db, auditLogs } from '@scm/db';
+import { auditActionCodesForLabel } from '../../src/lib/audit-action-label.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 import { requireSuperAdmin } from '../middleware/auth.js';
 
@@ -21,6 +22,7 @@ auditLogRoutes.get('/audit-logs', requireSuperAdmin, async (c) => {
   if (userId) conditions.push(eq(auditLogs.userId, userId));
   if (q) {
     const pattern = `%${q}%`;
+    const labelCodes = auditActionCodesForLabel(q);
     conditions.push(
       or(
         ilike(auditLogs.action, pattern),
@@ -29,6 +31,8 @@ auditLogRoutes.get('/audit-logs', requireSuperAdmin, async (c) => {
         ilike(auditLogs.detail, pattern),
         ilike(auditLogs.resourceType, pattern),
         ilike(auditLogs.resourceId, pattern),
+        ilike(auditLogs.userAgent, pattern),
+        ...(labelCodes.length ? [inArray(auditLogs.action, labelCodes)] : []),
       )!,
     );
   }
@@ -47,6 +51,7 @@ auditLogRoutes.get('/audit-logs', requireSuperAdmin, async (c) => {
         resourceId: auditLogs.resourceId,
         detail: auditLogs.detail,
         ipAddress: auditLogs.ipAddress,
+        userAgent: auditLogs.userAgent,
         createdAt: auditLogs.createdAt,
       })
       .from(auditLogs)

@@ -171,7 +171,7 @@ function AllCategoryV41StrategySummary({ context }: { context: ForecastStrategyC
     <>
       <div>
         <h3 className="text-base font-semibold text-text-main">
-          当前生效策略：全品类 V4.2 四因子单品可反算模型（基准 × 季节 × 趋势 × 风控）
+          当前生效策略：全品类 V5.0（WMAPE-GBDT + 日级信号残差 + 样本外在线校准 + V4.2 分步长融合）
         </h3>
         <p className="mt-1 leading-relaxed text-text-sub">
           {isWeekly ? (
@@ -180,10 +180,11 @@ function AllCategoryV41StrategySummary({ context }: { context: ForecastStrategyC
             </>
           ) : (
             <>
-              运行时默认 <span className="font-medium text-text-main">FORECAST_ALGO_MODE=allcat_v42</span>（仍可通过环境变量回切{' '}
+              运行时默认 <span className="font-medium text-text-main">FORECAST_ALGO_MODE=allcat_v50</span>（仍可通过环境变量一键回切{' '}
+              <span className="font-medium text-text-main">allcat_v42</span> /{' '}
               <span className="font-medium text-text-main">allcat_v41</span>）。
-              T1–T4A 按 d2/d3/d6/d12 基准日均连乘季节系数（0.60–1.80）、趋势系数（单品 + 同口径类目趋势 0.80–1.20）与风控系数（分层保守系数 × 远月折减，T1=0.92 / T4A=0.85）生成系统预测，取消后台影子落地与跨行整盘重塑，单品未触护栏行 100% 可反算；T4B 给连续低量品保守保底；T99 有近期动销时写保守保底数，近30=0 归零，Dify 可选覆盖。选择「全平台」生成时，按支持平台分别写入预测行，列表查询 ALL 为分平台汇总，不写入 platform=ALL 物理行。模型标识{' '}
-              <span className="font-medium text-text-main">allcat_v42_four_factor</span>。
+              沿用 V4.2 的全品类分层（T1–T4A / T4B / T99）与 ghost 防控口径；在此基础上结合 2024 起完整月销长历史、SPU/类目去趋势季节指数、单品生命周期峰值特征、近 7/14/30 天日级速度与缺货断零恢复特征，严格在截止日期前训练直接优化 WMAPE 的梯度提升树并做样本外在线衰减校准，再按预测步长（近月偏重日级 GBDT、远月结合 V4.2 稳健锚定）几何融合；每行保留完整的 V4.2 四因子与 V5.0 校准归因（<span className="font-medium text-text-main">horizonFactors.v50</span>）。选择「全平台」生成时，按支持平台分别写入预测行，列表查询 ALL 为分平台汇总，不写入 platform=ALL 物理行。模型标识{' '}
+              <span className="font-medium text-text-main">allcat_v50_wmape_gbdt</span>。
             </>
           )}
           {isWeekly ? (
@@ -276,68 +277,36 @@ function AllCategoryV41StrategySummary({ context }: { context: ForecastStrategyC
           </ul>
         </div>
         <div className="rounded-md border border-border bg-background p-3">
-          <p className="font-medium text-text-main">V4.1 主算法</p>
+          <p className="font-medium text-text-main">{isWeekly ? '月预测基准（供周计划附录）' : 'V5.0 怎么出数'}</p>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
-            <li>
-              d2/d3/d6/d12 = 目标<strong>自然月</strong>之前 2/3/6/12 个完整自然月的月销合计，再 ÷ 60/91/182/365 得到日均（走步特征，<strong>无 d1</strong>）。
-              {isWeekly
-                ? ' 这些月销量只用来算出「本周月预测」，不是矩阵上的最终数字。'
-                : null}
-            </li>
-            <li>
-              近 30/90 为日销表上滚动 30/90 <strong>日历天</strong>（与 d 不同）；growth / T99 会用到。
-              {isWeekly ? ' 周计划近窗截止日为 planningRecentWindowEnd（业务日−2 与最大销日取早），月预测多为 effectiveRecentWindowEnd（常截上月末）。' : null}
-            </li>
-            <li>base_daily 按 T 层加权 → 趋势衰减（growth 用 recent30/90）→ 近端月渐减 → 层级保守系数 → 上下限 → 近端地板。</li>
+            {isWeekly ? (
+              <>
+                <li>周计划自己重算，不读取已发布月预测。下面这张表只说明月预测分层，不是周矩阵上的最终数字。</li>
+                <li>月预测默认已是 V5.0；周计划仍按自己的近端权重曲线生成。</li>
+              </>
+            ) : (
+              <>
+                <li>分层、断销归零和 T99 保底仍按下表，不通过改分层提高准确率。</li>
+                <li>先按 V4.2 四因子算出基准日均：基准 × 季节 × 趋势 × 风控。预测为 0 的行保持 0。</li>
+                <li>再用截止日期前的历史训练模型。月级看 2024 起月销、去趋势季节、生命周期和同平台换号；近 1～3 个月再叠加近 7/14/30 天速度、断货和恢复。训练直接优化 WMAPE，并用最近已结束月份做样本外校准。</li>
+                <li>近月更多采用日级结果，远月更多保留 V4.2，两数按预测步长做几何融合。结果限制在 V4.2 的 0.25～3 倍（长尾 0.2～4 倍）。</li>
+                <li>每行可在因子里核对 <span className="font-medium text-text-main">horizonFactors.v50</span>：V4.2 原值、校准后的月级值、日级值、融合权重。</li>
+                <li>生成结束后不做季节影子落地，也不做整盘比例重塑。</li>
+                <li>2026-06 至 2026-11 六个起点回测：主 KPI 月均 WMAPE 34.69% → 30.07%，月均 MAPE（有符号，偏高为正）-4.64% → -1.87%。T99 的 WMAPE 略升。</li>
+              </>
+            )}
           </ul>
         </div>
       </div>
 
       {!isWeekly ? (
-        <>
-          <div className="rounded-md border border-border bg-background p-3">
-            <p className="font-medium text-text-main">季节影子落地全流程（生成后自动）</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
-              <li>
-                生成时先写 V4.1 系统日均，并把类目/项目组季节指数的对照值写入 factors（
-                <code className="text-xs">seasonalIndex.shadowDaily</code>，mode=shadow）。
-              </li>
-              <li>
-                基线生成结束后<strong>自动</strong>执行：① 满幅影子写入系统日均 → ② 站点 SI 组合重塑（近端 blend≈0.5，11/12
-                旺季满幅）→ ③ 地平线衰减 shadowHorizonDecay=[1,1,0.85,0.7,0.6,0.55]（11/12 强制满幅）→ ④ 落地后再帽。
-              </li>
-              <li>
-                因此「再次生成」的草稿与已落地正式版应对齐同一口径；无需再手工跑落地脚本。
-              </li>
-            </ul>
-          </div>
-          <div className="rounded-md border border-border bg-background p-3">
-            <p className="font-medium text-text-main">近端锚定与乐观抑制（爆款护栏）</p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
-              <li>
-                MTD 混合：当月未过完且 mtdDays≥3 时，k=0 按{' '}
-                <code className="text-xs">nearTerm.mtdBlendWeight=0.66</code> 混合 MTD 与 recent30，温和抬近端（尤其首月）。
-              </li>
-              <li>
-                生成路径：近端 h≤1 且 recent30≥3 时，相对 max(recent30,d6) 抬升帽（平季 ×1.15 / 11–12 月 ×1.32）；次通道（非
-                Amazon）弱开局 recent30&lt;5 时 ×1.1。
-              </li>
-              <li>
-                落地后再帽（对准重塑过冲）：近端 h≤2 取{' '}
-                <strong>min(shadowDaily×1.16, run-rate×1.32)</strong> 双顶（有影子且 run-rate≥3），保留 12/1 季节落差；无影子时回退
-                max(recent30,d6)×1.10。次通道弱开局相对 min(shadow, recent30)×1.0；崩塌次通道跳过 peer 抬底。结果写入{' '}
-                <code className="text-xs">horizonFactors.postLandingOptimismCap</code>。
-              </li>
-              <li>
-                作用范围：MTD / V41 近端帽主影响 11–12；落地双顶可触及 k=2（约 1 月）；2–4 月不受本组旋钮影响。衰减后不再二次叠
-                flex，近端抬升不会把量挤到远端。
-              </li>
-              <li>
-                目标：压住 Top 爆款过冲的同时避免近端相对 MTD/run-rate 贴地；组合层仍可能略偏保守（尤其次通道），补货需留意断货风险。
-              </li>
-            </ul>
-          </div>
-        </>
+        <div className="rounded-md border border-border bg-background p-3">
+          <p className="font-medium text-text-main">回切旧算法</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-text-sub">
+            <li>环境变量改为 <span className="font-medium text-text-main">FORECAST_ALGO_MODE=allcat_v42</span> 后，恢复四因子单品可反算，仍不做整盘重塑。</li>
+            <li>改为 <span className="font-medium text-text-main">allcat_v41</span> 后，才走旧的季节影子落地和近端乐观抑制。</li>
+          </ul>
+        </div>
       ) : null}
 
       <div className="overflow-auto rounded-md border border-border bg-background">
@@ -451,12 +420,12 @@ export function ForecastStrategySection({ active, context = 'monthly' }: Props) 
         <Card>
           <CardHeader>
             <CardTitle>
-              {isWeekly ? '周预测口径' : '预测策略（V4.1 + 季节落地 + 乐观抑制）'}
+              {isWeekly ? '周预测口径' : '预测策略（全品类 V5.0）'}
             </CardTitle>
             <p className="text-sm text-text-sub">
               {isWeekly
                 ? '每周的预测每天 = 最近每天和本周月预测按比例相加。分层公式在文末附录。'
-                : '主预测为全品类 V4.1 分层 KPI；T99 走复核 + 可选 Dify LLM 单条预测。品类趋势系数见「品类趋势系数」Tab。'}
+                : '默认 allcat_v50。分层仍是 T1–T99；系统日均在 V4.2 四因子上按步长融合 WMAPE 模型。T99 可复核，也可选用 Dify 单条预测。'}
             </p>
           </CardHeader>
           <CardContent>

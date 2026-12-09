@@ -62,7 +62,7 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** 用户数据范围：dimension=project_group 时 value 为逻辑项目组 code；无行表示看全部。 */
+/** 用户数据范围：dimension=project_group 时 value 为逻辑项目组 code，或 * 表示全部；无行表示未分配。 */
 export const userDataScopes = pgTable(
   'user_data_scopes',
   {

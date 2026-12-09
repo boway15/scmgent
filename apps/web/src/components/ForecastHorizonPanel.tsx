@@ -184,7 +184,7 @@ export function ForecastHorizonPanel({
     salesRegions: salesRegionsForCalibration,
   });
 
-  const { data: horizon, isLoading } = useQuery({
+  const { data: horizon, isLoading, isError, error } = useQuery({
     queryKey: [
       'sales-forecast-horizon',
       filters,
@@ -433,6 +433,10 @@ export function ForecastHorizonPanel({
 
       {isLoading ? (
         <p className="text-text-sub">加载中…</p>
+      ) : isError ? (
+        <p className="text-sm text-destructive">
+          {error instanceof Error ? error.message : '预测明细加载失败'}
+        </p>
       ) : !horizon || horizon.total === 0 ? (
         <p className="text-sm text-text-sub">
           {horizon?.accessoryEmptyReason === 'excluded_at_generation'

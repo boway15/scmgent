@@ -17,6 +17,11 @@ import {
 
 export const PROJECT_GROUP_DIMENSION = 'project_group';
 
+/** 显式「全部」。存在这一行时不按项目组过滤，以后新增的项目组、类目、SKU 也可见。 */
+export const DATA_SCOPE_ALL = '*';
+
+export type DataScopeAssignmentMode = 'unset' | 'all' | 'restricted';
+
 /**
  * 数据范围。
  * - all：不限制
@@ -42,6 +47,26 @@ const MERGE_RESOLVE_MAX_DEPTH = 16;
 export function clearDataScopeCache(userId?: string) {
   if (userId) scopeCache.delete(userId);
   else scopeCache.clear();
+}
+
+/**
+ * 把库里的项目组范围值分成三种：
+ * - 含 `*`：全部（忽略同行的其它编号）
+ * - 没有有效值：未分配
+ * - 其余：指定逻辑项目组 code
+ */
+export function classifyProjectGroupScopeValues(values: Array<string | null | undefined> | null | undefined): {
+  mode: DataScopeAssignmentMode;
+  projectGroups: string[];
+} {
+  const trimmed = uniqueTrimmed(values);
+  if (trimmed.includes(DATA_SCOPE_ALL)) {
+    return { mode: 'all', projectGroups: [] };
+  }
+  if (trimmed.length === 0) {
+    return { mode: 'unset', projectGroups: [] };
+  }
+  return { mode: 'restricted', projectGroups: trimmed };
 }
 
 function uniqueTrimmed(values: Array<string | null | undefined> | null | undefined): string[] {
@@ -179,7 +204,10 @@ function buildRestrictedScope(
   };
 }
 
-/** 空配置 / super_admin → all；否则返回逻辑 code + 展开类目。 */
+/**
+ * 查询用的项目组范围。
+ * 无用户或 super_admin → all；含 `*` → all；无行 → 空范围；否则按逻辑 code 展开类目。
+ */
 export async function getUserProjectGroupScope(
   user: AuthUser | null | undefined,
 ): Promise<ProjectGroupScope> {
@@ -201,12 +229,14 @@ export async function getUserProjectGroupScope(
       ),
     );
 
-  const codes = uniqueTrimmed(rows.map((r) => r.value));
+  const classified = classifyProjectGroupScopeValues(rows.map((r) => r.value));
   let scope: ProjectGroupScope;
-  if (codes.length === 0) {
+  if (classified.mode === 'all') {
     scope = { mode: 'all' };
+  } else if (classified.mode === 'unset') {
+    scope = buildRestrictedScope([], []);
   } else {
-    const activeCodes = await resolveActiveProjectGroupCodes(codes);
+    const activeCodes = await resolveActiveProjectGroupCodes(classified.projectGroups);
     const categoryKeys = await expandLogicalCodesToCategoryKeys(activeCodes);
     scope = buildRestrictedScope(activeCodes, categoryKeys);
   }
@@ -348,6 +378,43 @@ export function filterLogicalProjectGroupOptions<T extends { code: string }>(
   return options.filter((o) => allowed.has(o.code));
 }
 
+const EMPTY_RESTRICTED_SCOPE: ProjectGroupScope = {
+  mode: 'restricted',
+  groups: [],
+  categoryKeys: [],
+  projectGroupKeys: [],
+  sourceKeys: [],
+};
+
+/**
+ * 预测接口用的范围。
+ * 页面筛选交集为空时拒绝；否则必须保留用户的 categoryKeys。
+ * 只回 { mode:'restricted', groups } 时，skuProjectGroupCondition 读不到类目，矩阵查询会抛错，页面显示成「暂无预测数据」。
+ * groups / projectGroupKeys 仍用中间段，供季节性 project_group 维度和 SKU 项目组校验。
+ */
+export function composeForecastRouteProjectGroupScope(
+  userScope: ProjectGroupScope,
+  scoped: { empty: boolean; groups: string[] },
+): { empty: boolean; scope: ProjectGroupScope } {
+  if (scoped.empty || (userScope.mode === 'restricted' && userScope.categoryKeys.length === 0)) {
+    return { empty: true, scope: EMPTY_RESTRICTED_SCOPE };
+  }
+  if (userScope.mode === 'all') {
+    return { empty: false, scope: userScope };
+  }
+  const groupKeys = scoped.groups.length > 0 ? scoped.groups : userScope.projectGroupKeys;
+  return {
+    empty: false,
+    scope: {
+      mode: 'restricted',
+      groups: groupKeys.length > 0 ? groupKeys : userScope.groups,
+      categoryKeys: userScope.categoryKeys,
+      projectGroupKeys: groupKeys.length > 0 ? groupKeys : userScope.projectGroupKeys,
+      sourceKeys: userScope.sourceKeys,
+    },
+  };
+}
+
 /** SQL 片段：完整类目 IN (...)。空数组勿调用。 */
 export function skuCategoryKeysInCondition(categoryKeys: string[]): SQL {
   return sql`${skuCategoryNormalizedSql()} IN (${sql.join(
@@ -483,6 +550,25 @@ export function filterProjectGroupOptions(
   return options.filter((g) => allowed.has(g));
 }
 
+/**
+ * 受限用户的项目组下拉直接用权限里的中间段。
+ * 不能先在全库取前 N 条再求交，否则本人的项目组不在前 N 条时下拉是空的。
+ * mode=all 返回 null，调用方继续走全库搜索。
+ */
+export function listScopedProjectGroupOptions(
+  scope: ProjectGroupScope,
+  query?: string | null,
+  limit = 50,
+): string[] | null {
+  if (scope.mode !== 'restricted') return null;
+  const needle = query?.trim().toLowerCase();
+  const cap = Math.min(Math.max(limit, 1), 200);
+  return scope.projectGroupKeys
+    .filter((key) => !needle || key.toLowerCase().includes(needle))
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    .slice(0, cap);
+}
+
 export async function listUserProjectGroupScopes(userId: string): Promise<string[]> {
   const rows = await db
     .select({ value: userDataScopes.value })
@@ -496,22 +582,38 @@ export async function listUserProjectGroupScopes(userId: string): Promise<string
   return uniqueTrimmed(rows.map((r) => r.value)).sort((a, b) => a.localeCompare(b, 'zh-CN'));
 }
 
-/** 全量替换项目组范围（逻辑 code）；空数组表示全部（删除所有行）。 */
+/**
+ * 全量替换项目组范围。
+ * unset 删除行；all 只写 `*`；restricted 写入启用中的逻辑 code。
+ * restricted 且没有编号时按 unset 处理，不会写成全部。
+ */
 export async function replaceUserProjectGroupScopes(
   userId: string,
-  projectGroupsInput: string[],
-): Promise<string[]> {
-  const next = uniqueTrimmed(projectGroupsInput);
+  input: { mode: DataScopeAssignmentMode; projectGroups?: string[] },
+): Promise<{ mode: DataScopeAssignmentMode; projectGroups: string[] }> {
+  if (input.mode !== 'unset' && input.mode !== 'all' && input.mode !== 'restricted') {
+    throw new Error('无效的数据范围模式');
+  }
 
-  if (next.length > 0) {
-    const existing = await db
-      .select({ code: projectGroups.code })
-      .from(projectGroups)
-      .where(and(eq(projectGroups.status, 'active'), inArray(projectGroups.code, next)));
-    const valid = new Set(existing.map((r) => r.code));
-    const invalid = next.filter((c) => !valid.has(c));
-    if (invalid.length > 0) {
-      throw new Error(`无效或未启用的逻辑项目组: ${invalid.join(', ')}`);
+  let values: string[] = [];
+  if (input.mode === 'all') {
+    values = [DATA_SCOPE_ALL];
+  } else if (input.mode === 'restricted') {
+    const next = uniqueTrimmed(input.projectGroups);
+    if (next.includes(DATA_SCOPE_ALL)) {
+      throw new Error('指定项目组时不能包含全部标记，请改用全部模式');
+    }
+    if (next.length > 0) {
+      const existing = await db
+        .select({ code: projectGroups.code })
+        .from(projectGroups)
+        .where(and(eq(projectGroups.status, 'active'), inArray(projectGroups.code, next)));
+      const valid = new Set(existing.map((r) => r.code));
+      const invalid = next.filter((c) => !valid.has(c));
+      if (invalid.length > 0) {
+        throw new Error(`无效或未启用的逻辑项目组: ${invalid.join(', ')}`);
+      }
+      values = next;
     }
   }
 
@@ -524,9 +626,9 @@ export async function replaceUserProjectGroupScopes(
       ),
     );
 
-  if (next.length > 0) {
+  if (values.length > 0) {
     await db.insert(userDataScopes).values(
-      next.map((value) => ({
+      values.map((value) => ({
         userId,
         dimension: PROJECT_GROUP_DIMENSION,
         value,
@@ -535,5 +637,5 @@ export async function replaceUserProjectGroupScopes(
   }
 
   clearDataScopeCache(userId);
-  return next.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  return classifyProjectGroupScopeValues(values);
 }

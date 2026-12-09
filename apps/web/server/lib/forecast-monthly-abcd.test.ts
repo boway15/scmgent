@@ -198,10 +198,11 @@ describe('forecast-monthly-abcd', () => {
 });
 
 describe('forecast-algo-mode', () => {
-  it('defaults to allcat_v42 and supports allcat_v41 / monthly_abcd overrides', () => {
+  it('defaults to allcat_v50 and supports allcat_v42 / allcat_v41 / monthly_abcd overrides', () => {
     const prev = process.env.FORECAST_ALGO_MODE;
     delete process.env.FORECAST_ALGO_MODE;
-    assert.equal(resolveForecastAlgoMode(), 'allcat_v42');
+    assert.equal(resolveForecastAlgoMode(), 'allcat_v50');
+    assert.equal(resolveForecastAlgoMode('allcat_v42'), 'allcat_v42');
     assert.equal(resolveForecastAlgoMode('allcat_v41'), 'allcat_v41');
     if (prev) process.env.FORECAST_ALGO_MODE = prev;
   });

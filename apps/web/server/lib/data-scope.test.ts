@@ -4,9 +4,13 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   applyProjectGroupFilter,
+  classifyProjectGroupScopeValues,
+  DATA_SCOPE_ALL,
   filterLogicalProjectGroupOptions,
   filterProjectGroupOptions,
   intersectCategoryKeysWithScope,
+  composeForecastRouteProjectGroupScope,
+  listScopedProjectGroupOptions,
   resolveLogicalProjectGroupCategoryFilter,
   resolveScopedProjectGroups,
   skuCategoryInProjectGroupScope,
@@ -82,6 +86,61 @@ describe('resolveScopedProjectGroups', () => {
     assert.equal(result.empty, false);
     assert.deepEqual(result.groups, restricted.projectGroupKeys);
     assert.ok(result.condition);
+  });
+});
+
+describe('listScopedProjectGroupOptions', () => {
+  it('returns null for an unrestricted user so the caller can search the catalog', () => {
+    assert.equal(listScopedProjectGroupOptions(all, 'Amazon', 50), null);
+  });
+
+  it('lists the allowed project groups without depending on a global top-N', () => {
+    assert.deepEqual(listScopedProjectGroupOptions(restricted, undefined, 50), [
+      'Amazon项目1组-第一曲线-US',
+      'Amazon项目2组-第一曲线-EU',
+    ]);
+  });
+
+  it('filters the allowed keys by the search text', () => {
+    assert.deepEqual(listScopedProjectGroupOptions(restricted, 'eu', 50), [
+      'Amazon项目2组-第一曲线-EU',
+    ]);
+  });
+});
+
+describe('composeForecastRouteProjectGroupScope', () => {
+  it('keeps category keys when a restricted user has no page filter', () => {
+    const scoped = resolveScopedProjectGroups({ scope: restricted });
+    const result = composeForecastRouteProjectGroupScope(restricted, scoped);
+    assert.equal(result.empty, false);
+    assert.equal(result.scope.mode, 'restricted');
+    if (result.scope.mode !== 'restricted') return;
+    assert.deepEqual(result.scope.categoryKeys, restricted.categoryKeys);
+    assert.deepEqual(result.scope.groups, restricted.projectGroupKeys);
+    assert.deepEqual(result.scope.projectGroupKeys, restricted.projectGroupKeys);
+  });
+
+  it('stays unrestricted when an all-scope user filters by project group', () => {
+    const scoped = resolveScopedProjectGroups({
+      scope: all,
+      projectGroup: 'Amazon项目1组-第一曲线-US',
+    });
+    const result = composeForecastRouteProjectGroupScope(all, scoped);
+    assert.equal(result.empty, false);
+    assert.deepEqual(result.scope, all);
+  });
+
+  it('rejects a restricted filter that misses the allowed project groups', () => {
+    const scoped = resolveScopedProjectGroups({
+      scope: restricted,
+      projectGroup: 'outside',
+    });
+    const result = composeForecastRouteProjectGroupScope(restricted, scoped);
+    assert.equal(result.empty, true);
+    assert.equal(result.scope.mode, 'restricted');
+    if (result.scope.mode !== 'restricted') return;
+    assert.deepEqual(result.scope.categoryKeys, []);
+    assert.deepEqual(result.scope.groups, []);
   });
 });
 
@@ -231,6 +290,38 @@ describe('skuProjectGroupScopeClause', () => {
     assert.equal(rendered.params.includes('pg_g1'), false);
     assert.equal(rendered.params.includes(restricted.categoryKeys[0]), true);
     assert.equal(rendered.params.includes(restricted.categoryKeys[1]), true);
+  });
+});
+
+describe('classifyProjectGroupScopeValues', () => {
+  it('treats no stored values as unset, not all', () => {
+    assert.deepEqual(classifyProjectGroupScopeValues([]), {
+      mode: 'unset',
+      projectGroups: [],
+    });
+    assert.deepEqual(classifyProjectGroupScopeValues(['', '  ']), {
+      mode: 'unset',
+      projectGroups: [],
+    });
+  });
+
+  it('treats the all marker as all and ignores other codes', () => {
+    assert.equal(DATA_SCOPE_ALL, '*');
+    assert.deepEqual(classifyProjectGroupScopeValues(['*']), {
+      mode: 'all',
+      projectGroups: [],
+    });
+    assert.deepEqual(classifyProjectGroupScopeValues(['107', '*', '108']), {
+      mode: 'all',
+      projectGroups: [],
+    });
+  });
+
+  it('keeps logical codes when the assignment is restricted', () => {
+    assert.deepEqual(classifyProjectGroupScopeValues([' 108 ', '107', '107']), {
+      mode: 'restricted',
+      projectGroups: ['108', '107'],
+    });
   });
 });
 

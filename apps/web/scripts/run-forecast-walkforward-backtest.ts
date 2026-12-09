@@ -42,11 +42,13 @@ async function main() {
   const algoSuffix =
     algoMode === 'monthly_abcd'
       ? '-abcd'
-      : algoMode === 'allcat_v42'
-        ? '-v42'
-        : algoMode === 'legacy'
-          ? '-legacy'
-          : '';
+      : algoMode === 'allcat_v50'
+        ? '-v50'
+        : algoMode === 'allcat_v42'
+          ? '-v42'
+          : algoMode === 'legacy'
+            ? '-legacy'
+            : '';
   const csvPath = csvArg
     ? resolve(ROOT, csvArg)
     : resolve(

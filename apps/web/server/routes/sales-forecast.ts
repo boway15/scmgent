@@ -144,7 +144,8 @@ import { loadMonthlySalesBySkuIds } from '../lib/sales-history-query.js';
 import { FORECAST_HORIZON_MONTHS } from '../lib/forecast-limits.js';
 import { getVersionQtyTotals } from '../lib/forecast-qty-totals.js';
 import {
-  filterProjectGroupOptions,
+  composeForecastRouteProjectGroupScope,
+  listScopedProjectGroupOptions,
   resolveRequestProjectGroupScope,
   resolveScopedProjectGroups,
   skuInProjectGroupScope,
@@ -248,12 +249,7 @@ async function resolveForecastRouteProjectGroupScope(c: Context): Promise<{
     projectGroup: c.req.query('projectGroup'),
     projectGroups: c.req.queries('projectGroups'),
   });
-  if (scoped.empty) {
-    return { empty: true, scope: { mode: 'restricted', groups: [] } };
-  }
-  const scope: ProjectGroupScope =
-    scoped.groups.length > 0 ? { mode: 'restricted', groups: scoped.groups } : userScope;
-  return { empty: false, scope };
+  return composeForecastRouteProjectGroupScope(userScope, scoped);
 }
 
 function seasonalityProjectGroupScopeCondition(scope: ProjectGroupScope) {
@@ -436,8 +432,9 @@ salesForecastRoutes.get('/sales-forecast/project-groups', requireMenu('data.fore
   const q = c.req.query('q')?.trim();
   const limitRaw = Number.parseInt(c.req.query('limit')?.trim() ?? '50', 10);
   const limit = Number.isFinite(limitRaw) ? limitRaw : 50;
-  const options = await searchSkuProjectGroups(q || undefined, limit);
-  return c.json(filterProjectGroupOptions(options, scope));
+  const scoped = listScopedProjectGroupOptions(scope, q, limit);
+  if (scoped) return c.json(scoped);
+  return c.json(await searchSkuProjectGroups(q || undefined, limit));
 });
 
 salesForecastRoutes.post('/sales-forecasts/generate-baseline', requireMenu('data.forecast'), requireForecastWrite, async (c) => {
@@ -1434,6 +1431,8 @@ function parseRollupView(raw: string | undefined): ForecastRollupView | undefine
  * 遗留 sales_region='ALL' 行不参与加总（避免双计）；若版本仅含遗留行，返回 legacy=true 标记。
  */
 salesForecastRoutes.get('/sales-forecasts/rollup', requireMenu('data.forecast'), async (c) => {
+  const { empty: scopeEmpty, scope: projectGroupScope } =
+    await resolveForecastRouteProjectGroupScope(c);
   const versionId = c.req.query('versionId')?.trim();
   if (!versionId) return c.json({ message: 'versionId is required' }, 400);
   const view = parseRollupView(c.req.query('rollupView')) ?? 'region_platform';
@@ -1444,25 +1443,31 @@ salesForecastRoutes.get('/sales-forecasts/rollup', requireMenu('data.forecast'),
     eq(salesForecastMonthly.versionId, versionId),
     sql`${salesForecastMonthly.salesRegion} <> 'ALL'`,
   ];
+  if (!scopeEmpty) {
+    const skuScopeCond = skuProjectGroupCondition(projectGroupScope);
+    if (skuScopeCond) conditions.push(skuScopeCond);
+  }
   if (skuCode) conditions.push(eq(skus.code, skuCode));
   if (platform) {
     const code = await resolveSalesPlatformCode(platform);
     if (code) conditions.push(eq(salesForecastMonthly.platform, code));
   }
-  const rows = await db
-    .select({
-      skuId: salesForecastMonthly.skuId,
-      skuCode: skus.code,
-      salesRegion: salesForecastMonthly.salesRegion,
-      platform: salesForecastMonthly.platform,
-      forecastYear: salesForecastMonthly.forecastYear,
-      month: salesForecastMonthly.month,
-      forecastDailyAvg: salesForecastMonthly.forecastDailyAvg,
-      manualDailyAvg: salesForecastMonthly.manualDailyAvg,
-    })
-    .from(salesForecastMonthly)
-    .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
-    .where(and(...conditions));
+  const rows = scopeEmpty
+    ? []
+    : await db
+        .select({
+          skuId: salesForecastMonthly.skuId,
+          skuCode: skus.code,
+          salesRegion: salesForecastMonthly.salesRegion,
+          platform: salesForecastMonthly.platform,
+          forecastYear: salesForecastMonthly.forecastYear,
+          month: salesForecastMonthly.month,
+          forecastDailyAvg: salesForecastMonthly.forecastDailyAvg,
+          manualDailyAvg: salesForecastMonthly.manualDailyAvg,
+        })
+        .from(salesForecastMonthly)
+        .innerJoin(skus, eq(skus.id, salesForecastMonthly.skuId))
+        .where(and(...conditions));
 
   const leaves = rows.map((row) => {
     const daily = mapForecastDailyFields({

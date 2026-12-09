@@ -24,6 +24,7 @@ export function UsersPage() {
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [scopeUserId, setScopeUserId] = useState<string | null>(null);
   const [scopeDraft, setScopeDraft] = useState<string[]>([]);
+  const [scopeMode, setScopeMode] = useState<'unset' | 'all' | 'restricted'>('unset');
   const [scopeSearch, setScopeSearch] = useState('');
   const [scopeOpen, setScopeOpen] = useState(false);
   const [scopeError, setScopeError] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export function UsersPage() {
   useEffect(() => {
     if (!scopeQuery.data) return;
     setScopeDraft(scopeQuery.data.projectGroups);
+    setScopeMode(scopeQuery.data.mode);
     setScopeError(null);
   }, [scopeQuery.data]);
 
@@ -69,7 +71,14 @@ export function UsersPage() {
     });
   }, [projectGroupOptionsQuery.data?.options]);
 
-  const scopeOptionLabels = useMemo(() => scopeLabelMap, [scopeLabelMap]);
+  // 打开面板时查询往往已经缓存，effect 不会再跑。这里用当次结果直接补上名称。
+  const scopeOptionLabels = useMemo(() => {
+    const next = { ...scopeLabelMap };
+    for (const option of projectGroupOptionsQuery.data?.options ?? []) {
+      next[option.code] = formatProjectGroupLabel(option.code, option.name);
+    }
+    return next;
+  }, [scopeLabelMap, projectGroupOptionsQuery.data]);
 
   const updateUser = useMutation({
     mutationFn: ({ id, roleId, isActive }: { id: string; roleId?: string; isActive?: boolean }) =>
@@ -103,8 +112,15 @@ export function UsersPage() {
   });
 
   const saveScope = useMutation({
-    mutationFn: ({ id, projectGroups }: { id: string; projectGroups: string[] }) =>
-      api.updateUserDataScopes(id, projectGroups),
+    mutationFn: ({
+      id,
+      mode,
+      projectGroups,
+    }: {
+      id: string;
+      mode: 'unset' | 'all' | 'restricted';
+      projectGroups?: string[];
+    }) => api.updateUserDataScopes(id, { mode, projectGroups }),
     onSuccess: () => {
       setScopeError(null);
       qc.invalidateQueries({ queryKey: ['user-data-scopes', scopeUserId] });
@@ -163,7 +179,6 @@ export function UsersPage() {
     setScopeSearch('');
     setScopeOpen(false);
     setScopeError(null);
-    setScopeLabelMap({});
   };
 
   if (isLoading) return <p className="text-text-sub">加载中...</p>;
@@ -299,7 +314,11 @@ export function UsersPage() {
                           <div className="text-sm text-text-main">
                             为 <span className="font-medium">{u.name}</span> 配置可见
                             <span className="font-medium">逻辑项目组</span>。
-                            留空并保存表示看全部。合并改号后请在「系统设置 → 项目组」维护映射。
+                            保存所选后只看这些组，组内以后新增的类目和 SKU 仍可见。「设为全部」含以后新增的项目组。「清空」后相关列表为空。
+                            合并改号后请在「系统设置 → 项目组」维护映射。
+                            {u.roleCode === 'super_admin'
+                              ? ' 超级管理员始终看全部，此处配置不改变查询结果。'
+                              : ''}
                           </div>
                           {scopeQuery.isLoading ? (
                             <p className="text-sm text-text-sub">加载数据范围...</p>
@@ -307,15 +326,22 @@ export function UsersPage() {
                             <>
                               <p className="text-xs text-text-sub">
                                 当前：
-                                {scopeDraft.length === 0
-                                  ? '全部'
-                                  : scopeDraft
-                                      .map((code) => scopeOptionLabels[code] ?? code)
-                                      .join('、')}
+                                {scopeMode === 'all' && scopeDraft.length === 0
+                                  ? '全部（含以后新增的项目组）'
+                                  : scopeDraft.length === 0
+                                    ? u.roleCode === 'super_admin'
+                                      ? '未分配（角色本身始终看全部）'
+                                      : '未分配（看不到项目组数据）'
+                                    : scopeDraft
+                                        .map((code) => scopeOptionLabels[code] ?? code)
+                                        .join('、')}
                               </p>
                               <ChecklistSearchSelect
                                 value={scopeDraft}
-                                onChange={setScopeDraft}
+                                onChange={(groups) => {
+                                  setScopeDraft(groups);
+                                  setScopeMode(groups.length > 0 ? 'restricted' : 'unset');
+                                }}
                                 options={projectGroupOptionsQuery.data?.items ?? []}
                                 optionLabelByValue={scopeOptionLabels}
                                 isFetching={projectGroupOptionsQuery.isFetching}
@@ -324,7 +350,7 @@ export function UsersPage() {
                                 open={scopeOpen}
                                 onOpenChange={setScopeOpen}
                                 placeholder="搜索编号 / 名称…"
-                                allLabel="全部项目组（不限制）"
+                                allLabel="清空已选"
                                 clearAriaLabel="清空已选项目组"
                                 emptyHint="暂无项目组候选"
                                 noMatchHint="无匹配项目组"
@@ -334,19 +360,37 @@ export function UsersPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => setScopeDraft([])}
-                                  disabled={scopeDraft.length === 0}
+                                  onClick={() => saveScope.mutate({ id: u.id, mode: 'all' })}
+                                  disabled={
+                                    saveScope.isPending ||
+                                    (scopeQuery.data?.mode === 'all' && scopeDraft.length === 0)
+                                  }
                                 >
                                   设为全部
                                 </Button>
                                 <Button
                                   size="sm"
-                                  onClick={() =>
-                                    saveScope.mutate({ id: u.id, projectGroups: scopeDraft })
+                                  variant="outline"
+                                  onClick={() => saveScope.mutate({ id: u.id, mode: 'unset' })}
+                                  disabled={
+                                    saveScope.isPending ||
+                                    (scopeQuery.data?.mode === 'unset' && scopeDraft.length === 0)
                                   }
-                                  disabled={saveScope.isPending}
                                 >
-                                  {saveScope.isPending ? '保存中...' : '保存数据范围'}
+                                  清空
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  onClick={() =>
+                                    saveScope.mutate({
+                                      id: u.id,
+                                      mode: 'restricted',
+                                      projectGroups: scopeDraft,
+                                    })
+                                  }
+                                  disabled={saveScope.isPending || scopeDraft.length === 0}
+                                >
+                                  {saveScope.isPending ? '保存中...' : '保存所选项目组'}
                                 </Button>
                                 {scopeError && (
                                   <p className="text-sm text-red-600">{scopeError}</p>

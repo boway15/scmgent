@@ -865,6 +865,7 @@ export async function listForecastAccuracy(params?: {
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(forecastAccuracyMonthly)
+      .innerJoin(skus, eq(skus.id, forecastAccuracyMonthly.skuId))
       .where(where),
   ]);
 

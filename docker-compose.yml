@@ -94,8 +94,9 @@ services:
       # SALES_HISTORY_DAILY_RETENTION_DAYS: "365"
       # 补货/健康读取日表回溯天数，默认 90
       # REPLENISHMENT_SALES_LOOKBACK_DAYS: "90"
-      # 月销量预测算法（默认 allcat_v42）；legacy / monthly_abcd / allcat_v41 见 forecast-algo-mode.ts
-      # FORECAST_ALGO_MODE: "allcat_v42"
+      # 月销量预测算法（默认 allcat_v50）；可回切 allcat_v42 / allcat_v41 / monthly_abcd / legacy，见 forecast-algo-mode.ts
+      # 显式覆盖 .env，避免旧的 allcat_v42 把默认算法钉死
+      FORECAST_ALGO_MODE: "allcat_v50"
       # 周度销量预测生成：v41_inline（默认，月 V4.1 拆 ISO 周）| v41_w（ISO 周 w4/w8/w12/w16）
       # 改后需重新生成周预测草稿；对比两版：pnpm demand-plan:compare-algo
       # DEMAND_PLAN_WEEKLY_ALGO: "v41_inline"
@@ -149,6 +150,7 @@ services:
       DOWNLOAD_DATA_DIR: /data/downloads
       DIFY_WORKFLOW_TIMEOUT_MS: ${DIFY_WORKFLOW_TIMEOUT_MS:-300000}
       DB_POOL_MAX: "6"
+      FORECAST_ALGO_MODE: "allcat_v50"
     volumes:
       - downloadsdata:/data/downloads
     depends_on:

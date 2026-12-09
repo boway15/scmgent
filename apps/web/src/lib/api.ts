@@ -1959,16 +1959,19 @@ export const api = {
     request<{
       dimension: string;
       projectGroups: string[];
-      mode: 'all' | 'restricted';
+      mode: 'unset' | 'all' | 'restricted';
     }>(`/api/users/${id}/data-scopes`),
-  updateUserDataScopes: (id: string, projectGroups: string[]) =>
+  updateUserDataScopes: (
+    id: string,
+    body: { mode: 'unset' | 'all' | 'restricted'; projectGroups?: string[] },
+  ) =>
     request<{
       dimension: string;
       projectGroups: string[];
-      mode: 'all' | 'restricted';
+      mode: 'unset' | 'all' | 'restricted';
     }>(`/api/users/${id}/data-scopes`, {
       method: 'PUT',
-      body: JSON.stringify({ projectGroups }),
+      body: JSON.stringify(body),
     }),
   getAuditLogs: (params?: {
     page?: number;

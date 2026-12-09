@@ -7,8 +7,10 @@ import { writeAuditLog } from '../lib/audit-log.js';
 import { clearMenuCache } from '../lib/rbac.js';
 import { parseListPagination } from '../lib/list-pagination.js';
 import {
+  classifyProjectGroupScopeValues,
   listUserProjectGroupScopes,
   replaceUserProjectGroupScopes,
+  type DataScopeAssignmentMode,
 } from '../lib/data-scope.js';
 import { searchActiveLogicalProjectGroups } from '../lib/project-groups-service.js';
 import { validateAdminUserNameUpdate } from '../lib/user-name-update.js';
@@ -184,17 +186,18 @@ userRoutes.get('/users/:id/data-scopes', requireSuperAdmin, async (c) => {
   const [target] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
   if (!target) return c.json({ message: 'User not found' }, 404);
 
-  const projectGroups = await listUserProjectGroupScopes(userId);
+  const stored = await listUserProjectGroupScopes(userId);
+  const assignment = classifyProjectGroupScopeValues(stored);
   return c.json({
     dimension: 'project_group',
-    projectGroups,
-    mode: projectGroups.length === 0 ? 'all' : 'restricted',
+    projectGroups: assignment.projectGroups,
+    mode: assignment.mode,
   });
 });
 
 userRoutes.put('/users/:id/data-scopes', requireSuperAdmin, async (c) => {
   const userId = c.req.param('id');
-  const body = await c.req.json<{ projectGroups?: string[] }>();
+  const body = await c.req.json<{ mode?: string; projectGroups?: string[] }>();
   const [target] = await db
     .select({ id: users.id, email: users.email })
     .from(users)
@@ -202,11 +205,16 @@ userRoutes.put('/users/:id/data-scopes', requireSuperAdmin, async (c) => {
     .limit(1);
   if (!target) return c.json({ message: 'User not found' }, 404);
 
-  const before = await listUserProjectGroupScopes(userId);
-  const projectGroups = await replaceUserProjectGroupScopes(
-    userId,
-    Array.isArray(body.projectGroups) ? body.projectGroups : [],
-  );
+  if (body.mode !== 'unset' && body.mode !== 'all' && body.mode !== 'restricted') {
+    return c.json({ message: 'mode 须为 unset、all 或 restricted' }, 400);
+  }
+  const mode: DataScopeAssignmentMode = body.mode;
+
+  const before = classifyProjectGroupScopeValues(await listUserProjectGroupScopes(userId));
+  const after = await replaceUserProjectGroupScopes(userId, {
+    mode,
+    projectGroups: Array.isArray(body.projectGroups) ? body.projectGroups : [],
+  });
 
   await writeAuditLog(c, {
     action: 'user.data_scopes.update',
@@ -215,13 +223,13 @@ userRoutes.put('/users/:id/data-scopes', requireSuperAdmin, async (c) => {
     detail: {
       targetEmail: target.email,
       before,
-      after: projectGroups,
+      after,
     },
   });
 
   return c.json({
     dimension: 'project_group',
-    projectGroups,
-    mode: projectGroups.length === 0 ? 'all' : 'restricted',
+    projectGroups: after.projectGroups,
+    mode: after.mode,
   });
 });

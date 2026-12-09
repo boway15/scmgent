@@ -1,7 +1,7 @@
 import { sign, verify } from 'hono/jwt';
 
 const COOKIE_NAME = 'scm_session';
-const MAX_AGE_SEC = 7 * 24 * 60 * 60;
+const MAX_AGE_SEC = 2 * 24 * 60 * 60;
 
 export type SessionPayload = {
   sub: string;

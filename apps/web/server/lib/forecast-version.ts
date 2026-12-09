@@ -568,14 +568,25 @@ export async function deleteDraftForecastVersion(
   });
 }
 
+/**
+ * 版本列表：预测周期（开始月）新的在前；同一周期内后创建的在前。
+ * 没有开始月的历史行放在最后，避免空值排到最新周期前面。
+ */
+function forecastVersionListOrderBy() {
+  return [
+    sql`${salesForecastVersions.startMonth} desc nulls last`,
+    desc(salesForecastVersions.createdAt),
+  ];
+}
+
 export async function listForecastVersions(status?: ForecastVersionStatus) {
   const base = db.select().from(salesForecastVersions).$dynamic();
   if (status) {
     return base
       .where(eq(salesForecastVersions.status, status))
-      .orderBy(desc(salesForecastVersions.createdAt));
+      .orderBy(...forecastVersionListOrderBy());
   }
-  return base.orderBy(desc(salesForecastVersions.createdAt)).limit(50);
+  return base.orderBy(...forecastVersionListOrderBy()).limit(50);
 }
 
 export type ForecastVersionStats = {
@@ -849,7 +860,7 @@ export async function listForecastVersionsPage(input: {
       .from(salesForecastVersions)
       .leftJoin(users, eq(salesForecastVersions.createdBy, users.id))
       .where(where)
-      .orderBy(desc(salesForecastVersions.createdAt))
+      .orderBy(...forecastVersionListOrderBy())
       .limit(pageSize)
       .offset(offset),
     db

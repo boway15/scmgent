@@ -129,6 +129,9 @@ function MetricTable({ title, rows }: { title: string; rows: ForecastAccuracyMet
             <th className="p-2 font-normal">预测总销量</th>
             <th className="p-2 font-normal">实际总销量</th>
             <th className="p-2 font-normal">
+              <ForecastAccuracyMetricLabel metric="pooledWmape" showShort />
+            </th>
+            <th className="p-2 font-normal">
               <ForecastAccuracyMetricLabel metric="pooledMape" showShort />
             </th>
           </tr>
@@ -146,6 +149,7 @@ function MetricTable({ title, rows }: { title: string; rows: ForecastAccuracyMet
               <td className="p-2 font-numeric">{fmtNum(row.ghostRows)}</td>
               <td className="p-2 font-numeric">{fmtNum(Math.round(row.forecastQtySum ?? 0))}</td>
               <td className="p-2 font-numeric">{fmtNum(Math.round(row.actualQtySum ?? 0))}</td>
+              <td className="p-2 font-numeric font-medium">{fmtPct(row.wmape)}</td>
               <td className="p-2 font-numeric font-medium">{fmtPct(row.weightedBias)}</td>
             </tr>
           ))}
@@ -170,10 +174,12 @@ export function ForecastAccuracyDiagnosticsPanel({ diagnostics, isLoading, error
             <p className="mt-1 text-xs text-text-sub">
               默认优先读取已发布版本；决策窗口 × 画像分层（如 1–3 月 × T1）与分层数据均按全期汇总计算
               预测/实际总销量（日均×当月天数）、
+              <ForecastAccuracyMetricLabel metric="pooledWmape" className="mx-0.5" />
+              、
               <ForecastAccuracyMetricLabel metric="pooledMape" className="mx-0.5" />
               、
               <ForecastAccuracyMetricLabel metric="ghostRows" className="mx-0.5" />
-              。统计纳入全部预测&gt;0 行（含 T4B / ghost）；MAPE 分母仅实际&gt;0，可与导出 CSV 加总核对。漏报仅在下方明细「漏报」Tab 查看。
+              。统计纳入全部预测&gt;0 行（含 T4B / ghost）；MAPE / WMAPE 分母仅实际&gt;0，可与导出 CSV 加总核对。漏报仅在下方明细「漏报」Tab 查看。
             </p>
           </div>
           {scope && (
@@ -201,7 +207,7 @@ export function ForecastAccuracyDiagnosticsPanel({ diagnostics, isLoading, error
             <ForecastAccuracyMetricsLegend
               className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-text-sub"
               intro={FORECAST_ACCURACY_DIAGNOSTICS_LEGEND_INTRO}
-              metrics={['pooledMape', 'ghostRows']}
+              metrics={['pooledWmape', 'pooledMape', 'ghostRows']}
             />
 
             <div className="grid gap-3 xl:grid-cols-2">

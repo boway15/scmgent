@@ -116,16 +116,33 @@ function evalLeaf(row: Record<string, unknown>, leaf: FilterLeaf): boolean {
   }
 }
 
-export function evaluateFilter(row: Record<string, unknown>, node: FilterNode | null | undefined): boolean {
-  if (!node || typeof node !== 'object') return true;
-  if ('children' in node && (node.op === 'and' || node.op === 'or')) {
-    const children = Array.isArray(node.children) ? node.children : [];
+/** jsonb 里偶发存成 JSON 字符串；解析失败时保持「无法识别则放行」。 */
+export function coerceFilterNode(node: unknown): FilterNode | null {
+  let current = node;
+  for (let i = 0; i < 2 && typeof current === 'string'; i += 1) {
+    const text = current.trim();
+    if (!text) return null;
+    try {
+      current = JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) return null;
+  return current as FilterNode;
+}
+
+export function evaluateFilter(row: Record<string, unknown>, node: unknown): boolean {
+  const parsed = coerceFilterNode(node);
+  if (!parsed) return true;
+  if ('children' in parsed && (parsed.op === 'and' || parsed.op === 'or')) {
+    const children = Array.isArray(parsed.children) ? parsed.children : [];
     if (!children.length) return true;
-    if (node.op === 'and') return children.every((child) => evaluateFilter(row, child));
+    if (parsed.op === 'and') return children.every((child) => evaluateFilter(row, child));
     return children.some((child) => evaluateFilter(row, child));
   }
-  if ('field' in node && 'op' in node) {
-    return evalLeaf(row, node as FilterLeaf);
+  if ('field' in parsed && 'op' in parsed) {
+    return evalLeaf(row, parsed as FilterLeaf);
   }
   return true;
 }

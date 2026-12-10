@@ -177,6 +177,78 @@ export async function listAllRecords(
   return records;
 }
 
+export type BitableSearchFilter = {
+  conjunction: 'and' | 'or';
+  conditions?: Array<{
+    field_name: string;
+    operator: string;
+    value?: string[];
+  }>;
+  children?: BitableSearchFilter[];
+};
+
+/**
+ * 按条件检索记录。带 filter 时飞书会忽略 view_id，结果是整表超集，调用方仍须本地再筛。
+ */
+export async function searchAllRecords(
+  appToken: string,
+  tableId: string,
+  filter: BitableSearchFilter,
+  options?: { displayFormulaRef?: boolean; maxRows?: number },
+): Promise<BitableRecord[]> {
+  const maxRows = options?.maxRows ?? getMaxRows(undefined);
+  const token = await getTenantAccessToken();
+  const records: BitableRecord[] = [];
+  let pageToken: string | undefined;
+  const displayFormulaRef = options?.displayFormulaRef ?? false;
+
+  do {
+    const url = new URL(
+      `${FEISHU_BASE}/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records/search`,
+    );
+    url.searchParams.set('page_size', '500');
+    if (displayFormulaRef) {
+      url.searchParams.set('display_formula_ref', 'true');
+    }
+    if (pageToken) url.searchParams.set('page_token', pageToken);
+
+    const body = await withFeishuFetchRetry(
+      async () => {
+        const res = await fetch(url.toString(), {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ filter, automatic_fields: false }),
+        });
+        const json = (await res.json()) as ListRecordsResponse;
+        if (json.code !== 0) {
+          const msg = json.msg ?? 'unknown';
+          if (/TooManyRequest|Data not ready|frequency|rate limit/i.test(msg)) {
+            throw new Error(`Feishu Bitable search failed: ${msg}`);
+          }
+        }
+        return json;
+      },
+      { retries: 6, baseDelayMs: 1500 },
+    );
+
+    if (body.code !== 0) {
+      throw new Error(`Feishu Bitable search failed: ${body.msg ?? 'unknown'}`);
+    }
+
+    const items = body.data?.items ?? [];
+    records.push(...items);
+    if (records.length > maxRows) {
+      throw new Error(`Too many rows. Maximum is ${maxRows}`);
+    }
+    pageToken = body.data?.has_more ? body.data.page_token : undefined;
+  } while (pageToken);
+
+  return records;
+}
+
 type MutateRecordsResponse = {
   code: number;
   msg?: string;

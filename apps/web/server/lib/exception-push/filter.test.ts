@@ -66,6 +66,24 @@ describe('exception-push filter', () => {
     assert.equal(hit?.code, 'temu');
   });
 
+  it('parses a JSON-string filter stored in jsonb', () => {
+    const ast = JSON.stringify({
+      op: 'and',
+      children: [
+        { op: 'eq', field: '_processing_status', value: '待处理' },
+        { field: '异常原因', op: 'contains', value: '产品尺寸重量异常' },
+      ],
+    });
+    assert.equal(
+      evaluateFilter({ _processing_status: '待处理', 异常原因: '产品尺寸重量异常' }, ast),
+      true,
+    );
+    assert.equal(
+      evaluateFilter({ _processing_status: '已完成', 异常原因: '产品尺寸重量异常' }, ast),
+      false,
+    );
+  });
+
   it('independent returns all hits', () => {
     const rules = [
       { filterAst: { field: '平台', op: 'eq', value: 'TEMU' } },

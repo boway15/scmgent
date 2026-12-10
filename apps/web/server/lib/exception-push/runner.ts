@@ -8,7 +8,11 @@ import {
   exceptionPushSettings,
   exceptionSourceSyncStates,
 } from '@scm/db';
-import { listAllRecords, type BitableRecord } from '../../integrations/feishu-bitable.js';
+import {
+  listAllRecords,
+  searchAllRecords,
+  type BitableRecord,
+} from '../../integrations/feishu-bitable.js';
 import { sendFeishuMessage } from '../../integrations/feishu.js';
 import { buildProcessingRemarkIndex, buildStockIndex, enrichExceptionRow } from './enrich.js';
 import {
@@ -35,6 +39,10 @@ import {
   type StaticRoutingConfig,
 } from './route.js';
 import { isLedgerInCooldown, isRuleDue } from './schedule.js';
+import {
+  buildExceptionSourceSearchFilter,
+  shouldSearchExceptionSource,
+} from './search-filter.js';
 import {
   EXCEPTION_PUSH_SOURCES,
   exceptionSourceListOptions,
@@ -94,9 +102,25 @@ async function fetchTableCached(
   appToken: string,
   tableId: string,
   viewId?: string | null,
+  searchFilter?: ReturnType<typeof buildExceptionSourceSearchFilter>,
 ): Promise<BitableRecord[]> {
-  const key = `${tableId}:${viewId ?? ''}`;
+  const key = `${tableId}:${viewId ?? ''}:${searchFilter ? JSON.stringify(searchFilter) : ''}`;
   if (cache.has(key)) return cache.get(key)!;
+  if (searchFilter) {
+    try {
+      const rows = await searchAllRecords(appToken, tableId, searchFilter, {
+        displayFormulaRef: true,
+        maxRows: exceptionSourceListOptions(viewId).maxRows,
+      });
+      cache.set(key, rows);
+      return rows;
+    } catch (err) {
+      console.warn(
+        `[exception-push] filtered search failed for ${tableId}, falling back to view list:`,
+        err,
+      );
+    }
+  }
   try {
     const rows = await listAllRecords(
       appToken,
@@ -227,6 +251,17 @@ export async function runExceptionOrderPush(options: ExceptionPushRunOptions = {
     ruleStats.set(r.id, { rule: r, hit: 0, cooled: 0, unmatched: 0, queued: 0 });
   }
 
+  const syncStates = bySource.size
+    ? await db
+        .select({
+          sourceTableKey: exceptionSourceSyncStates.sourceTableKey,
+          rowCount: exceptionSourceSyncStates.rowCount,
+        })
+        .from(exceptionSourceSyncStates)
+        .where(inArray(exceptionSourceSyncStates.sourceTableKey, [...bySource.keys()]))
+    : [];
+  const rowCountBySource = new Map(syncStates.map((state) => [state.sourceTableKey, state.rowCount]));
+
   for (const [sourceKey, sourceRules] of bySource) {
     const tableId = sourceRules[0]?.sourceTableId;
     if (!tableId) continue;
@@ -236,10 +271,26 @@ export async function runExceptionOrderPush(options: ExceptionPushRunOptions = {
         : null;
     const viewId =
       sourceRules.find((r) => r.sourceViewId)?.sourceViewId ?? sourceDef?.viewId ?? null;
+    const searchFilter = buildExceptionSourceSearchFilter(sourceRules.map((rule) => rule.filterAst));
+    const snapshotRows = rowCountBySource.get(sourceKey) ?? 0;
+    const narrowedFilter = shouldSearchExceptionSource(snapshotRows, searchFilter)
+      ? searchFilter
+      : null;
+    if (narrowedFilter) {
+      console.info(
+        `[exception-push] ${sourceKey}: search ${snapshotRows} snapshot rows instead of listing the view`,
+      );
+    }
 
     let records: BitableRecord[] = [];
     try {
-      records = await fetchTableCached(tableCache, settings.baseAppToken, tableId, viewId);
+      records = await fetchTableCached(
+        tableCache,
+        settings.baseAppToken,
+        tableId,
+        viewId,
+        narrowedFilter,
+      );
     } catch (err) {
       errors.push(`${sourceKey}: ${err instanceof Error ? err.message : String(err)}`);
       continue;

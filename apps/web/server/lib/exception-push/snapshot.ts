@@ -12,6 +12,7 @@ import {
   DERIVED_FILTER_FIELDS,
   EXCEPTION_PUSH_SOURCES,
   EXCEPTION_SOURCE_ORDER,
+  exceptionSourceListOptions,
   PROCESSING_LEDGER_TABLE_ID,
   SENSITIVE_CARD_FIELDS,
   type ExceptionSourceKey,
@@ -167,11 +168,12 @@ export async function syncExceptionOrderSnapshots(options?: {
     const meta = EXCEPTION_PUSH_SOURCES[sourceKey];
     const now = new Date();
     try {
-      const records = await listAllRecords(settings.baseAppToken, meta.tableId, undefined, {
-        displayFormulaRef: true,
-        maxRows: 20_000,
-        viewId: meta.viewId,
-      });
+      const records = await listAllRecords(
+        settings.baseAppToken,
+        meta.tableId,
+        undefined,
+        exceptionSourceListOptions(meta.viewId),
+      );
 
       const enrichedRows = records.map((rec) => ({
         recordId: rec.record_id,

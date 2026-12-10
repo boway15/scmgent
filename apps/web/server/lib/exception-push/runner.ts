@@ -37,6 +37,7 @@ import {
 import { isLedgerInCooldown, isRuleDue } from './schedule.js';
 import {
   EXCEPTION_PUSH_SOURCES,
+  exceptionSourceListOptions,
   getBaseTableUrl,
   PROCESSING_LEDGER_TABLE_ID,
   type ExceptionSourceKey,
@@ -97,10 +98,12 @@ async function fetchTableCached(
   const key = `${tableId}:${viewId ?? ''}`;
   if (cache.has(key)) return cache.get(key)!;
   try {
-    const rows = await listAllRecords(appToken, tableId, undefined, {
-      displayFormulaRef: true,
-      viewId: viewId ?? undefined,
-    });
+    const rows = await listAllRecords(
+      appToken,
+      tableId,
+      undefined,
+      exceptionSourceListOptions(viewId),
+    );
     cache.set(key, rows);
     return rows;
   } catch (err) {

@@ -75,6 +75,26 @@ export const EXCEPTION_PUSH_SOURCES = {
 
 export type ExceptionSourceKey = keyof typeof EXCEPTION_PUSH_SOURCES;
 
+/**
+ * 异常源视图整表拉取上限。
+ * listAllRecords 在未指定导入类型时默认 5000；看板同步已用 2 万行，
+ * 试推与定时推送必须用同一上限，否则视图超过 5000 行时会在筛选前被跳过。
+ */
+export const EXCEPTION_SOURCE_LIST_MAX_ROWS = 20_000;
+
+export function exceptionSourceListOptions(viewId?: string | null): {
+  displayFormulaRef: true;
+  viewId?: string;
+  maxRows: number;
+} {
+  const id = viewId?.trim();
+  return {
+    displayFormulaRef: true,
+    viewId: id || undefined,
+    maxRows: EXCEPTION_SOURCE_LIST_MAX_ROWS,
+  };
+}
+
 export const EXCEPTION_SOURCE_ORDER: ExceptionSourceKey[] = [
   'size_exception',
   'unmatched_warehouse',

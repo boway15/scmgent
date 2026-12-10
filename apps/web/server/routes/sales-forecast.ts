@@ -1565,7 +1565,8 @@ salesForecastRoutes.get('/sales-forecasts/horizon/export', requireMenu('data.for
   const stamp = new Date().toISOString().slice(0, 10);
   const safeName = version.versionNo.replace(/[^\w\u4e00-\u9fff-]+/g, '_').slice(0, 48);
   const suffix = mode === 'detail' ? 'detail' : mode === 'calibration' ? 'calibration' : 'wide';
-  const fileName = `forecast-horizon-${suffix}-${safeName}-${stamp}.csv`;
+  const extension = mode === 'calibration' ? 'xlsx' : 'csv';
+  const fileName = `forecast-horizon-${suffix}-${safeName}-${stamp}.${extension}`;
   const modeLabel =
     mode === 'detail' ? '明细' : mode === 'calibration' ? '校准表' : '宽表';
   return enqueueDownloadJob(c, {

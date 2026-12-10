@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { buildCalibrationWorkbook } from './forecast-calibration-workbook.js';
 import {
   buildCalibrationClearConditions,
   dailyImportEquals,
   detectCalibrationImportFormat,
+  isCalibrationHistoryReferenceHeader,
   normalizeCalibrationClearFilters,
   normalizeImportMonthLabel,
   parseCalibrationDaily,
@@ -187,6 +189,37 @@ describe('parseCalibrationImportCsvBuffer wide', () => {
     assert.equal(parsed.rows[0]?.monthLabel, '2026-07');
     assert.equal(parsed.rows[0]?.calibrationRaw, '1.50');
     assert.equal(parsed.rows[1]?.calibrationRaw, '');
+  });
+
+  it('ignores history daily columns even when the cell is not a number', () => {
+    const csv = 'SKU,平台,2026-07,2026-06历史日均\r\nSKU-A,AMAZON,1.50,不是数字\r\n';
+    const parsed = parseCalibrationImportCsvBuffer(Buffer.from(csv, 'utf8'));
+    assert.equal(parsed.format, 'wide');
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0]?.monthLabel, '2026-07');
+    assert.equal(parsed.rows[0]?.calibrationRaw, '1.50');
+    assert.equal(isCalibrationHistoryReferenceHeader('="2026-06历史日均"'), true);
+    assert.equal(isCalibrationHistoryReferenceHeader('2026-07'), false);
+  });
+
+  it('reads the styled workbook and ignores history columns', () => {
+    const { buffer } = buildCalibrationWorkbook({
+      columns: [
+        { header: 'SKU', kind: 'identity' },
+        { header: '区域', kind: 'identity' },
+        { header: '平台', kind: 'identity' },
+        { header: '2026-07', kind: 'forecast' },
+        { header: '2026-06历史日均', kind: 'history' },
+      ],
+      rows: [['SKU-A', 'US', 'AMAZON', 1.5, '不是数字']],
+    });
+    const parsed = parseCalibrationImportCsvBuffer(buffer);
+    assert.equal(parsed.format, 'wide');
+    assert.equal(parsed.rows.length, 1);
+    assert.equal(parsed.rows[0]?.skuCode, 'SKU-A');
+    assert.equal(parsed.rows[0]?.salesRegionLabel, 'US');
+    assert.equal(parsed.rows[0]?.monthLabel, '2026-07');
+    assert.equal(parsed.rows[0]?.calibrationRaw, '1.5');
   });
 });
 

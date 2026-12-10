@@ -10,6 +10,7 @@ import {
 import { assertVersionIsDraft } from './forecast-version.js';
 import { parseForecastSkuQuery } from './forecast-sku-query.js';
 import { resolveProjectGroupFilters } from './sku-category.js';
+import { calibrationWorkbookToRowObjects } from './forecast-calibration-workbook.js';
 import { wideCsvBufferToRowObjects } from './sales-report-parser.js';
 
 export const DEFAULT_CALIBRATION_IMPORT_REASON = '导入';
@@ -122,6 +123,11 @@ const WIDE_FIXED_HEADER_KEYS = new Set(
 
 function isWideFixedColumn(header: string): boolean {
   return WIDE_FIXED_HEADER_KEYS.has(header.trim().toLowerCase());
+}
+
+/** 校准表对照列（如 2026-06历史日均）。有「历史」即跳过，不解析、不校验、不写入。 */
+export function isCalibrationHistoryReferenceHeader(header: string): boolean {
+  return normalizeImportMonthLabel(header).includes('历史');
 }
 
 type ExistingForecastCell = {
@@ -252,7 +258,7 @@ export function detectCalibrationImportFormat(
   if (hasAbsMonth && (hasCalibration || hasPeriod)) return 'detail';
 
   const monthColumns = headers.filter((h) => {
-    if (isWideFixedColumn(h)) return false;
+    if (isWideFixedColumn(h) || isCalibrationHistoryReferenceHeader(h)) return false;
     return parseForecastMonth(normalizeImportMonthLabel(h)) != null;
   });
   const hasSku = headers.some((h) => h.trim().toLowerCase() === 'sku' || h.trim() === 'SKU');
@@ -287,7 +293,7 @@ function expandWideImportRows(rows: Array<Record<string, string>>): ParsedImport
     const salesRegionLabel = pickRowValue(row, COL_REGION);
     const platformLabel = pickRowValue(row, COL_PLATFORM);
     for (const [header, rawValue] of Object.entries(row)) {
-      if (isWideFixedColumn(header)) continue;
+      if (isWideFixedColumn(header) || isCalibrationHistoryReferenceHeader(header)) continue;
       const monthLabelNorm = normalizeImportMonthLabel(header);
       if (parseForecastMonth(monthLabelNorm) == null) continue;
       out.push({
@@ -320,12 +326,17 @@ function forecastCellKey(
   return `${skuId}|${salesRegion}|${platform}|${year}|${month}`;
 }
 
+function isXlsxBuffer(bytes: Buffer): boolean {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
 export function parseCalibrationImportCsvBuffer(buffer: Buffer | ArrayBuffer | Uint8Array): {
   rows: ParsedImportRow[];
   rowCount: number;
   format: CalibrationImportFormat;
 } {
-  const objects = wideCsvBufferToRowObjects(buffer);
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  const objects = isXlsxBuffer(bytes) ? calibrationWorkbookToRowObjects(bytes) : wideCsvBufferToRowObjects(bytes);
   const format = detectCalibrationImportFormat(objects);
   const rows = parseImportRows(objects);
   return { rows, rowCount: objects.length, format };

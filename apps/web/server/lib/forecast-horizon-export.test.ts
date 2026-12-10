@@ -1,12 +1,33 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildForecastCalibrationImportCsv,
+  buildForecastCalibrationSheet,
   buildForecastHorizonDetailCsv,
   buildForecastHorizonWideCsv,
+  calibrationHistoryLabels,
 } from './forecast-horizon-export.js';
+import {
+  CALIBRATION_FILL_GROUP_LABEL,
+  CALIBRATION_HISTORY_GROUP_LABEL,
+  CALIBRATION_SHEET_NAME,
+  calibrationWorkbookFrozenPane,
+  calibrationWorkbookToRowObjects,
+} from './forecast-calibration-workbook.js';
+import XLSX from 'xlsx-js-style';
 import type { ForecastHorizonRow } from './forecast-horizon.js';
 import { ALLCAT_V41_MODEL } from './forecast-allcat-v41.js';
+
+function readCalibrationSheet(buffer: Buffer) {
+  const book = XLSX.read(buffer, { type: 'buffer', cellStyles: true });
+  const sheet = book.Sheets[CALIBRATION_SHEET_NAME];
+  assert.ok(sheet, '校准表工作表缺失');
+  return sheet;
+}
+
+function fillRgb(cell: { s?: { fgColor?: { rgb?: string }; fill?: { fgColor?: { rgb?: string } } } } | undefined): string {
+  const rgb = cell?.s?.fgColor?.rgb ?? cell?.s?.fill?.fgColor?.rgb ?? '';
+  return rgb.slice(-6).toUpperCase();
+}
 
 function sampleRow(overrides: Partial<ForecastHorizonRow> = {}): ForecastHorizonRow {
   return {
@@ -199,8 +220,8 @@ describe('forecast-horizon-export', () => {
     assert.match(lines[1]!, /,10\.00,10\.00,,,$/);
   });
 
-  it('buildForecastCalibrationImportCsv matches wide effective daily on split platforms only', () => {
-    const { csv, rowCount } = buildForecastCalibrationImportCsv({
+  it('buildForecastCalibrationSheet keeps split-platform leaves and paints forecast columns for editing', () => {
+    const { buffer, rowCount } = buildForecastCalibrationSheet({
       horizon: [{ monthLabel: '2026-07' }],
       historyHorizon: [],
       items: [
@@ -210,9 +231,73 @@ describe('forecast-horizon-export', () => {
       ],
     });
     assert.equal(rowCount, 1);
-    const lines = csv.replace(/^\uFEFF/, '').split('\r\n');
-    assert.equal(lines[0], 'SKU,SKU名称,区域,平台,生命周期,分层,"=""2026-07"""');
-    assert.match(lines[1]!, /^SKU-A,商品A,US,AMAZON,成熟,T1 主力稳定,10\.00$/);
+    const sheet = readCalibrationSheet(buffer);
+    assert.equal(sheet['A2']?.v, 'SKU');
+    assert.equal(sheet['G1']?.v, CALIBRATION_FILL_GROUP_LABEL);
+    assert.equal(sheet['G2']?.v, '2026-07');
+    assert.equal(sheet['G2']?.t, 's');
+    assert.equal(fillRgb(sheet['G2']), 'FFEDD5');
+    assert.equal(sheet['A3']?.v, 'SKU-A');
+    assert.equal(sheet['C3']?.v, 'US');
+    assert.equal(sheet['D3']?.v, 'AMAZON');
+    assert.equal(sheet['G3']?.v, 10);
+    assert.equal(sheet['G3']?.z, '0.00');
+    assert.deepEqual(calibrationWorkbookFrozenPane(buffer), { xSplit: '1', ySplit: '2' });
+  });
+
+  it('appends past-month daily avg after forecast months and marks them as reference', () => {
+    const { buffer, rowCount } = buildForecastCalibrationSheet({
+      horizon: [{ monthLabel: '2026-07' }, { monthLabel: '2026-08' }],
+      historyHorizon: [{ monthLabel: '2026-01' }, { monthLabel: '2026-02' }],
+      items: [
+        sampleRow({
+          platform: 'AMAZON',
+          salesRegion: 'US',
+          historyMonths: [
+            {
+              forecastYear: 2026,
+              month: 1,
+              monthLabel: '2026-01',
+              qtySold: 310,
+              actualDailyAvg: 10,
+            },
+            {
+              forecastYear: 2026,
+              month: 2,
+              monthLabel: '2026-02',
+              qtySold: 0,
+              actualDailyAvg: 0,
+            },
+          ],
+        }),
+      ],
+    });
+    assert.equal(rowCount, 1);
+    const sheet = readCalibrationSheet(buffer);
+    assert.equal(sheet['G2']?.v, '2026-07');
+    assert.equal(sheet['H2']?.v, '2026-08');
+    assert.equal(sheet['I1']?.v, CALIBRATION_HISTORY_GROUP_LABEL);
+    assert.equal(sheet['I2']?.v, '2026-01历史日均');
+    assert.equal(sheet['J2']?.v, '2026-02历史日均');
+    assert.equal(fillRgb(sheet['I2']), 'D1D5DB');
+    assert.equal(fillRgb(sheet['I3']), 'F3F4F6');
+    assert.equal(sheet['G3']?.v, 10);
+    assert.equal(sheet['H3']?.v, '');
+    assert.equal(sheet['I3']?.v, 10);
+    assert.equal(sheet['J3']?.v, 0);
+    const rows = calibrationWorkbookToRowObjects(buffer);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.['2026-07'], '10');
+    assert.equal(rows[0]?.['2026-08'], '');
+    assert.equal(rows[0]?.['2026-01历史日均'], '10');
+    assert.equal(rows[0]?.['2026-02历史日均'], '0');
+  });
+
+  it('calibrationHistoryLabels is the six complete months before the Shanghai month', () => {
+    const labels = calibrationHistoryLabels(new Date('2026-12-10T04:00:00Z')).map(
+      (column) => column.monthLabel,
+    );
+    assert.deepEqual(labels, ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11']);
   });
 
   it('keeps each channel on its own export row', () => {

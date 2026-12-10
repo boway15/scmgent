@@ -5334,7 +5334,7 @@ export const api = {
       params.mode === 'detail'
         ? 'forecast-horizon-detail.csv'
         : params.mode === 'calibration'
-          ? 'forecast-calibration-import.csv'
+          ? 'forecast-calibration-import.xlsx'
           : 'forecast-horizon-wide.csv',
     );
   },

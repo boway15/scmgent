@@ -13,9 +13,11 @@ import { resolveLogicalProjectGroupCategoryFilter, resolveScopedProjectGroups, s
 import { buildEffectiveForecastExportCsv } from './effective-forecast-list.js';
 import { buildCsv } from './csv-export.js';
 import {
+  buildForecastCalibrationSheet,
   buildForecastHorizonExportCsv,
   type ForecastHorizonExportMode,
 } from './forecast-horizon-export.js';
+import { FORECAST_CALIBRATION_XLSX_TYPE } from './forecast-calibration-workbook.js';
 import {
   buildForecastAccuracyExportCsv,
   buildForecastAccuracySkuExportCsv,
@@ -251,7 +253,21 @@ const exporters: Record<string, Exporter> = {
     if (!versionId) throw new Error('versionId is required');
     const scopeEmpty = params.scopeEmpty === true;
     const built = scopeEmpty
-      ? { csv: '', rowCount: 0 }
+      ? mode === 'calibration'
+        ? {
+            content: buildForecastCalibrationSheet({ horizon: [], historyHorizon: [], items: [] }).buffer,
+            contentType: FORECAST_CALIBRATION_XLSX_TYPE,
+            extension: 'xlsx' as const,
+            rowCount: 0,
+            skuCount: 0,
+          }
+        : {
+            content: '',
+            contentType: CSV_TYPE,
+            extension: 'csv' as const,
+            rowCount: 0,
+            skuCount: 0,
+          }
       : await buildForecastHorizonExportCsv({
           mode,
           versionId,
@@ -281,9 +297,9 @@ const exporters: Record<string, Exporter> = {
       .slice(0, 48);
     const suffix = mode === 'detail' ? 'detail' : mode === 'calibration' ? 'calibration' : 'wide';
     return {
-      content: built.csv,
-      contentType: CSV_TYPE,
-      fileName: `forecast-horizon-${suffix}-${safeName}-${stamp}.csv`,
+      content: built.content,
+      contentType: built.contentType,
+      fileName: `forecast-horizon-${suffix}-${safeName}-${stamp}.${built.extension}`,
       rowCount: built.rowCount,
     };
   },

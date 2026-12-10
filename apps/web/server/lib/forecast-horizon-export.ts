@@ -5,16 +5,33 @@
 import { formatForecastChannelLabel } from './forecast-channel-view.js';
 import { buildCsv, excelKeepYmText } from './csv-export.js';
 import { formatAllCatV41TierLabel, ALLCAT_V41_MODEL } from './forecast-allcat-v41.js';
-import { detailActualDailyForMonth } from './forecast-detail-actual-daily.js';
 import {
+  currentMonthActualIdentityKey,
+  detailActualDailyForMonth,
+  loadClosedMonthActualByIdentity,
+} from './forecast-detail-actual-daily.js';
+import {
+  buildHistoryMonthLabels,
   listForecastHorizon,
   type ForecastHorizonCell,
+  type ForecastHorizonMonth,
   type ForecastHorizonRow,
 } from './forecast-horizon.js';
 import type { ProjectGroupScope } from './data-scope.js';
+import { shanghaiCalendarParts } from './planning-calendar.js';
+import {
+  buildCalibrationWorkbook,
+  FORECAST_CALIBRATION_XLSX_TYPE,
+  type CalibrationColumnKind,
+} from './forecast-calibration-workbook.js';
 
 export const FORECAST_HORIZON_EXPORT_MAX_SKUS = 20_000;
+/** 校准表对照列：不含当月，从上月起回溯的完整月数 */
+export const CALIBRATION_HISTORY_MONTH_COUNT = 6;
+/** 接在 YYYY-MM 后面，导入据此跳过，不当作校准月 */
+export const CALIBRATION_HISTORY_HEADER_SUFFIX = '历史日均';
 const PAGE_SIZE = 100;
+const CALIBRATION_HISTORY_IDENTITY_CHUNK = 200;
 
 export type ForecastHorizonExportMode = 'wide' | 'detail' | 'calibration';
 
@@ -57,6 +74,20 @@ function formatTierLabel(segment?: string | null): string {
 function formatDaily(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return '';
   return value.toFixed(2);
+}
+
+/** 上海业务月的过去 N 个完整月，从早到晚。 */
+export function calibrationHistoryLabels(
+  asOf = new Date(),
+  monthCount = CALIBRATION_HISTORY_MONTH_COUNT,
+): ForecastHorizonMonth[] {
+  const { year, month } = shanghaiCalendarParts(asOf);
+  const utcAsOf = new Date(Date.UTC(year, month - 1, 15));
+  return buildHistoryMonthLabels(monthCount, utcAsOf);
+}
+
+export function calibrationHistoryColumnHeader(monthLabel: string): string {
+  return `${monthLabel}${CALIBRATION_HISTORY_HEADER_SUFFIX}`;
 }
 
 function formatPct(value: number | null | undefined): string {
@@ -194,18 +225,103 @@ function buildFutureDetailRow(
   ];
 }
 
-/** 运营校准宽表：与导出宽表相同生效日均，仅分平台行（platform ≠ ALL） */
-export function buildForecastCalibrationImportCsv(dataset: HorizonExportDataset): {
-  csv: string;
+function isCalibrationLeaf(row: ForecastHorizonRow): boolean {
+  return row.platform !== 'ALL' && Boolean(row.salesRegion) && row.salesRegion !== 'ALL';
+}
+
+/**
+ * 校准表对照用的过去完整月日均。
+ * 口径与明细「实际日均」相同：SKU × 平台 × 销售区域，日销按行上区域汇总后除以该月天数。
+ */
+export async function attachCalibrationHistory(
+  dataset: HorizonExportDataset,
+  asOf = new Date(),
+): Promise<HorizonExportDataset> {
+  const historyHorizon = calibrationHistoryLabels(asOf);
+  const monthLabels = historyHorizon.map((column) => column.monthLabel);
+  const leaves = dataset.items.filter(isCalibrationLeaf);
+  const values = new Map<string, Record<string, number | null>>();
+
+  for (let offset = 0; offset < leaves.length; offset += CALIBRATION_HISTORY_IDENTITY_CHUNK) {
+    const part = await loadClosedMonthActualByIdentity({
+      identities: leaves.slice(offset, offset + CALIBRATION_HISTORY_IDENTITY_CHUNK).map((row) => ({
+        skuId: row.skuId,
+        platform: row.platform,
+        salesRegion: row.salesRegion,
+      })),
+      monthLabels,
+      asOf,
+    });
+    for (const [key, byMonth] of part) values.set(key, byMonth);
+  }
+
+  return {
+    ...dataset,
+    historyHorizon,
+    items: dataset.items.map((row) => {
+      const byMonth = values.get(currentMonthActualIdentityKey(row));
+      if (!byMonth) return row;
+      return {
+        ...row,
+        historyMonths: historyHorizon.flatMap((column) => {
+          const actualDailyAvg = byMonth[column.monthLabel];
+          if (actualDailyAvg == null || !Number.isFinite(actualDailyAvg)) return [];
+          return [
+            {
+              forecastYear: column.forecastYear,
+              month: column.month,
+              monthLabel: column.monthLabel,
+              qtySold: 0,
+              actualDailyAvg,
+            },
+          ];
+        }),
+      };
+    }),
+  };
+}
+
+function dailyNumber(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return Math.round(value * 100) / 100;
+}
+
+/** 运营校准表：预测月在前（暖橙，填写），历史日均在后（灰底，对照）。仅分平台、分区域行。 */
+export function buildForecastCalibrationSheet(dataset: HorizonExportDataset): {
+  buffer: Buffer;
   rowCount: number;
 } {
-  const filtered: HorizonExportDataset = {
-    ...dataset,
-    items: dataset.items.filter(
-      (row) => row.platform !== 'ALL' && row.salesRegion && row.salesRegion !== 'ALL',
-    ),
-  };
-  return buildForecastHorizonWideCsv(filtered);
+  const items = dataset.items.filter(isCalibrationLeaf);
+  const monthLabels = dataset.horizon.map((column) => column.monthLabel);
+  const historyLabels = dataset.historyHorizon.map((column) => column.monthLabel);
+  const columns: Array<{ header: string; kind: CalibrationColumnKind }> = [
+    { header: 'SKU', kind: 'identity' },
+    { header: 'SKU名称', kind: 'identity' },
+    { header: '区域', kind: 'identity' },
+    { header: '平台', kind: 'identity' },
+    { header: '生命周期', kind: 'identity' },
+    { header: '分层', kind: 'identity' },
+    ...monthLabels.map((header) => ({ header, kind: 'forecast' as const })),
+    ...historyLabels.map((label) => ({
+      header: calibrationHistoryColumnHeader(label),
+      kind: 'history' as const,
+    })),
+  ];
+  const rows = items.map((row) => {
+    const byLabel = new Map(row.months.map((cell) => [cell.monthLabel, cell]));
+    const historyByLabel = new Map(row.historyMonths.map((cell) => [cell.monthLabel, cell]));
+    return [
+      row.skuCode,
+      row.skuName,
+      formatSalesRegion(row.salesRegion),
+      formatForecastChannelLabel(row.platform),
+      formatLifecycle(row.lifecycle),
+      formatTierLabel(row.profileSegment),
+      ...monthLabels.map((label) => dailyNumber(byLabel.has(label) ? cellEffective(byLabel.get(label)!) : null)),
+      ...historyLabels.map((label) => dailyNumber(historyByLabel.get(label)?.actualDailyAvg)),
+    ];
+  });
+  return buildCalibrationWorkbook({ columns, rows });
 }
 
 export async function loadForecastHorizonExportDataset(input: {
@@ -293,29 +409,46 @@ export async function buildForecastHorizonExportCsv(input: {
   monthCount?: number;
   historyMonthCount?: number;
   projectGroupScope?: ProjectGroupScope;
-}): Promise<{ csv: string; rowCount: number; skuCount: number }> {
+}): Promise<{
+  content: string | Buffer;
+  contentType: string;
+  extension: 'csv' | 'xlsx';
+  rowCount: number;
+  skuCount: number;
+}> {
+  // 宽表 / 明细 / 校准表都不走平台月表历史。校准表的过去 6 个月按区域日销另附。
   const historyMonthCount =
     input.mode === 'wide' || input.mode === 'calibration' || input.mode === 'detail'
       ? 0
       : (input.historyMonthCount ?? input.monthCount ?? 6);
   const monthCount = input.monthCount ?? 6;
 
-  const dataset = await loadForecastHorizonExportDataset({
+  const loaded = await loadForecastHorizonExportDataset({
     ...input,
     monthCount,
     historyMonthCount,
     includeCurrentMonthActual: input.mode === 'detail',
   });
+  const dataset = input.mode === 'calibration' ? await attachCalibrationHistory(loaded) : loaded;
+
+  if (input.mode === 'calibration') {
+    const sheet = buildForecastCalibrationSheet(dataset);
+    return {
+      content: sheet.buffer,
+      contentType: FORECAST_CALIBRATION_XLSX_TYPE,
+      extension: 'xlsx',
+      rowCount: sheet.rowCount,
+      skuCount: dataset.items.length,
+    };
+  }
 
   const built =
-    input.mode === 'wide'
-      ? buildForecastHorizonWideCsv(dataset)
-      : input.mode === 'calibration'
-        ? buildForecastCalibrationImportCsv(dataset)
-        : buildForecastHorizonDetailCsv(dataset);
+    input.mode === 'wide' ? buildForecastHorizonWideCsv(dataset) : buildForecastHorizonDetailCsv(dataset);
 
   return {
-    csv: built.csv,
+    content: built.csv,
+    contentType: 'text/csv; charset=utf-8',
+    extension: 'csv',
     rowCount: built.rowCount,
     skuCount: dataset.items.length,
   };

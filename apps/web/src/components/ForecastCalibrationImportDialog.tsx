@@ -92,7 +92,7 @@ export function ForecastCalibrationImportDialog({
           <div>
             <h2 className="text-lg font-semibold text-text-main">导入校准</h2>
             <p className="mt-1 text-sm text-text-sub">
-              支持「分平台」导出的<strong>校准表/宽表</strong>（各月生效日均）或<strong>明细</strong>。宽表：与<strong>系统预测</strong>相同的单元格会跳过，有异议的改数后写入校准值并备注「导入」；空单元格跳过。
+              支持「分平台」导出的<strong>校准表</strong>（xlsx，暖橙列填写、灰底列为对照）、<strong>宽表</strong>或<strong>明细</strong>。与<strong>系统预测</strong>相同的单元格会跳过，有异议的改数后写入校准值并备注「导入」；空单元格跳过。列名含「历史日均」的对照列导入时忽略。
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={onClose}>
@@ -103,11 +103,11 @@ export function ForecastCalibrationImportDialog({
         {showChannelHint && <CalibrationImportByChannelHint variant="compact" />}
 
         <div className="space-y-2">
-          <label className="text-sm font-medium text-text-main">上传 CSV</label>
+          <label className="text-sm font-medium text-text-main">上传文件</label>
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             className="block w-full text-sm"
             onChange={() => {
               setPreview(null);

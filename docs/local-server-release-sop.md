@@ -311,9 +311,35 @@ docker compose -p scm-agent down
 docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml build --no-cache web cron
 docker compose -p scm-agent -f docker-compose.yml -f docker-compose.public.yml up -d
 
-# 看资源
-docker stats
+# 看资源（读数含义见下方「资源预算」）
+docker stats --no-stream
 ```
+
+### 资源预算（16GB 专用机）
+
+`mem_limit` 和 WSL `memory=` 都是上限，不是预先划走的内存。空闲时 web / worker 远低于上限。
+
+2026-12-02 实测（Cursor 开着，四个容器健康）：
+
+| 对象 | 空闲占用 | 上限 | 保持稳定、不要再降 |
+|------|----------|------|-------------------|
+| postgres | 约 1.0 GB | 2 GB | 库约 12 GB，`shared_buffers=512MB`，缓存命中约 72%。再降共享缓冲会增加读盘，重查询更容易拖慢或写临时文件 |
+| web | 约 170 MB | 2.5 GB | 堆 `--max-old-space-size=1792`。上限留给在线导入，空闲不占用这 2.5 GB |
+| worker | 约 130 MB | 3.75 GB | 每日流水线堆 2560 MB，上限再留原生内存。空闲不占用这 3.75 GB |
+| cron | 约 4 MB | 128 MB | 已经很小 |
+| `vmmemWSL` | 约 3.2 GB | 12 GB | `%USERPROFILE%\.wslconfig`：`memory=12GB`、`processors=6`、`swap=4GB`，`[experimental] autoMemoryReclaim=dropCache`。空闲约 5 分钟后把页缓存还给 Windows |
+
+当时 Windows 空闲约 6 GB。不要卸载 WSL，也不要注销 `docker-desktop`，否则这四个容器一起停。
+
+另外保持不动：
+
+- `shm_size: 256mb`。准确率诊断一类 UNION 在默认 64 MB 共享内存下会 OOM。
+- `max_connections=40`（web 连接池 8 + worker 连接池 6，其余留给迁移和管理）。
+- 发版避开 Asia/Shanghai **08:50～10:00**。此窗口不要 `wsl --shutdown`，也不要重建 `web` / `postgres`。
+
+日志在 Compose 里限制为单文件 10 MB、保留 3 个，**下次** `docker compose up` 重建容器后生效。这次没有为了改日志去重启正在服务的容器。
+
+磁盘上不占当前内存、但占空间：构建缓存约 7.6 GB（其中约 6 GB 可回收）。清掉后下次构建会变慢，且不要加 `--volumes`。`scm-agent_pgdata` 约 14 GB 是数据库。`scm-agent_costingdata` 已无容器引用、大小为 0。
 
 ---
 

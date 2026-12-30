@@ -97,4 +97,49 @@ describe('exception-push schedule', () => {
       false,
     );
   });
+
+  it('daily_times: 16:15 cron tick still hits 16:00 slot; skips if already ran today', () => {
+    const at1600Window = new Date('2026-12-30T16:14:59.930+08:00');
+    assert.equal(
+      isRuleDue({
+        scheduleType: 'daily_times',
+        scheduleConfig: { times: ['16:00'], weekdaysOnly: true },
+        lastRunAt: new Date('2026-12-28T16:15:09+08:00'),
+        now: at1600Window,
+      }),
+      true,
+    );
+
+    const at1615Late = new Date('2026-12-30T16:15:00.040+08:00');
+    assert.equal(
+      isRuleDue({
+        scheduleType: 'daily_times',
+        scheduleConfig: { times: ['16:00'], weekdaysOnly: true },
+        lastRunAt: new Date('2026-12-28T16:15:09+08:00'),
+        now: at1615Late,
+      }),
+      true,
+    );
+
+    assert.equal(
+      isRuleDue({
+        scheduleType: 'daily_times',
+        scheduleConfig: { times: ['16:00'], weekdaysOnly: true },
+        lastRunAt: new Date('2026-12-30T16:14:59+08:00'),
+        now: at1615Late,
+      }),
+      false,
+    );
+
+    const beforeSlot = new Date('2026-12-30T15:59:59.943+08:00');
+    assert.equal(
+      isRuleDue({
+        scheduleType: 'daily_times',
+        scheduleConfig: { times: ['16:00'], weekdaysOnly: true },
+        lastRunAt: new Date('2026-12-28T16:15:09+08:00'),
+        now: beforeSlot,
+      }),
+      false,
+    );
+  });
 });

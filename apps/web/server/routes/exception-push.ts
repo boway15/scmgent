@@ -30,7 +30,8 @@ const menu = requireMenu('logistics.exception_push');
 
 export const exceptionPushRoutes = new Hono();
 
-exceptionPushRoutes.use('*', menu);
+// 不能用 use('*')。挂到 app.route('/api') 后会变成全站 /api/*，没有该菜单的用户访问预测、商品等接口也会 403。
+exceptionPushRoutes.use('/logistics/exception-push/*', menu);
 
 exceptionPushRoutes.get('/logistics/exception-push/settings', async (c) => {
   const [settings] = await db.select().from(exceptionPushSettings).limit(1);

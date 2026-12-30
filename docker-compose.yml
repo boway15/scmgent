@@ -1,12 +1,20 @@
 # 宿主机 16GB 专用机（日常只跑 Docker + Tunnel，Cursor 仅发版/排障时用）：
 # Windows 留约 3～4GB，WSL2 上限 12GB（%USERPROFILE%\.wslconfig → memory=12GB processors=6）。
-# 容器上限合计约 9.1GB，余量给构建与页缓存；排障临时开 Cursor 时若吃紧可 wsl --shutdown 后改回 10GB。
+# 同文件 [experimental] autoMemoryReclaim=dropCache：空闲后把页缓存还给 Windows。容器上限合计约 8.4GB。
+# 上限不是预留。空闲实测与不要再降的项见 docs/local-server-release-sop.md「资源预算」。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
     # 准确率诊断漏报 UNION 等重查询需要更大共享内存（默认 64MB 易 OOM）
     shm_size: 256mb
-    mem_limit: 3072m
+    # 2GB：shared_buffers 512MB + 查询余量。3GB 时限额几乎被数据页缓存占满，WSL 工作集跟着到 6GB。
+    mem_limit: 2048m
     cpus: "2.0"
     command:
       - postgres
@@ -41,6 +49,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    logging: *default-logging
     restart: unless-stopped
 
   web:
@@ -116,6 +125,7 @@ services:
       timeout: 5s
       retries: 12
       start_period: 60s
+    logging: *default-logging
     restart: unless-stopped
 
   # 批处理 Worker：复用 web 镜像，专职承接 cron 定时拉取与每日流水线，与在线 web 隔离内存/连接池
@@ -167,6 +177,7 @@ services:
       timeout: 5s
       retries: 12
       start_period: 45s
+    logging: *default-logging
     restart: unless-stopped
 
   # 定时任务：Compose 内网调用 worker（不映射宿主机端口）
@@ -184,6 +195,7 @@ services:
       CRON_SECRET: ${CRON_SECRET:-dev-cron-secret-local}
       # 本地临时关掉调度：CRON_ENABLED=false 或 docker compose stop cron
       CRON_ENABLED: "true"
+    logging: *default-logging
     depends_on:
       worker:
         condition: service_healthy

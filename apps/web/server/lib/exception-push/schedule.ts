@@ -152,8 +152,8 @@ export function isRuleDue(params: {
     for (const t of times) {
       const targetMin = parseHm(t);
       if (targetMin == null) continue;
-      // 支持在目标时刻起 15 分钟窗口内触发一次（适配 */15 cron）
-      if (parts.minutes >= targetMin && parts.minutes < targetMin + 15) {
+      // 支持在目标时刻起 15 分钟窗口内触发一次（适配 */15 cron；含 +15 分档以兜住 16:15:00 略晚启动）
+      if (parts.minutes >= targetMin && parts.minutes <= targetMin + 15) {
         if (last && last.ymd === parts.ymd && last.minutes >= targetMin) {
           continue;
         }

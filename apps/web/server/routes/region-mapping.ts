@@ -27,7 +27,8 @@ import { requireMenu, requireWrite } from '../lib/rbac.js';
 export const regionMappingRoutes = new Hono();
 
 const menuGuard = requireMenu('system.region_mapping', 'data.region_mapping');
-regionMappingRoutes.use('*', menuGuard);
+// 不能用 use('*')。挂到 app.route('/api') 后会变成全站 /api/*，没有该菜单的用户访问预测、商品等接口也会 403。
+regionMappingRoutes.use('/region-mapping/*', menuGuard);
 
 async function readCsvText(c: { req: { header: (name: string) => string | undefined; formData: () => Promise<FormData>; text: () => Promise<string> } }): Promise<string> {
   const contentType = c.req.header('content-type') ?? '';

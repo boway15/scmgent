@@ -234,7 +234,7 @@ Step 1 已去掉全表 Sort/DistinctOn；314ms 可接受。若 24h TOP SQL 仍�
 
 ### Task 5: 调参（阶段 3，可选）
 
-- [ ] 仅在 Task 4 之后缓存命中率仍低于约 85% 时评估：流水线会话内 `SET LOCAL work_mem`、`shared_buffers` 从 512MB 适度上调。容器上限 3GB、`max_connections=40`，不全局放大 `work_mem`。
+- [ ] 仅在 Task 4 之后缓存命中率仍低于约 85% 时评估：流水线会话内 `SET LOCAL work_mem`。`shared_buffers` 保持 512MB。容器上限已定为 2GB（见 `docker-compose.yml` 与 `docs/local-server-release-sop.md` 资源预算），不要为了命中率把共享缓冲调到撑破该上限。`max_connections=40`，不全局放大 `work_mem`。
 
 ---
 
